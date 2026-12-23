@@ -48,6 +48,11 @@ describe('montage', () => {
     for (const set of [{ lift: 'fort' }, { exposure: {} }, { curves: { m: [0, 1] } }, { temp: { k: [{ v: 1 }] } }, { mask: { shapes: [{ type: 'poly' }] } }]) expect(() => run('grade', { clips: [id], set })).toThrow()
     run('add_effect', { clips: [id], type: 'blur', params: { radius: '1e9' } }); expect(typeof (tl().clips[id].fx![0].params as any).radius).toBe('number'); expect(() => run('set_keyframes', { clip: id, param: 'fx.blur.radius', keys: [{ t: 0, v: 'x' }] })).toThrow(/nombre/)
   })
+  it('coupe une voix off et laisse la musique', () => {
+    const { run, tl } = setup(); run('add_clips', { clips: [{ media: 'w', in: 0, out: 6 }] }); const v = run('add_clips', { clips: [{ media: 'm', in: 0, out: 6, at: 0 }] }).clips[0].id, d = tl().clips[v].dur
+    run('delete_ranges', { ranges: [[50, 100]] }); expect(tl().clips[v].dur).toBe(d)
+    run('delete_ranges', { ranges: [[10, 40]], cut_media: ['m'] }); expect(Object.values(tl().clips).filter(c => c.media === 'm').reduce((s, c) => s + c.dur, 0)).toBe(d - 30)
+  })
   it('sous-titre à partir du texte', () => {
     const { p, run, tl } = setup(); p.media.v.transcript = { language: 'fr', model: 'x', segments: [{ t: 1, d: 3, text: 'Bonjour à tous. On commence.', words: [['Bonjour', 1], ['à', 1.5], ['tous.', 1.7], ['On', 3], ['commence.', 3.3]].map(([w, t]) => ({ w: w as string, t: t as number, d: 0.3 })) }] }
     run('add_clips', { clips: [{ media: 'v', in: 1, out: 5 }] }); expect(run('add_subtitles').subtitles).toBe(2); expect(Object.values(tl().clips).filter(c => c.title).map(c => c.title!.text)).toEqual(['Bonjour à tous.', 'On commence.'])

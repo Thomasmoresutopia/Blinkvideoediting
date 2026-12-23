@@ -33,12 +33,15 @@ export async function ensure(id: string, onP: P = () => {}, signal?: AbortSignal
   return dir
 }
 const cache = new Map<string, Promise<ort.InferenceSession>>()
+/** L'allocateur d'Electron arrête le processus sur un bloc de plus de 2 Go. ONNX Runtime en demande un dès le deuxième passage (plan mémoire), puis quand sa réserve double sans fin : pas de plan, une réserve rendue après chaque passage, et aucune réserve pour les modèles les plus gourmands. */
+const SMALL = { logSeverityLevel: 3, enableMemPattern: false } as const
+const lean = (s: ort.InferenceSession) => { const run = s.run.bind(s) as any; (s as any).run = (f: any) => run(f, { extra: { memory: { enable_memory_arena_shrinkage: 'cpu:0' } } }); return s }
 export function session(file: string): Promise<ort.InferenceSession> {
   let s = cache.get(file); if (s) return s
   s = (async () => {
     const eps = provider ? [provider] : process.env.CONTRECHAMP_EP ? [process.env.CONTRECHAMP_EP] : process.platform === 'win32' ? ['webgpu', 'dml'] : ['webgpu']
-    for (const ep of eps) if (ep !== 'cpu') try { const x = await ort.InferenceSession.create(file, { executionProviders: [ep, 'cpu'], logSeverityLevel: 3 }); provider = ep; return x } catch { /* pas de GPU utilisable : processeur */ }
-    provider = 'cpu'; return ort.InferenceSession.create(file, { logSeverityLevel: 3 })
+    for (const ep of eps) if (ep !== 'cpu') try { const x = await ort.InferenceSession.create(file, { executionProviders: [ep, 'cpu'], ...SMALL }); provider = ep; return x } catch { /* pas de GPU utilisable : processeur */ }
+    provider = 'cpu'; return lean(await ort.InferenceSession.create(file, { ...SMALL, enableCpuMemArena: !/memory_attention|rife|lama/.test(file) }))
   })(); cache.set(file, s); s.catch(() => cache.delete(file)); return s
 }
 export const backend = () => provider || 'cpu'

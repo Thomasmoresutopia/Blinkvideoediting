@@ -17,7 +17,7 @@ export function load(size: string, onP: (f: number, m?: string) => void = () => 
   p = (async () => {
     const { pipeline, env } = await import('@huggingface/transformers'); env.cacheDir = dir; env.allowLocalModels = false
     const got = new Map<string, number>(), progress_callback = (e: any) => { if (e.status === 'progress') { got.set(e.file, e.loaded); onP(Math.min(0.98, [...got.values()].reduce((a, b) => a + b, 0) / (S.mb * 1e6)), `Téléchargement : reconnaissance vocale (${S.label.toLowerCase()})`) } }
-    const mk = (device: any, dtype: any) => pipeline('automatic-speech-recognition', S.repo, { revision: S.rev, device, dtype, progress_callback })
+    const mk = (device: any, dtype: any) => pipeline('automatic-speech-recognition', S.repo, { revision: S.rev, device, dtype, progress_callback, session_options: { enableMemPattern: false, enableCpuMemArena: false } })
     if (process.env.CONTRECHAMP_EP !== 'cpu') try { return await mk('webgpu', size === 'turbo' ? { encoder_model: 'q4', decoder_model_merged: 'q4' } : { encoder_model: 'fp32', decoder_model_merged: 'q4' }) } catch { /* pas de GPU */ }
     return mk('cpu', size === 'turbo' ? 'q4' : 'q8')
   })(); pipes.set(size, p); p.catch(() => pipes.delete(size)); return p
@@ -37,7 +37,8 @@ export async function transcribe(f32: string, size: string, language: string | u
       if (n === 28 * SR) { let best = n, be = Infinity; for (let i = 20 * SR; i < n - 2400; i += 960) { let e = 0; for (let k = 0; k < 4800; k += 4) e += Math.abs(x[(i + k) * 2]) + Math.abs(x[(i + k) * 2 + 1]); if (e < be) { be = e; best = i + 2400 } } n = best }
       const m = Math.floor(n / 3), a = new Float32Array(m); let e = 0; for (let i = 0; i < m; i++) { const k = i * 6; a[i] = (x[k] + x[k + 1] + x[k + 2] + x[k + 3] + x[k + 4] + x[k + 5]) / 6; e += a[i] * a[i] }
       if (Math.sqrt(e / m) > 0.0012) {
-        const r = await t(a, { language: lang || undefined, task: 'transcribe', return_timestamps: 'word' }), ws: Word[] = (r.chunks ?? []).filter((c: any) => c.text.trim() && c.timestamp[0] != null).map((c: any) => ({ w: c.text, t: +(pos / SR + c.timestamp[0]).toFixed(3), d: +Math.max(0.04, (c.timestamp[1] ?? c.timestamp[0] + 0.2) - c.timestamp[0]).toFixed(3) }))
+        const r = await t(a, { language: lang || undefined, task: 'transcribe', return_timestamps: 'word' }), ws: Word[] = (r.chunks ?? []).filter((c: any) => c.text.trim() && c.timestamp[0] != null).map((c: any) => ({ w: c.text as string, t: +(pos / SR + c.timestamp[0]).toFixed(3), d: +Math.max(0.04, (c.timestamp[1] ?? c.timestamp[0] + 0.2) - c.timestamp[0]).toFixed(3) }))
+        for (let i = 1; i < ws.length; i++) if (!/^\s/.test(ws[i].w)) { const a = ws[i - 1], b = ws.splice(i--, 1)[0]; a.w += b.w; a.d = +(b.t + b.d - a.t).toFixed(3) } // « j » + « 'aime » : un seul mot
         if (!junk.test(String(r.text ?? ''))) { let cur: Word[] = []; const flush = () => { if (cur.length) segs.push({ t: cur[0].t, d: +(cur[cur.length - 1].t + cur[cur.length - 1].d - cur[0].t).toFixed(3), text: cur.map(w => w.w).join('').trim(), words: cur }); cur = [] }; for (const w of ws) { if (cur.length && w.t - (cur[cur.length - 1].t + cur[cur.length - 1].d) > 1) flush(); cur.push(w); if (/[.!?…]$/.test(w.w.trim())) flush() } flush() }
       }
       pos += n; onP(0.3 + 0.7 * pos / N, `Transcription ${Math.round(pos / N * 100)} %`)

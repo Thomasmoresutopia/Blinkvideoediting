@@ -1,4 +1,4 @@
-import type { Anim, Clip, Ease, Key, Project, Timeline, Track } from './types'
+import type { Anim, Clip, Ease, Key, Project, Timeline, Track, Media, Word } from './types'
 
 let n = 0
 export const uid = (p: string) => p + (Date.now().toString(36).slice(-4) + (n++).toString(36) + Math.random().toString(36).slice(2, 5))
@@ -82,3 +82,6 @@ export function inv3(m: number[]) {
   return [A, c * h - b * i, b * f - c * e, B, a * i - c * g, c * d - a * f, C, b * g - a * h, a * e - b * d].map(v => v / D)
 }
 export const app3 = (m: number[], x: number, y: number): [number, number] => { const w = m[6] * x + m[7] * y + m[8] || 1e-9; return [(m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w] }
+
+/** Mots prononcés dans un plan. Le repère est pris près de l'attaque : la reconnaissance étire souvent la fin d'un mot sur le silence qui suit. */
+export const wordsIn = (tl: Timeline, m: Media, c: Clip): Word[] => { const a = c.in, b = a + srcSpan(tl, c); return (m.transcript?.segments ?? []).flatMap(s => s.words).filter(w => { const x = w.t + Math.min(w.d / 2, 0.15); return x >= a && x < b }) }

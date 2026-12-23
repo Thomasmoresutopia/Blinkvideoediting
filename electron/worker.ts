@@ -2,6 +2,11 @@
 import * as F from './ffmpeg'
 import * as S from './speech'
 import * as V from './vision'
+import { net } from 'electron'
+
+// Les modèles se téléchargent par la pile réseau du système, avec son proxy et ses certificats ; celle de Node prend le relais si besoin.
+const direct = globalThis.fetch
+globalThis.fetch = async (u: any, o?: any) => { try { return await net.fetch(u instanceof URL ? u.href : u, o) } catch (e) { if (o?.signal?.aborted) throw e; return direct(u, o) } }
 
 const port: any = (process as any).parentPort ?? { on: (_: string, f: any) => process.on('message', (d: any) => f({ data: d })), postMessage: (d: any) => process.send!(d) }
 const live = new Map<number, AbortController>()

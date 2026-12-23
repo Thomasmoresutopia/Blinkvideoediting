@@ -43,5 +43,8 @@
     "start": "npm run build && electron .",
     "check": "tsc -p .",
     "test": "vitest run --dir tests && node tests/engine.mjs"
+  },
+  "overrides": {
+    "onnxruntime-node": "$onnxruntime-node"
   }
 }

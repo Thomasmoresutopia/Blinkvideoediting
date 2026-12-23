@@ -138,12 +138,12 @@ export function closeGap(tl: Timeline, from: number, to: number) {
   tl.markers = tl.markers.filter(m => m.t < from || m.t >= to)
   for (const m of tl.markers) if (m.t >= to) m.t -= d
 }
-/** Supprime un intervalle de temps et referme. Les nappes sont laissées en place. */
-export function rippleRange(tl: Timeline, from: number, to: number) {
+/** Supprime un intervalle de temps et referme. Les nappes sont laissées en place, sauf celles dont le média est dans `cut` : une voix off se coupe, une musique non. */
+export function rippleRange(tl: Timeline, from: number, to: number, cut?: Set<string>) {
   if (to <= from) return
   for (const t of tl.tracks) {
     if (t.lock) continue
-    if (clipsOn(tl, t.id).some(c => c.start < to && clipEnd(c) > from && isBed(tl, c))) continue
+    if (clipsOn(tl, t.id).some(c => c.start < to && clipEnd(c) > from && isBed(tl, c) && !cut?.has(c.media ?? ''))) continue
     carve(tl, t.id, from, to)
   }
   closeGap(tl, from, to)
