@@ -1,0 +1,69 @@
+// Dialogue avec l'agent : un tour = une demande, des gestes visibles, une annulation d'un seul coup.
+import { call, native } from '../app/native'
+import { current, get, listeners, set, tlOf, toast, turnEntries, type Ask, type Item, type Turn } from '../app/store'
+import type { Project } from '../core/types'
+import { active, clipEnd, duration, fpsOf, tc, uid } from '../core/util'
+import { runTool, toolDefs, type RunCtx } from './tools'
+import { speakChunk, speakEnd } from '../voice/speech'
+
+export const patchTurn = (id: string, f: (t: Turn) => Partial<Turn>) => set(s => ({ turns: s.turns.map(t => t.id === id ? { ...t, ...f(t) } : t) }))
+const item = (id: string, x: Item) => patchTurn(id, t => ({ items: [...t.items, x] }))
+let running: string | null = null, recent: string[] = [], external: { id: string; at: number } | null = null
+
+/** Plans modifiés entre deux états : c'est ce que la timeline met en lumière. */
+export function touched(a: Project, b: Project): string[] { const x = active(a).clips, y = active(b).clips; return Object.keys(y).filter(k => x[k] !== y[k]) }
+listeners.add(e => {
+  if (e.by === 'user') { recent = [...recent, e.label].slice(-6); return } const id = running ?? external?.id; if (!id) return; const t = touched(e.before, e.after)
+  patchTurn(id, q => { const l = q.items[q.items.length - 1], items = l?.type === 'change' && l.label === e.label ? [...q.items.slice(0, -1), { ...l, n: l.n + 1 }] : [...q.items, { type: 'change' as const, label: e.label, n: 1 }]; return { items, touched: [...new Set([...q.touched, ...t])], after: e.after } })
+})
+export async function detectAgents() { const list = await call<any[]>('agent.list'); set(s => ({ agent: { ...s.agent, list } })); return list }
+export async function startAgent(id: string) {
+  set(s => ({ agent: { ...s.agent, id, state: 'starting', error: undefined, options: [] } }))
+  try { const r = await call('agent.start', id, get().project.id); set(s => ({ agent: { ...s.agent, id, state: 'ready', options: r.options }, settings: { ...s.settings, agent: id } })); pump(); return true } catch (e: any) { set(s => ({ agent: { ...s.agent, state: 'error', error: e.message } })); return false }
+}
+function context(t: Turn): string {
+  const s = get(), tl = tlOf(s), c = current(s), sel = s.selection.map(i => tl.clips[i]).filter(Boolean), at = Object.values(tl.clips).filter(x => s.playhead >= x.start && s.playhead < clipEnd(x)), hov = s.hover && tl.clips[s.hover], edited = recent; recent = []
+  const L = [`page : ${s.page}`, `timeline : « ${tl.name} », ${tl.width}x${tl.height}, ${+fpsOf(tl).toFixed(3)} i/s, durée ${duration(tl)} images (${tc(tl, duration(tl))})`, `tête de lecture : image ${s.playhead} (${tc(tl, s.playhead)})`, `plans sous la tête : ${at.map(x => `${x.id} « ${x.name} »`).join(', ') || 'aucun'}`, `sélection : ${sel.map(x => `${x.id} « ${x.name} »`).join(', ') || 'aucune'}`]
+  if (c && !sel.length) L.push(`« ce plan » désigne probablement : ${c.id}`); if (hov && !s.selection.includes(hov.id)) L.push(`plan survolé : ${hov.id} « ${hov.name} »`); if (s.inOut) L.push(`passage marqué : ${s.inOut[0]} à ${s.inOut[1]}`)
+  if (s.mediaSel.length) L.push(`médias sélectionnés : ${s.mediaSel.map(i => `${i} « ${s.project.media[i]?.name} »`).join(', ')}`); if (s.page === 'etalonnage' && s.node) L.push(`nœud ouvert : ${s.node}`); if (edited.length) L.push(`gestes récents de l’utilisateur : ${edited.join(' ; ')}`)
+  const n = Object.keys(s.project.media).length; if (!n) L.push('Le projet ne contient aucun média.'); else if (!duration(tl)) L.push(`${n} média(s) importé(s), rien de monté.`); if (t.voice) L.push('demande dictée à la voix : transcription automatique, erreurs possibles')
+  return `<contexte>\n${L.join('\n')}\n</contexte>\n\n${t.ask}`
+}
+export function ask(text: string, voice = false) {
+  text = text.trim(); if (!text) return; const t: Turn = { id: uid('q'), ask: text, voice, by: 'ui', at: Date.now(), items: [], status: 'queued', touched: [] }; set(s => ({ turns: [...s.turns, t] }))
+  const a = get().agent; if (a.state === 'off' || a.state === 'error') { if (!a.id) { set({ dialog: 'agent' }); return } startAgent(a.id) } else pump()
+}
+async function pump() {
+  const s = get(), t = s.turns.find(x => x.status === 'queued'); if (running || !t || s.agent.state !== 'ready') return; running = t.id
+  set(x => ({ agent: { ...x.agent, state: 'busy' } })); patchTurn(t.id, () => ({ status: 'run', before: s.project, at: Date.now() }))
+  try { const stop = await call<string>('agent.prompt', [{ type: 'text', text: context(t) }]); patchTurn(t.id, q => ({ status: stop === 'cancelled' ? 'stopped' : 'done', after: get().project, items: closeTools(q.items) })); if (stop === 'refusal') item(t.id, { type: 'error', text: 'L’agent a refusé cette demande.' }) }
+  catch (e: any) { patchTurn(t.id, q => ({ status: 'error', items: [...closeTools(q.items), { type: 'error', text: e.message }] })) }
+  speakEnd(); running = null; set(x => ({ agent: { ...x.agent, state: x.agent.state === 'busy' ? 'ready' : x.agent.state } })); pump()
+}
+const closeTools = (i: Item[]) => i.map(x => x.type === 'tool' && x.status === 'run' ? { ...x, status: 'done' as const } : x)
+export const cancelAgent = () => { set(s => ({ turns: s.turns.map(t => t.status === 'queued' ? { ...t, status: 'stopped' } : t), asks: s.asks.filter(a => { if (a.answer) a.answer(null); return false }) })); if (running) call('agent.cancel').catch(() => {}); for (const c of live.values()) c.abort() }
+
+// ——— Événements de l'agent
+const LABEL: Record<string, string> = { get_timeline: 'Lit le montage', get_clip: 'Lit les réglages', look: 'Regarde l’image', contact_sheet: 'Parcourt les images', scopes: 'Lit les instruments', get_transcript: 'Relit le texte', transcribe: 'Transcrit la parole', analyze_media: 'Analyse le rush', listen: 'Écoute le mixage', qc_check: 'Contrôle le montage', list_effects: 'Cherche un effet', list_ai_models: 'Compare les modèles', auto_balance: 'Équilibre l’image', match_color: 'Raccorde les couleurs', segment_object: 'Détoure le sujet', estimate_depth: 'Mesure la profondeur', track_motion: 'Suit le mouvement', stabilize: 'Stabilise', remove_object: 'Efface l’objet', slow_motion: 'Crée le ralenti', upscale: 'Agrandit', ai_generate: 'Prépare une génération', remove_silences: 'Resserre les silences', import_media: 'Importe', export_video: 'Exporte le film', export_interchange: 'Exporte le montage', control: 'Déplace la lecture', undo: 'Annule', redo: 'Rétablit' }
+native?.on.agent((e: any) => {
+  if (e.type === 'mode') { set(s => ({ agent: { ...s.agent, options: e.options } })); return } if (e.type === 'exit') { running = null; set(s => ({ agent: { ...s.agent, state: 'error', error: e.error } })); return } const id = running; if (!id) return
+  if (e.type === 'text' || e.type === 'thought') { if (!e.text) return; if (e.type === 'text') speakChunk(e.text); patchTurn(id, t => { const l = t.items[t.items.length - 1]; return { items: l?.type === e.type ? [...t.items.slice(0, -1), { ...l, text: (l as any).text + e.text }] : [...t.items, { type: e.type, text: e.text }] } }) }
+  else if (e.type === 'plan') patchTurn(id, () => ({ plan: e.entries }))
+  else if (e.type === 'tool') { if (/contrechamp/i.test(`${e.title} ${e.name}`) || get().turns.find(t => t.id === id)?.items.some(i => i.type === 'tool' && i.id === e.id) === false && !e.title) return; patchTurn(id, t => { const i = t.items.findIndex(x => x.type === 'tool' && x.id === e.id), st = e.status === 'completed' ? 'done' as const : e.status === 'failed' ? 'error' as const : 'run' as const; if (i >= 0) return { items: t.items.map((x, k) => k === i ? { ...(x as any), status: st, label: e.title ?? (x as any).label } : x) }; if (/^(ToolSearch|mcp__contrechamp|TodoWrite)/.test(e.title ?? '')) return {}; return { items: [...t.items, { type: 'tool', id: e.id, label: e.title ?? 'Action', status: st, detail: e.detail }] } }) }
+})
+let ak = 0
+const pushAsk = (a: Omit<Ask, 'id'>) => new Promise<string | null>(ok => { const id = --ak; set(s => ({ asks: [...s.asks, { ...a, id, answer: r => { set(q => ({ asks: q.asks.filter(z => z.id !== id) })); ok(r) } }] })) })
+native?.on.ask((n: number, a: any) => pushAsk({ kind: 'permission', title: a.title, detail: a.detail, options: a.options }).then(r => call('agent.answer', n, r)))
+export const askSpend = async (title: string, detail: string) => (await pushAsk({ kind: 'spend', title, detail, options: [{ id: 'yes', name: 'Accepter et envoyer', kind: 'allow_once' }, { id: 'no', name: 'Refuser', kind: 'reject_once' }] })) === 'yes'
+
+// ——— Appels d'outils, de l'agent intégré ou d'un client MCP externe
+const live = new Map<number, AbortController>()
+native?.on.toolAbort((id: number) => live.get(id)?.abort())
+native?.on.tool(async (id: number, name: string, args: any, source: string) => {
+  let turn = running; if (source !== 'agent' || !turn) { if (!external || Date.now() - external.at > 45000) { const t: Turn = { id: uid('q'), ask: 'Agent externe', by: 'externe', at: Date.now(), items: [], status: 'done', before: get().project, touched: [] }; external = { id: t.id, at: Date.now() }; set(s => ({ turns: [...s.turns, t] })) } external.at = Date.now(); turn = external.id } else external = null
+  const c = new AbortController(); live.set(id, c); const key = 'o' + id, lab = LABEL[name], T = turn; if (lab) item(T, { type: 'tool', id: key, label: lab, status: 'run' })
+  const cx: RunCtx = { turn: T, signal: c.signal, see: (label, img) => patchTurn(T, t => ({ items: [...t.items.filter(x => !(x.type === 'tool' && x.id === key)), { type: 'see', label, img }] })), file: (path, label) => item(T, { type: 'file', path, label }), ask: askSpend }
+  const r = await runTool(name, args, cx); live.delete(id); if (lab) patchTurn(T, t => ({ items: t.items.map(x => x.type === 'tool' && x.id === key ? { ...x, status: r.isError ? 'error' : 'done', detail: r.isError ? r.content[0].text : undefined } : x) })); call('tool.done', id, r).catch(() => {})
+})
+export const registerTools = () => call('tools.register', toolDefs()).catch(e => toast(e.message, true))
+void turnEntries

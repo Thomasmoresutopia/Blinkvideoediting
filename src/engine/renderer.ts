@@ -23,6 +23,13 @@ export const paramUniform = (p: ParamDef) => `uniform ${p.type === 'color' ? 've
 export const effectSource = (params: ParamDef[], glsl: string) => SH.FX_HEAD + params.map(paramUniform).join('') + glsl
 export const transitionSource = (params: ParamDef[], glsl: string) => SH.TR_HEAD + params.map(paramUniform).join('') + glsl
 
+/** Fige des choix connus d'avance dans le shader : les branches mortes disparaissent à la compilation (trois fois plus rapide sans carte graphique). */
+const fixed = new Map<string, string>()
+function fix(src: string, v: Record<string, number | boolean>): string {
+  const k = src.length + JSON.stringify(v), hit = fixed.get(k); if (hit) return hit; let head = ''
+  let o = src; for (const [n, x] of Object.entries(v)) { o = o.replace(new RegExp(`(uniform (?:int|bool) [^;]*?)\\b${n}\\b,?([^;]*;)`), (_, a, b) => (a + b).replace(/,;/, ';').replace(/^uniform (int|bool) ;/, '')); head += `const ${typeof x === 'boolean' ? 'bool' : 'int'} ${n}=${x};\n` }
+  const i = o.indexOf('uniform'); o = o.slice(0, i) + head + o.slice(i); fixed.set(k, o); return o
+}
 export const needKey = (kind: 'media' | 'matte', id: string, t: number, fps: number) => `${kind}:${id}@${Math.floor(t * fps + 1e-3)}`
 
 interface Ref { clip: Clip; t: number; M: number[] }
@@ -259,7 +266,7 @@ export class Renderer {
       const sp = SPACES[m.space], rot = m.rotation ?? 0, sw = rot % 180 ? fr.h : fr.w, sh = fr.h / (fr.stacked ? 2 : 1), rh = rot % 180 ? fr.w : sh, rw = rot % 180 ? sh : sw
       const [fw] = this.fitSize(p, tl, c), sc = Math.min(1, Math.max(0.05, fw * W * maxOf(c.tf?.scale, 1) * Math.max(maxOf(c.tf?.sx, 1), maxOf(c.tf?.sy, 1)) / rw))
       const q = (v: number) => Math.max(2, Math.round(v * sc / 2) * 2); src = g.tex(q(rw), q(rh)); space = m.space; scene = sp.scene
-      g.use(SH.DECODE).s('uTex', fr.tex).i('uSpace', sp.id).m('uM', gamutMatrix(sp.gamut, 'ap1')).f('uRatio', rw / src.w, rh / src.h).f('uSrc', rw, rh).i('uStack', fr.stacked ? 1 : 0).i('uPremul', fr.premul ? 1 : 0).i('uRot', rot).draw(src)
+      g.use(fix(SH.DECODE, { uSpace: sp.id, uStack: !!fr.stacked, uPremul: !!fr.premul, uRot: rot })).s('uTex', fr.tex).m('uM', gamutMatrix(sp.gamut, 'ap1')).f('uRatio', rw / src.w, rh / src.h).f('uSrc', rw, rh).draw(src)
     } else if (c.kind === 'title') src = this.title(tl, c, c.title!, W, H, lf)
     else if (c.kind === 'generator') { const z = g.clear(g.tex(W, H)); src = this.effect(p, tl, c, { type: c.gen!.type, params: c.gen!.params }, z, f, frames); g.free(z) }
     else { src = g.tex(W, H); g.use(SH.MIX_MASK).s('uA', below).s('uB', below).f('uK', 1).i('uHas', 0).draw(src) }
@@ -303,7 +310,7 @@ export class Renderer {
   /** Encode vers la cible. `present` : canevas (retourné) ; `u8` : texture lisible ; `u16` : 16 bits empaquetés. */
   output(tl: Timeline, src: Tex, to: 'present' | 'u8' | 'u16', o: { preview?: boolean; alpha?: boolean; view?: number; cmp?: Tex; split?: number; frame?: number; bg?: [number, number, number] } = {}): Tex | null {
     const g = this.gl, out = OUTPUTS[tl.output], sdr = o.preview && out.hdr, sp = sdr ? OUTPUTS.rec709 : out
-    g.use(SH.OUTPUT).s('uTex', src).i('uSpace', sp.id).m('uM', gamutMatrix('ap1', sp.gamut)).f('uBg', ...(o.bg ?? [0, 0, 0])).i('uPack', to === 'u16' ? 1 : 0).i('uAlpha', o.alpha ? 1 : 0).i('uTone', sdr ? 1 : 0).f('uPeak', (tl.peak ?? 1000) / 203).i('uFlip', to === 'present' ? 1 : 0).i('uDither', to === 'present' ? 1 : 0).i('uView', o.view ?? 0).f('uFrame', o.frame ?? 0).i('uHasCmp', o.cmp ? 1 : 0).f('uSplit', o.split ?? 0)
+    g.use(fix(SH.OUTPUT, { uSpace: sp.id, uPack: to === 'u16' ? 1 : 0, uAlpha: !!o.alpha, uTone: !!sdr, uDither: to === 'present', uView: o.view ?? 0, uHasCmp: !!o.cmp })).s('uTex', src).m('uM', gamutMatrix('ap1', sp.gamut)).f('uBg', ...(o.bg ?? [0, 0, 0])).f('uPeak', (tl.peak ?? 1000) / 203).i('uFlip', to === 'present' ? 1 : 0).f('uFrame', o.frame ?? 0).f('uSplit', o.split ?? 0)
     g.s('uCmp', o.cmp ?? src)
     if (to === 'present') { g.draw(null); return null }
     const t = to === 'u16' ? g.tex(src.w * 2, src.h, 'u8') : g.tex(src.w, src.h, 'u8'); return g.draw(t)

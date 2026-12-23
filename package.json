@@ -37,5 +37,11 @@
     "typescript": "^7.1.2",
     "vite": "^8.4.5",
     "vitest": "^5.1.2"
+  },
+  "scripts": {
+    "build": "vite build && node build.mjs",
+    "start": "npm run build && electron .",
+    "check": "tsc -p .",
+    "test": "vitest run --dir tests && node tests/engine.mjs"
   }
 }

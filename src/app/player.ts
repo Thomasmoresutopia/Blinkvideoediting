@@ -1,0 +1,159 @@
+// Lecture : décodage matériel, rendu par le même moteur que l'export, horloge calée sur le son.
+import { ALL_FORMATS, Input, UrlSource, VideoSampleSink, type VideoSample } from 'mediabunny'
+import { audible, clipStrip, duckCurve, pcmSpec, pcmTime, RATE, trackBus, type Strip } from '../audio/graph'
+import type { Clip, Media, Project, Timeline } from '../core/types'
+import { active, clipEnd, duration, fpsOf, toSec } from '../core/util'
+import { parseCube, type Lut } from '../engine/curves'
+import { Renderer, type Frame, type Need, type RenderOpts } from '../engine/renderer'
+import { call, url } from './native'
+import { get, seeks, set, toast, useStore } from './store'
+
+interface Iter { gen: AsyncGenerator<VideoSample, void, unknown>; pos: number; used: number; busy: boolean }
+/** Un fichier vidéo décodé vers des textures, avec quelques lecteurs pour les usages simultanés du même rush. */
+class Stream {
+  private sink?: Promise<{ sink: VideoSampleSink; t0: number; last: number }>; private its: Iter[] = []; private wants = new Set<number>(); private pins = new Map<number, number>(); private wait = new Map<number, ((ok: boolean) => void)[]>(); private running = 0; private input?: Input; private n = 0; used = 0
+  constructor(readonly path: string, private fps: number, private put: (i: number, s: VideoSample) => void, private has: (i: number) => boolean) {}
+  private open() { return this.sink ??= (async () => { this.input = new Input({ source: new UrlSource(url(this.path)), formats: ALL_FORMATS }); const t = await this.input.getPrimaryVideoTrack(); if (!t) throw new Error('Pas d’image'); const t0 = await t.getFirstTimestamp(), end = await t.computeDuration(); return { sink: new VideoSampleSink(t), t0, last: Math.max(0, Math.round((end - t0) * this.fps) - 1) } })() }
+  /** `pin` : demande qu'un déplacement de la tête de lecture ne doit pas annuler (regard de l'agent, mesure). */
+  want(i: number, pin = false): Promise<boolean> { if (this.has(i)) return Promise.resolve(true); if (pin) this.pins.set(i, (this.pins.get(i) ?? 0) + 1); return new Promise(ok0 => { const ok = (r: boolean) => { if (pin) { const n = this.pins.get(i)! - 1; n ? this.pins.set(i, n) : this.pins.delete(i) } ok0(r) }; this.wait.set(i, [...(this.wait.get(i) ?? []), ok]); this.wants.add(i); this.pump() }) }
+  /** Oublie les images demandées dont on n'a plus besoin. */
+  keep(f: (i: number) => boolean) { for (const i of this.wants) if (!f(i) && !this.pins.has(i)) { this.wants.delete(i); this.done(i, false) } }
+  private done(i: number, ok: boolean) { this.wait.get(i)?.forEach(f => f(ok)); this.wait.delete(i) }
+  private async pump() {
+    if (this.running >= 2) return; this.running++
+    try {
+      const S = await this.open()
+      while (this.wants.size) {
+        const free = this.its.filter(x => !x.busy), ws = [...this.wants].sort((a, b) => a - b); let i = -1, it: Iter | undefined
+        for (const w of ws) { const c = free.filter(x => x.pos <= w && w - x.pos < Math.max(12, this.fps)).sort((a, b) => b.pos - a.pos)[0]; if (c) { i = w; it = c; break } }
+        if (!it) { if (this.its.some(x => x.busy && ws.some(w => w >= x.pos && w - x.pos < this.fps))) break; i = ws[0]; if (this.its.length >= 3) { const v = free.sort((a, b) => a.used - b.used)[0]; if (!v) break; this.its.splice(this.its.indexOf(v), 1); v.gen.return().catch(() => {}) } const k = Math.min(i, S.last); it = { gen: S.sink.samples(S.t0 + (k + 0.25) / this.fps), pos: k, used: 0, busy: false }; this.its.push(it) }
+        it.busy = true; it.used = ++this.n
+        try {
+          const r = await it.gen.next(); if (r.done || !r.value) { for (const w of this.wants) if (w >= it.pos) { this.wants.delete(w); this.done(w, false) } this.its.splice(this.its.indexOf(it), 1); continue }
+          const s = r.value, k = Math.round((s.timestamp - S.t0) * this.fps); this.put(k, s); s.close(); it.pos = k + 1
+          for (const w of [...this.wants]) if (w === k || (w < k && w >= i) || (w > S.last && k === S.last)) { if (w !== k) this.alias(w, k); this.wants.delete(w); this.done(w, true) }
+        } finally { it.busy = false }
+      }
+    } catch (e) { this.sink = undefined; for (const w of this.wants) this.done(w, false); this.wants.clear() } finally { this.running-- }
+  }
+  alias: (w: number, k: number) => void = () => {}
+  close() { for (const x of this.its) x.gen.return().catch(() => {}); this.its = []; this.pins.clear(); this.keep(() => false); this.input?.dispose(); this.sink = undefined }
+}
+interface Slot { tex: WebGLTexture; w: number; h: number; stacked?: boolean; bytes: number; used: number }
+
+const LUTS = new Map<string, Lut | null>()
+export async function needLuts(p: Project) { const paths = new Set<string>(); for (const t of Object.values(p.timelines)) for (const g of [t.grade, ...Object.values(t.clips).map(c => c.grade)]) for (const n of g?.nodes ?? []) if (n.lut) paths.add(n.lut.path); for (const l of p.looks) for (const n of l.grade.nodes) if (n.lut) paths.add(n.lut.path); for (const f of paths) if (!LUTS.has(f)) { LUTS.set(f, null); try { LUTS.set(f, parseCube(await call('lut.read', f))) } catch (e: any) { toast(`LUT : ${e.message}`, true) } } return paths }
+
+export class Player {
+  R: Renderer; canvas: HTMLCanvasElement; private streams = new Map<string, Stream>(); private cache = new Map<string, Slot>(); private bytes = 0; private tick = 0
+  size = { w: 960, h: 540 }; dropped = 0; shown = 0; onFrame = new Set<(f: number) => void>(); private raf = 0; private pending = 0; private drawing = false; private again = false; level = [0, 0]
+  audio = new Sound()
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas; this.R = new Renderer(canvas); this.R.loadLut = p => LUTS.get(p) ?? undefined
+    let prev = get(); useStore.subscribe(s => {
+      const o = prev; prev = s
+      if (s.project !== o.project) { needLuts(s.project).then(p => { if (p.size) this.draw() }); if (s.playing) this.audio.restart(); this.draw() }
+      else if (s.playhead !== o.playhead && !s.playing || s.view !== o.view || s.compare !== o.compare || s.node !== o.node) this.draw()
+      if (s.playing !== o.playing) s.playing ? this.start() : this.stop()
+    }); seeks.add(() => { if (get().playing) this.audio.start(get().playhead); this.draw() })
+    canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); toast('La carte graphique a été réinitialisée. Rouvrez la fenêtre si l’image ne revient pas.', true) })
+  }
+  resize(w: number, h: number) { if (w === this.size.w && h === this.size.h) return; this.size = { w, h }; this.draw() }
+
+  // ——— Images
+  private source(p: Project, n: Need): { path: string; fps: number; stacked?: boolean; image?: boolean } | undefined { if (n.kind === 'matte') { const m = p.mattes[n.id]; return m && { path: m.path, fps: m.fps } } const m = p.media[n.id]; return m?.proxy ? { path: m.proxy, fps: m.fps || 25, stacked: !!m.hasAlpha && m.kind === 'video', image: m.kind === 'image' } : undefined }
+  private store(key: string, w: number, h: number, up: (gl: WebGL2RenderingContext) => void, stacked?: boolean) {
+    const g = this.R.gl, gl = g.gl, old = this.cache.get(key); if (old) return
+    while (this.bytes > 7e8 && this.cache.size > 24) { let k = '', u = Infinity; for (const [i, s] of this.cache) if (s.used < u) { u = s.used; k = i } const s = this.cache.get(k)!; if (![...this.cache.values()].some(x => x !== s && x.tex === s.tex)) gl.deleteTexture(s.tex); this.bytes -= s.bytes; this.cache.delete(k) }
+    const tex = g.scratch(); up(gl); g.params(); this.cache.set(key, { tex, w, h, stacked, bytes: w * h * 4, used: ++this.tick }); this.bytes += w * h * 4
+  }
+  private stream(path: string, fps: number, stacked?: boolean) {
+    let s = this.streams.get(path); if (!s) {
+      s = new Stream(path, fps, (i, v) => { const f = v.toVideoFrame(); try { this.store(`${path}#${i}`, f.displayWidth, f.displayHeight, gl => { gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, f) }, stacked) } finally { f.close() } }, i => this.cache.has(`${path}#${i}`))
+      s.alias = (w, k) => { const a = this.cache.get(`${path}#${k}`); if (a) this.cache.set(`${path}#${w}`, { ...a, bytes: 0 }) }; this.streams.set(path, s); if (this.streams.size > 12) { const v = [...this.streams.values()].sort((a, b) => a.used - b.used)[0]; if (v !== s) { v.close(); this.streams.delete(v.path) } }
+    } s.used = ++this.tick; return s
+  }
+  private images = new Map<string, Promise<boolean>>()
+  private image(path: string) { const k = path + '#0'; if (this.cache.has(k)) return Promise.resolve(true); let p = this.images.get(k); if (!p) { p = (async () => { try { const b = await createImageBitmap(await (await fetch(url(path))).blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }); this.store(k, b.width, b.height, gl => { gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, b) }); b.close(); return true } catch { return false } finally { this.images.delete(k) } })(); this.images.set(k, p) } return p }
+  private idx = (n: Need, fps: number, image?: boolean) => image ? 0 : Math.floor(n.t * fps + 1e-3)
+  private ask(p: Project, ns: Need[], pin = false) { return Promise.all(ns.map(n => { const s = this.source(p, n); if (!s) return false; return s.image ? this.image(s.path) : this.stream(s.path, s.fps, s.stacked).want(this.idx(n, s.fps), pin) })) }
+  /** Images déjà décodées ; à défaut, la plus proche si l'on préfère un aperçu immédiat. */
+  private frames(p: Project, ns: Need[], near = false): { map: Map<string, Frame>; full: boolean } {
+    const map = new Map<string, Frame>(); let full = true
+    for (const n of ns) { const s = this.source(p, n); if (!s) continue; const i = this.idx(n, s.fps, s.image); let c = this.cache.get(`${s.path}#${i}`); if (!c) { full = false; if (near) for (let k = 1; k < 24 && !c; k++) c = this.cache.get(`${s.path}#${i - k}`) ?? this.cache.get(`${s.path}#${i + k}`) } if (c) { c.used = ++this.tick; map.set(n.key, { tex: c.tex, w: c.w, h: c.h, stacked: c.stacked }) } }
+    return { map, full }
+  }
+  private scaleFor(tl: Timeline) { const q = this.size.w / tl.width; return Math.min(1, Math.max(0.1, q)) }
+  private paint(p: Project, f: number, near: boolean) {
+    const s = get(), tl = active(p), o: RenderOpts = { scale: this.scaleFor(tl) }, W = Math.round(tl.width * o.scale!), H = Math.round(tl.height * o.scale!); const { map, full } = this.frames(p, this.R.needs(p, tl, f), near); if (!full && !near) return false
+    if (this.canvas.width !== W || this.canvas.height !== H) { this.canvas.width = W; this.canvas.height = H }
+    const t = this.R.render(p, tl, f, map, o); let cmp
+    if (s.compare) { const q = s.compare.mode === 'turn' ? s.turns.find(x => x.id === s.compare!.turn)?.before : p; if (q) { const ql = active(q), fr = this.frames(q, this.R.needs(q, ql, f), true); cmp = this.R.render(q, ql.width === tl.width && ql.height === tl.height ? ql : { ...ql, width: tl.width, height: tl.height }, f, fr.map, { ...o, noGrade: s.compare.mode === 'grade' }) } }
+    this.R.output(tl, t, 'present', { preview: true, view: s.view, cmp, split: s.compare?.split, frame: f }); this.shown = f; this.last = { p, f }; this.R.gl.endFrame(); this.onFrame.forEach(x => x(f)); return true
+  }
+  last: { p: Project; f: number } | null = null
+  /** Affiche l'image de la tête de lecture dès qu'elle est prête ; les demandes intermédiaires sont sautées. */
+  draw() { if (get().playing) return; if (this.drawing) { this.again = true; return } this.drawing = true; requestAnimationFrame(async () => {
+    try { const s = get(), p = s.project, tl = active(p), f = Math.min(s.playhead, Math.max(0, duration(tl) - 1)), ns = this.R.needs(p, tl, f), q = s.compare?.mode === 'turn' && s.turns.find(x => x.id === s.compare!.turn)?.before
+      if (!this.frames(p, ns).full) this.paint(p, f, true)
+      for (const x of this.streams.values()) x.keep(() => false)
+      const w = this.ask(p, ns); if (q) await this.ask(q, this.R.needs(q, active(q), f)); await w; if (!get().playing) this.paint(p, f, true)
+    } catch (e: any) { console.error('rendu', e); toast(`Rendu : ${String(e.message).slice(0, 160)}`, true) } finally { this.drawing = false; if (this.again) { this.again = false; this.draw() } }
+  }) }
+  private start() {
+    const s = get(); this.dropped = 0; let lastF = -1; this.audio.start(s.playhead); cancelAnimationFrame(this.raf)
+    const loop = () => {
+      const s = get(); if (!s.playing) return; this.raf = requestAnimationFrame(loop)
+      const p = s.project, tl = active(p), end = s.loop && s.inOut ? s.inOut[1] : duration(tl); let f = this.audio.frame(tl)
+      if (f >= end) { if (s.loop) { const a = s.inOut?.[0] ?? 0; set({ playhead: a }); this.audio.start(a); return } set({ playing: false, playhead: Math.max(0, end - 1) }); return }
+      if (f === lastF) return
+      const look: Need[] = [], ahead = Math.round(fpsOf(tl) * 0.5); for (let k = 0; k <= ahead; k++) if (f + k < end) look.push(...this.R.needs(p, tl, f + k))
+      const keys = new Map<string, Set<number>>(); for (const n of look) { const q = this.source(p, n); if (q && !q.image) { let z = keys.get(q.path); if (!z) keys.set(q.path, z = new Set()); z.add(this.idx(n, q.fps)) } } for (const [k, x] of this.streams) x.keep(i => !!keys.get(k)?.has(i)); this.ask(p, look)
+      try { if (this.paint(p, f, false) || (this.pending++ > 6 && this.paint(p, f, true))) { if (lastF >= 0 && f > lastF + 1) this.dropped += f - lastF - 1; lastF = f; this.pending = 0; set({ playhead: f }) } } catch (e: any) { set({ playing: false }); toast(`Rendu : ${e.message}`, true) }
+    }; this.raf = requestAnimationFrame(loop)
+  }
+  private stop() { cancelAnimationFrame(this.raf); this.audio.stop(); this.draw() }
+
+  /** Rend une image quelconque sans toucher à l'affichage (regards de l'agent, vignettes, mesures). */
+  async grab(p: Project, tl: Timeline, f: number, o: RenderOpts & { width?: number } = {}): Promise<{ data: Uint8Array; w: number; h: number }> {
+    await needLuts(p); const ns = this.R.needs(p, tl, f, o); await this.ask(p, ns, true); const { map } = this.frames(p, ns, true), scale = Math.min(1, (o.width ?? 960) / tl.width), g = this.R.gl
+    const out = this.R.output(tl, this.R.render(p, tl, f, map, { ...o, scale }), 'u8', { preview: true })!, data = this.R.read(out), r = { data, w: out.w, h: out.h }; g.endFrame(); return r
+  }
+  /** Mesure l'image affichée, en petit. */
+  sample(w = 480): { data: Uint8Array; w: number; h: number } | null { if (!this.last) return null; const { p, f } = this.last, tl = active(p); const { map } = this.frames(p, this.R.needs(p, tl, f), true); const out = this.R.output(tl, this.R.render(p, tl, f, map, { scale: Math.min(1, w / tl.width) }), 'u8', { preview: true })!; const r = { data: this.R.read(out), w: out.w, h: out.h }; this.R.gl.endFrame(); return r }
+  thumb = async (p: Project, tl: Timeline, f: number, width = 160) => { const r = await this.grab(p, tl, f, { width }); return new ImageData(new Uint8ClampedArray(r.data.buffer as ArrayBuffer), r.w, r.h) }
+}
+
+/** Son de la timeline, programmé par blocs depuis le PCM préparé. */
+class Sound {
+  ctx = new AudioContext({ sampleRate: RATE, latencyHint: 'interactive' }); private master = this.ctx.createGain(); private an = [this.ctx.createAnalyser(), this.ctx.createAnalyser()]; private buses = new Map<string, ReturnType<typeof trackBus> & { an: AnalyserNode }>(); private strips = new Map<string, { s: Strip; next: number; c: Clip; busy: boolean }>(); private srcs = new Set<AudioBufferSourceNode>(); private t0 = 0; private f0 = 0; private on = false; private timer: any; private gen = 0
+  private files = new Map<string, Promise<string>>(); peaks = new Map<string, Uint8Array>()
+  constructor() { const sp = this.ctx.createChannelSplitter(2); this.master.connect(this.ctx.destination); this.master.connect(sp); this.an.forEach((a, i) => { a.fftSize = 2048; sp.connect(a, i) }) }
+  frame(tl: Timeline) { const lat = this.ctx.outputLatency || 0; return Math.max(this.f0, Math.floor(this.f0 + (this.ctx.currentTime - lat - this.t0) * fpsOf(tl) + 1e-3)) }
+  start(f: number) { this.halt(); this.on = true; const g = ++this.gen; this.ctx.resume(); this.f0 = f; this.t0 = this.ctx.currentTime + 0.12; const p = get().project, tl = active(p)
+    for (const t of tl.tracks) if (t.kind === 'audio') { const b = trackBus(this.ctx, this.master, t), an = this.ctx.createAnalyser(); an.fftSize = 1024; b.input.connect(an); const d = duckCurve(p, tl, t, this.peaks); if (d) { const s = d.slice(f, Math.min(d.length, f + Math.ceil(fpsOf(tl) * 1800))); if (s.length > 1) b.duck.setValueCurveAtTime(s, this.t0, (s.length - 1) / fpsOf(tl)) } this.buses.set(t.id, { ...b, an }) }
+    const go = () => { if (this.on && g === this.gen) { this.fill(p, tl, g); this.timer = setTimeout(go, 200) } }; go() }
+  private re: any; restart() { clearTimeout(this.re); this.re = setTimeout(() => { if (this.on) this.start(this.frame(active(get().project))) }, 90) }
+  private halt() { clearTimeout(this.timer); for (const s of this.srcs) try { s.stop() } catch { /* pas commencé */ } this.srcs.clear(); this.strips.forEach(x => x.s.dispose()); this.strips.clear(); this.buses.forEach(b => b.dispose()); this.buses.clear() }
+  stop() { this.on = false; this.gen++; this.halt() }
+  duck(on: boolean) { this.master.gain.setTargetAtTime(on ? 0.12 : 1, this.ctx.currentTime, 0.05) }
+  file(p: Project, c: Clip): Promise<string> | undefined { const s = pcmSpec(p, c); if (!s.media.pcm) return; if (s.speed === 1 && !s.denoise) return Promise.resolve(s.media.pcm); const k = s.key; let f = this.files.get(k); if (!f) { this.files.set(k, f = call<string>('audio.prepare', s.media, s.speed, s.denoise)); f.catch(() => this.files.delete(k)) } return f }
+  async read(p: Project, c: Clip, at: number, n: number): Promise<Float32Array> { const f = await this.file(p, c); if (!f) return new Float32Array(0); const r = await fetch(url(f), { headers: { range: `bytes=${at * 8}-${(at + n) * 8 - 1}` } }); if (!r.ok) return new Float32Array(0); const b = await r.arrayBuffer(); return new Float32Array(b, 0, Math.floor(b.byteLength / 8) * 2) }
+  private fill(p: Project, tl: Timeline, g: number) {
+    const now = this.f0 + (this.ctx.currentTime - this.t0) * fpsOf(tl), hor = now + fpsOf(tl) * 3
+    for (const c of audible(tl)) {
+      if (clipEnd(c) <= now || c.start >= hor) continue; let x = this.strips.get(c.id)
+      if (!x) { const st = Math.max(c.start, this.f0), bus = this.buses.get(c.track); if (!bus) continue; x = { s: clipStrip(this.ctx, bus.input, tl, c, st - c.start, this.t0 + (st - this.f0) / fpsOf(tl)), next: st, c, busy: false }; this.strips.set(c.id, x) }
+      if (x.busy || x.next >= clipEnd(c) || x.next >= hor) continue; const a = x.next, b = Math.min(clipEnd(c), a + Math.ceil(fpsOf(tl) * 2)), m = p.media[c.media!], y = x; y.busy = true; y.next = b
+      const s0 = Math.max(0, Math.round(pcmTime(tl, c, m, a - c.start) * RATE)), n = Math.round(toSec(tl, b - a) * RATE)
+      this.read(p, c, s0, n).then(d => { y.busy = false; if (g !== this.gen || !d.length) return; const nf = d.length / 2, buf = this.ctx.createBuffer(2, nf, RATE), L = buf.getChannelData(0), R = buf.getChannelData(1); for (let i = 0; i < nf; i++) { L[i] = d[i * 2]; R[i] = d[i * 2 + 1] } const q = this.ctx.createBufferSource(); q.buffer = buf; q.connect(y.s.input); const at = this.t0 + (a - this.f0) / fpsOf(tl), late = this.ctx.currentTime - at; if (late < nf / RATE) { q.start(Math.max(at, this.ctx.currentTime), Math.max(0, late)); this.srcs.add(q); q.onended = () => this.srcs.delete(q) } }, () => { y.busy = false })
+    }
+  }
+  private buf = new Float32Array(2048)
+  private pk(a: AnalyserNode) { a.getFloatTimeDomainData(this.buf); let m = 0; for (let i = 0; i < a.fftSize; i++) m = Math.max(m, Math.abs(this.buf[i])); return m }
+  levels(): [number, number] { return this.on ? [this.pk(this.an[0]), this.pk(this.an[1])] : [0, 0] }
+  trackLevel(id: string) { const b = this.buses.get(id); return this.on && b ? this.pk(b.an) : 0 }
+}
+export let player: Player
+export const initPlayer = (c: HTMLCanvasElement) => player ??= new Player(c)
+export async function loadPeaks(m: Media) { if (!m.peaks || player?.audio.peaks.has(m.id)) return player?.audio.peaks.get(m.id); const d = new Uint8Array(await (await fetch(url(m.peaks))).arrayBuffer()); player?.audio.peaks.set(m.id, d); return d }

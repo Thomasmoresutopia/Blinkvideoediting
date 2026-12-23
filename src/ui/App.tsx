@@ -1,0 +1,50 @@
+import { Redo2, Settings2, Undo2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { detectAgents, registerTools, startAgent } from '../agent/session'
+import { call, native, type Job } from '../app/native'
+import { attempt, commit, current, dirty, dispatch, get, importPaths, jump, load, open, pendingUpd, play, redo, save, seek, set, tlOf, toast, undo, updateMedia, useStore, type Page } from '../app/store'
+import { newProject } from '../core/commands'
+import type { Media } from '../core/types'
+import { clipEnd, duration, fpsOf } from '../core/util'
+import { handsFree, talk } from '../voice/mic'
+import { Dialogs } from './Dialogs'
+import { GradeDeck, Scopes } from './Grade'
+import { IconBtn, MOD, useMenu } from './kit'
+import { Side } from './Side'
+import { Talk } from './Talk'
+import { Timeline } from './Timeline'
+import { Viewer } from './Viewer'
+
+const PAGES: [Page, string][] = [['montage', 'Montage'], ['etalonnage', 'Étalonnage'], ['effets', 'Effets'], ['son', 'Son'], ['livraison', 'Livraison']]
+let booted = false
+async function boot() {
+  if (booted) return; booted = true
+  native.on.job((j: Job) => { set(s => { const jobs = { ...s.jobs, [j.id]: j }; for (const k of Object.keys(jobs).slice(0, -40)) if (jobs[k].state !== 'run') delete jobs[k]; return { jobs } }) }); native.on.media((id: string, x: Partial<Media>) => { if (get().project.media[id]) updateMedia(id, x); else pendingUpd.set(id, { ...pendingUpd.get(id), ...x }) }); native.on.open((f: string) => attempt(() => open(f)))
+  native.on.closing(async () => { const s = get(); if (Object.keys(s.project.media).length || Object.keys(tlOf(s).clips).length) await call('project.autosave', s.project, s.file ?? undefined).catch(() => {}); if (s.file && dirty(s)) await call('project.save', s.project, s.file).catch(() => {}); native.closed() })
+  await registerTools(); const b = await call('boot'); set({ boot: b, settings: b.settings, agent: { ...get().agent, id: b.settings.agent } }); if (b.open) await attempt(() => open(b.open)); else { const r = await call('project.recover'); if (r && Object.keys(r.project.media).length) { if (r.file) load(r); else { (set as any)({ recover: r }); set({ dialog: 'recover' }) } } }
+  const l = await detectAgents(); if (b.settings.agent && l.some(a => a.id === b.settings.agent && a.path)) startAgent(b.settings.agent); else { const f = l.filter(a => a.path); if (f.length === 1) startAgent(f[0].id) } if (b.settings.handsFree) handsFree(true)
+  let last = get().project; setInterval(() => { const s = get(); if (s.project !== last) { last = s.project; call('project.autosave', s.project, s.file ?? undefined).catch(() => {}) } }, 8000)
+}
+let shuttle = 0
+function keys(e: KeyboardEvent) {
+  const t = e.target as HTMLElement; if (/INPUT|TEXTAREA|SELECT/.test(t.tagName) && !(t as HTMLInputElement).type?.match(/range|checkbox/) || get().dialog) return; const s = get(), tl = tlOf(s), k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey, stop = () => { e.preventDefault(); e.stopPropagation() }
+  if (mod) { if (k === 'z') { stop(); e.shiftKey ? redo() : undo() } else if (k === 'y') { stop(); redo() } else if (k === 's') { stop(); attempt(async () => { if (await save(e.shiftKey)) toast('Projet enregistré') }) } else if (k === 'o') { stop(); attempt(() => open()) } else if (k === 'i') { stop(); attempt(async () => { const f = await call<string[]>('dialog.import'); if (f.length) await importPaths(f) }) } else if (k === 'a') { stop(); set({ selection: Object.keys(tl.clips) }) } else if (k === 'd') { stop(); attempt(() => { const c = s.selection.map(i => tl.clips[i]).filter(c => c?.media); if (c.length) dispatch('add_clips', { clips: c.filter((x, i) => !x.link || c.findIndex(y => y.link === x.link) === i).map(x => ({ media: x.media!, in: x.in, duration: x.dur, at: Math.max(...c.map(clipEnd)) })), mode: 'insert' }) }) } return }
+  const f = Math.round(fpsOf(tl)), D = () => s.selection.length ? s.selection : undefined
+  switch (k) {
+    case ' ': stop(); play(); break; case 'v': if (!e.repeat) { stop(); talk(true) } break; case 'arrowleft': stop(); seek(s.playhead - (e.shiftKey ? f : 1)); break; case 'arrowright': stop(); seek(s.playhead + (e.shiftKey ? f : 1)); break; case 'arrowup': stop(); jump(-1); break; case 'arrowdown': stop(); jump(1); break; case 'home': seek(0); break; case 'end': seek(duration(tl)); break
+    case 'l': play(true); break; case 'k': play(false); break; case 'j': play(false); shuttle = f; seek(s.playhead - shuttle); break; case 'i': set({ inOut: [s.playhead, Math.max(s.playhead + 1, s.inOut?.[1] ?? duration(tl))] }); break; case 'o': set({ inOut: [Math.min(s.inOut?.[0] ?? 0, s.playhead), s.playhead + 1] }); break; case 'x': set({ inOut: null }); break
+    case 's': attempt(() => dispatch('split', { at: s.playhead, clips: D() })); break; case 'a': set({ tool: 'select' }); break; case 'b': set({ tool: 'blade' }); break; case 'n': set({ snap: !s.snap }); break; case 'c': set({ compare: s.compare ? null : { mode: 'grade', split: 0.5 } }); break; case 't': set({ overlay: s.overlay === 'transform' ? 'none' : 'transform' }); break; case 'f': document.fullscreenElement ? document.exitFullscreen() : document.querySelector('.viewer')?.requestFullscreen(); break
+    case 'm': attempt(() => dispatch('add_markers', { markers: [{ at: s.playhead, text: 'Repère' }] })); break; case 'q': case 'w': { const c = current(s); if (c) attempt(() => { commit([['trim', { clip: c.id, edge: k === 'q' ? 'start' : 'end', to: s.playhead, mode: 'ripple' }]], { label: k === 'q' ? 'Rogner le début' : 'Rogner la fin' }); if (k === 'q') seek(c.start) }); break }
+    case 'delete': case 'backspace': stop(); if (s.selection.length) attempt(() => dispatch('delete_clips', { ripple: !e.shiftKey })); else if (s.inOut) attempt(() => { dispatch('delete_ranges', { ranges: [s.inOut] }); set({ inOut: null }) }); break; case 'escape': set({ selection: [], overlay: 'none', tool: 'select', compare: null, picks: [] }); break
+    default: if (/^[1-5]$/.test(k)) set({ page: PAGES[+k - 1][0], overlay: 'none' })
+  }
+}
+export function App() {
+  const s = useStore(), [over, setOver] = useState(false), menu = useMenu(); useEffect(() => { boot(); const up = (e: KeyboardEvent) => { if (e.key.toLowerCase() === 'v') talk(false) }, bl = () => talk(false); addEventListener('keydown', keys); addEventListener('keyup', up); addEventListener('blur', bl); return () => { removeEventListener('keydown', keys); removeEventListener('keyup', up); removeEventListener('blur', bl) } }, [])
+  useEffect(() => { if (!s.toast) return; const t = setTimeout(() => { if (get().toast === s.toast) set({ toast: null }) }, s.toast.bad ? 7000 : 2600); return () => clearTimeout(t) }, [s.toast]); const prep = Object.values(s.jobs).filter(j => j.state === 'run'), D = duration(tlOf(s)), neu = () => { load({ project: newProject('Sans titre'), file: null }) }
+  const files = (e: React.MouseEvent) => { const r = e.currentTarget.getBoundingClientRect(); menu.open({ clientX: r.left, clientY: r.bottom + 4 }, [{ label: 'Nouveau projet', onClick: neu }, { label: 'Ouvrir', hint: `${MOD} O`, onClick: () => attempt(() => open()) }, { label: 'Enregistrer', hint: `${MOD} S`, onClick: () => attempt(() => save()) }, { label: 'Enregistrer sous', onClick: () => attempt(() => save(true)) }, ...((s.settings.recent ?? []) as string[]).slice(0, 6).flatMap((f, i) => [...(i ? [] : [{ sep: true, label: '' }]), { label: f.split(/[\\/]/).pop()!.replace(/\.contrechamp$/, ''), onClick: () => { attempt(() => open(f)) } }])]) }
+  return <div className={`app ${s.page} ${s.boot?.platform ?? ''}`} onDragEnter={e => { if (e.dataTransfer.types.includes('Files')) setOver(true) }} onDragOver={e => e.preventDefault()} onDrop={async e => { e.preventDefault(); setOver(false); if ((e.target as HTMLElement).closest('.tl-cv')) return; const p = [...e.dataTransfer.files].map(f => native.pathOf(f)).filter(Boolean); const pr = p.find(x => /\.contrechamp$/i.test(x)); if (pr) attempt(() => open(pr)); else if (p.length) attempt(() => importPaths(p)) }}>
+    <header className="top"><button type="button" className="proj" onClick={files} aria-haspopup="menu"><b>{s.project.name}</b>{dirty(s) && <i aria-label="Modifications non enregistrées" />}</button><IconBtn icon={Undo2} label={s.past.length ? `Annuler : ${s.past[s.past.length - 1].label}` : 'Annuler'} hint={`${MOD} Z`} disabled={!s.past.length} onClick={() => undo()} /><IconBtn icon={Redo2} label={s.future.length ? `Rétablir : ${s.future[0].label}` : 'Rétablir'} disabled={!s.future.length} onClick={() => redo()} /><span className="grow" />
+      <nav aria-label="Pages">{PAGES.map(([p, l], i) => <button type="button" key={p} aria-current={p === s.page ? 'page' : undefined} className={p === s.page ? 'on' : ''} title={`${l}  (${i + 1})`} onClick={() => set({ page: p, overlay: 'none' })}>{l}</button>)}</nav><span className="grow" />{prep.length > 0 && <span className="prep" title={prep.map(j => `${j.label} ${j.message}`).join('\n')}><i style={{ width: `${prep.reduce((a, j) => a + j.progress, 0) / prep.length * 100}%` }} />{prep.length > 1 ? `${prep.length} tâches` : prep[0].label}</span>}<IconBtn icon={Settings2} label="Réglages" onClick={() => set({ dialog: 'settings' })} /></header>
+    <Talk /><Viewer />{s.page === 'etalonnage' ? <Scopes /> : <Side />}{s.page === 'etalonnage' ? <GradeDeck /> : <Timeline />}<Dialogs />{menu.node}{over && <div className="over" onDragLeave={() => setOver(false)}><p>Déposez pour importer</p></div>}{s.toast && <div className={`toast ${s.toast.bad ? 'bad' : ''}`} role={s.toast.bad ? 'alert' : 'status'}>{s.toast.text}</div>}{!D && null}</div>
+}
