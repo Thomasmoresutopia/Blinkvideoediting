@@ -80,22 +80,47 @@ function serve(q: Request): Response {
 
 // ——— Médias
 const known = new Map<string, Media>(); const upd = (m: Media, x: Partial<Media>) => { Object.assign(m, x); known.set(m.id, m); for (const f of [m.path, m.proxy, m.pcm, m.peaks, m.strip]) allow(f); send('media', m.id, x) }
-let queue: Promise<any> = Promise.resolve()
-async function importFile(file: string, origin?: Media['origin']): Promise<Media> {
-  const m = await F.describe(path.resolve(file), 'm' + Date.now().toString(36).slice(-5) + Math.random().toString(36).slice(2, 5)); if (origin) m.origin = origin; known.set(m.id, m); allow(m.path); if (lib) post('first', [...known.values()].map(x => x.path)).catch(() => {})
-  const p = await F.probe(m.path); if (m.kind === 'video' && F.direct(m, p)) { m.proxy = m.path; m.status = 'ready' } if (m.kind === 'audio') m.status = 'ready'
-  if (m.kind === 'image') { m.proxy = await F.still(m); allow(m.proxy); m.status = 'ready' }
-  // Le reste se fait en arrière-plan : on peut déjà monter.
-  queue = queue.then(() => job(`Préparation de ${m.name}`, async (pr, s) => {
-    try {
-      if (m.hasAudio) { const pcm = await F.pcm(m.path); upd(m, { pcm }); upd(m, { peaks: await F.peaks(pcm) }) }
-      if (m.kind !== 'audio') { const st = m.kind === 'image' ? m.proxy! : m.path; if (m.kind === 'image') upd(m, { strip: await F.strip(m, st) }) }
-      if (m.kind === 'video') { const proxy = await F.proxy(m, f => pr(f * 0.9, 'Média optimisé'), s); upd(m, { proxy, status: 'ready' }); upd(m, { strip: await F.strip(m, proxy) }) }
-    } catch (e: any) { upd(m, { status: m.proxy ? 'ready' : 'error', error: e.message }); throw e }
-  }).promise.catch(() => {})); return m
+// ——— Préparation des rushes. D'abord ce qui sert à choisir (vignettes, ondes), pour tous ; puis, pour les seuls plans montés, le son complet et la copie fluide. Un long métrage a des dizaines d'heures de rushes : tout convertir prendrait des jours et des centaines de gigaoctets.
+type Need = 'apercu' | 'son' | 'copie'
+const todo: Record<Need, Set<string>> = { apercu: new Set(), son: new Set(), copie: new Set() }, live: Record<Need, number> = { apercu: 0, son: 0, copie: 0 }, WIDTH: Record<Need, number> = { apercu: Math.max(2, Math.ceil(os.cpus().length / 3)), son: 2, copie: 1 }, tried = new Map<string, number>()
+let used: string[] = [], batch: { n: number; of: number; p?: (f: number, m?: string) => void; end: () => void } | null = null
+const flowing = (m: Media) => m.kind !== 'video' || !!m.proxy && m.proxy !== m.path
+/** Ce qui manque encore à un média. */
+function plan(m: Media) {
+  if (m.status === 'error' && !fs.existsSync(m.path)) return; if (m.kind !== 'audio' && !m.strip || m.hasAudio && !m.peaks) todo.apercu.add(m.id)
+  if (m.kind === 'video' && !m.proxy) todo.copie.add(m.id); if (used.includes(m.id)) { if (m.hasAudio && !m.pcm) todo.son.add(m.id); if (!flowing(m)) todo.copie.add(m.id) }
 }
+function next(k: Need): Media | undefined {
+  const on = new Set(used), cs = [...todo[k]].map(i => known.get(i)).filter((m): m is Media => !!m); if (!cs.length) { todo[k].clear(); return undefined }
+  // Illisibles sans copie d'abord, puis montés, puis les plus courts : le plus de plans utiles le plus tôt.
+  const cost = (m: Media) => (k === 'copie' && !m.proxy ? 0 : 2) + (on.has(m.id) ? 0 : 1); cs.sort((a, b) => cost(a) - cost(b) || a.duration - b.duration); todo[k].delete(cs[0].id); return cs[0]
+}
+async function make(k: Need, m: Media) {
+  if (k === 'apercu') { if (m.kind !== 'audio' && !m.strip) upd(m, { strip: await F.strip(m, m.kind === 'image' ? m.proxy ?? m.path : m.path) }); if (m.hasAudio && !m.peaks) upd(m, { peaks: await F.peaks(m.path) }); return }
+  const size = k === 'son' ? m.duration * 384e3 : m.duration * 1.6e6; if (F.room() - size < 2e9) throw new Error(`Plus assez de place sur le disque pour préparer ${m.name}. Libérez de l’espace, ou videz le cache dans les Réglages.`)
+  await job(`Préparation de ${m.name}`, async (pr, s) => k === 'son' ? upd(m, { pcm: await F.pcm(m.path) }) : upd(m, { proxy: await F.proxy(m, f => pr(f, 'Copie fluide'), s), status: 'ready' })).promise
+}
+function pump() {
+  for (const k of ['apercu', 'son', 'copie'] as const) while (live[k] < WIDTH[k] && (k !== 'copie' || !live.apercu && !todo.apercu.size || [...todo.copie].some(i => !known.get(i)?.proxy))) {
+    const m = next(k); if (!m) break; live[k]++
+    if (k === 'apercu') { if (!batch) { batch = { n: 0, of: 0, end: () => {} }; const b = batch; job('Lecture des rushes', p => new Promise<void>(ok => { b.p = p; b.end = ok })) } batch.of = Math.max(batch.of, batch.n + todo.apercu.size + live.apercu) }
+    make(k, m).catch(e => { const n = (tried.get(m.id + k) ?? 0) + 1; tried.set(m.id + k, n); if (e.message !== 'Annulé') upd(m, m.proxy || m.kind === 'audio' ? { error: e.message } : { status: 'error', error: e.message }); if (k !== 'apercu' && /place sur le disque/.test(e.message)) { todo[k].clear(); send('notice', e.message) } }).finally(() => {
+      live[k]--; if (k === 'apercu' && batch) { batch.n++; batch.p?.(batch.n / batch.of, `${batch.n} sur ${batch.of}`); if (!live.apercu && !todo.apercu.size) { batch.end(); batch = null } } pump()
+    })
+  }
+}
+const newId = () => 'm' + Date.now().toString(36).slice(-5) + Math.random().toString(36).slice(2, 5)
+async function importFile(file: string, origin?: Media['origin']): Promise<Media> {
+  const f = path.resolve(file), p = await F.probe(f), m = await F.describe(f, newId(), p); if (origin) m.origin = origin; known.set(m.id, m); allow(m.path)
+  if (m.kind === 'video' && F.direct(m, p)) { m.proxy = m.path; m.status = 'ready' } if (m.kind === 'audio') m.status = 'ready'
+  if (m.kind === 'image') { m.proxy = await F.still(m); allow(m.proxy); m.status = 'ready' }
+  plan(m); setTimeout(() => { pump(); if (lib) post('first', [...known.values()].map(x => x.path)).catch(() => {}) }, 30); return m
+}
+/** Les médias posés dans le montage, dans l'ordre : eux seuls reçoivent le son complet et une copie fluide. */
+function use(ids: string[]) { used = ids; for (const i of ids) { const m = known.get(i); if (m && !['son', 'copie'].some(k => (tried.get(i + k) ?? 0) > 1)) plan(m) } const on = new Set(ids); for (const i of todo.copie) if (!on.has(i) && known.get(i)?.proxy) todo.copie.delete(i); for (const i of todo.son) if (!on.has(i)) todo.son.delete(i); pump() }
+async function pool<T, R>(l: T[], n: number, f: (x: T) => Promise<R>): Promise<R[]> { const out: R[] = new Array(l.length); let i = 0; await Promise.all(Array.from({ length: Math.min(n, l.length) }, async () => { while (i < l.length) { const k = i++; out[k] = await f(l[k]) } })); return out }
 const EXT = /\.(mp4|mov|m4v|mkv|avi|webm|mxf|mts|m2ts|ts|wmv|flv|mpe?g|3gp|gif|r3d|braw|wav|mp3|m4a|aac|flac|ogg|opus|aiff?|wma|png|jpe?g|webp|bmp|tiff?|heic|heif|avif|exr|dpx|tga|psd|jxl|hdr)$/i
-const expand = (ps: string[]) => ps.flatMap(p => { try { return fs.statSync(p).isDirectory() ? (fs.readdirSync(p, { recursive: true }) as string[]).filter(f => EXT.test(f) && !path.basename(f).startsWith('.')).sort().map(f => path.join(p, f)).slice(0, 2000) : [p] } catch { throw new Error(`Introuvable : ${p}`) } })
+const expand = (ps: string[]) => ps.flatMap(p => { try { return fs.statSync(p).isDirectory() ? (fs.readdirSync(p, { recursive: true }) as string[]).filter(f => EXT.test(f) && !path.basename(f).startsWith('.')).sort().map(f => path.join(p, f)).slice(0, 20000) : [p] } catch { throw new Error(`Introuvable : ${p}`) } })
 const outFile = (tag: string, ext: string) => path.join(D('creations'), `${tag}-${Date.now().toString(36)}${ext}`)
 
 // ——— Projets
@@ -104,10 +129,10 @@ const recent = (f: string) => { settings.recent = [f, ...settings.recent.filter(
 async function openProject(f: string) {
   const p: Project = JSON.parse(fs.readFileSync(f, 'utf8')); if (p.v !== 1 || !p.timelines) throw new Error('Ce fichier n’est pas un projet Contrechamp.')
   const missing: string[] = [], dir = path.dirname(f)
-  for (const m of Object.values(p.media)) { if (!fs.existsSync(m.path)) { const near = path.join(dir, path.basename(m.path)); if (fs.existsSync(near)) m.path = near; else { missing.push(m.path); m.status = 'error'; m.error = 'Fichier introuvable'; continue } } if (m.status === 'error') m.status = 'pending'; for (const k of ['proxy', 'pcm', 'peaks', 'strip'] as const) if (m[k] && !fs.existsSync(m[k]!)) delete m[k]; known.set(m.id, m); for (const x of [m.path, m.proxy, m.pcm, m.peaks, m.strip]) allow(x); if ((m.kind !== 'audio' && !m.proxy) || (m.hasAudio && !m.pcm) || (!m.strip && m.kind !== 'audio')) rebuild(m) }
+  for (const m of Object.values(p.media)) { if (!fs.existsSync(m.path)) { const near = path.join(dir, path.basename(m.path)); if (fs.existsSync(near)) m.path = near; else { missing.push(m.path); m.status = 'error'; m.error = 'Fichier introuvable'; continue } } if (m.status === 'error') { m.status = 'pending'; delete m.error } for (const k of ['proxy', 'pcm', 'peaks', 'strip'] as const) if (m[k] && !fs.existsSync(m[k]!)) delete m[k]; known.set(m.id, m); for (const x of [m.path, m.proxy, m.pcm, m.peaks, m.strip]) allow(x) }
+  used = []; const list = Object.values(p.media).filter(m => m.status !== 'error'); await pool(list.filter(m => m.kind !== 'audio' && !m.proxy), 4, async m => { try { if (m.kind === 'image') m.proxy = allow(await F.still(m)); else if (F.direct(m, await F.probe(m.path))) m.proxy = m.path; if (m.proxy) m.status = 'ready' } catch (e: any) { m.status = 'error'; m.error = e.message } }); for (const m of list) { if (m.kind === 'audio') m.status = 'ready'; if (m.status !== 'error') plan(m) } setTimeout(pump, 400)
   for (const x of Object.values(p.mattes)) allow(x.path); return { project: p, file: f, missing }
 }
-const rebuild = (m: Media) => { queue = queue.then(() => job(`Préparation de ${m.name}`, async (pr, s) => { if (m.hasAudio) { const pcm = await F.pcm(m.path); upd(m, { pcm, peaks: await F.peaks(pcm) }) } if (m.kind === 'image') upd(m, { proxy: await F.still(m), status: 'ready' }); if (m.kind === 'video') upd(m, { proxy: await F.proxy(m, f => pr(f), s), status: 'ready' }); if (m.kind !== 'audio') upd(m, { strip: await F.strip(m, m.proxy!) }); upd(m, { status: 'ready' }) }).promise.catch(() => {})) }
 
 // ——— Export
 function runExport(project: Project, opts: ExportOpts, luts: Record<string, string>) {
@@ -132,9 +157,9 @@ const api: Record<string, (...a: any[]) => any> = {
   'dialog.open': async () => (await dialog.showOpenDialog(win!, { filters: [{ name: 'Projet Contrechamp', extensions: ['contrechamp'] }], properties: ['openFile'] })).filePaths[0],
   'dialog.save': async (name: string, ext: string, label: string) => (await dialog.showSaveDialog(win!, { defaultPath: path.isAbsolute(name) ? name : path.join(app.getPath('videos'), name), filters: [{ name: label, extensions: [ext] }] })).filePath,
   'dialog.lut': async () => (await dialog.showOpenDialog(win!, { filters: [{ name: 'LUT', extensions: ['cube'] }], properties: ['openFile'] })).filePaths[0],
-  'media.import': async (paths: string[]) => { const out: any[] = []; for (const f of expand(paths)) try { out.push(await importFile(f)) } catch (e: any) { out.push({ error: e.message, path: f }) } return out },
+  'media.expand': (paths: string[]) => expand(paths), 'media.import': (paths: string[]) => pool(paths, 4, async f => { try { return await importFile(f) } catch (e: any) { return { error: e.message, path: f } } }), 'media.use': use, 'media.strip': async (m: Media, page: number) => allow(await F.stripPage(m, page)),
   'media.url': async (url: string) => { const u = new URL(url); if (!/^https?:$/.test(u.protocol)) throw new Error('Adresse http(s) attendue.'); const r = await net.fetch(url); if (!r.ok) throw new Error(`Téléchargement refusé (${r.status}).`); const ct = r.headers.get('content-type') ?? '', ext = path.extname(u.pathname) || (ct.includes('png') ? '.png' : ct.includes('jpeg') ? '.jpg' : ct.includes('webp') ? '.webp' : ct.includes('mpeg') && ct.includes('audio') ? '.mp3' : ct.includes('wav') ? '.wav' : ct.includes('quicktime') ? '.mov' : '.mp4'), f = path.join(D('telechargements'), (path.basename(u.pathname, ext).replace(/[^\w.-]/g, '_').slice(0, 60) || 'media') + '-' + Date.now().toString(36) + ext); fs.writeFileSync(f, Buffer.from(await r.arrayBuffer())); return importFile(f) },
-  'media.analyze': (m: Media) => job(`Analyse de ${m.name}`, () => F.analyze(m, m.proxy ?? m.path)).promise,
+  'media.analyze': (m: Media) => job(`Analyse de ${m.name}`, (p, s) => F.analyze(m, m.proxy ?? m.path, p, s)).promise,
   'media.reveal': (p: string) => { if (fs.existsSync(p)) shell.showItemInFolder(p) },
   'audio.prepare': async (m: Media, speed: number, denoise: number) => allow(await F.pcm(m.path, pcmFilter(speed, denoise))),
   'lut.read': (p: string) => { if (!/\.cube$/i.test(p) || fs.statSync(p).size > 6e7) throw new Error('Fichier .cube attendu.'); return fs.readFileSync(p, 'utf8') },
@@ -180,7 +205,7 @@ ipcMain.handle('api', async (e, name: string, ...a: any[]) => { if (e.sender !==
 async function createWindow() {
   win = new BrowserWindow({ width: 1600, height: 980, minWidth: 1100, minHeight: 700, show: false, backgroundColor: '#161616', title: 'Contrechamp', titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden', trafficLightPosition: { x: 14, y: 14 }, titleBarOverlay: process.platform === 'darwin' ? false : { color: '#161616', symbolColor: '#a8a8a8', height: 40 }, icon: path.join(HERE, '../dist/icon.png'), webPreferences: { preload: path.join(HERE, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false } })
   win.once('ready-to-show', () => { if (!process.env.CONTRECHAMP_HEADLESS) { win?.maximize(); win?.show() } }); win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:/.test(url)) shell.openExternal(url); return { action: 'deny' } }); win.webContents.on('will-navigate', (e, u) => { if (!u.startsWith(DEV ?? 'file:')) e.preventDefault() })
-  let closing = false; win.on('close', e => { if (!closing && win) { e.preventDefault(); send('closing'); setTimeout(() => { closing = true; win?.close() }, 1500); ipcMain.once('closed', () => { closing = true; win?.close() }) } }); win.on('closed', () => { win = null })
+  let closing = false; win.on('close', e => { if (!closing && win) { e.preventDefault(); send('closing'); setTimeout(() => { closing = true; win?.close() }, 20000); ipcMain.once('closed', () => { closing = true; win?.close() }) } }); win.on('closed', () => { win = null })
   DEV ? await win.loadURL(DEV) : await win.loadFile(path.join(HERE, '../dist/index.html'))
 }
 app.on('second-instance', (_, argv) => { win?.show(); win?.focus(); const f = argv.find(a => /\.contrechamp$/i.test(a)); if (f) send('open', f) }); app.on('open-file', (e, f) => { e.preventDefault(); win ? send('open', f) : openArg = f })

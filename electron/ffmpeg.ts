@@ -1,6 +1,7 @@
 // Tout ce qui passe par FFmpeg : analyse des fichiers, médias optimisés, son, mesures.
 import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import type { InputSpace, Media, MediaAnalysis } from '../src/core/types'
@@ -12,11 +13,11 @@ export const cacheDir = () => CACHE
 
 const live = new Set<ChildProcess>()
 export const killAll = () => { for (const c of live) c.kill('SIGKILL') }
-export interface RunOpts { onProgress?: (sec: number) => void; onStdout?: (b: Buffer) => void; signal?: AbortSignal; input?: Buffer }
+export interface RunOpts { onProgress?: (sec: number) => void; onStdout?: (b: Buffer) => void; signal?: AbortSignal; input?: Buffer; /** Priorité basse (0 à 19) : la préparation de fond ne doit pas gêner le montage. */ nice?: number }
 /** Lance FFmpeg et renvoie sa sortie d'erreur ; rejette avec un message court et lisible. */
 export function run(args: string[], o: RunOpts = {}): Promise<string> {
   return new Promise((ok, no) => {
-    const c = spawn(FF, ['-hide_banner', '-nostdin', ...(o.onProgress ? ['-progress', 'pipe:2', '-nostats'] : []), ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); live.add(c)
+    const c = spawn(FF, ['-hide_banner', '-nostdin', ...(o.onProgress ? ['-progress', 'pipe:2', '-nostats'] : []), ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); live.add(c); if (o.nice && c.pid) try { os.setPriority(c.pid, o.nice) } catch { /* déjà terminé, ou interdit */ }
     let err = ''; const stop = () => c.kill('SIGKILL'); o.signal?.addEventListener('abort', stop, { once: true })
     c.stdout!.on('data', d => o.onStdout?.(d))
     c.stderr!.on('data', d => { const s = d.toString(); err = (err + s).slice(-400000); if (o.onProgress) for (const m of s.matchAll(/out_time_us=(\d+)/g)) o.onProgress(+m[1] / 1e6) })
@@ -62,14 +63,17 @@ export function guessSpace(file: string, p: Probe): InputSpace {
 const id = (file: string, tag: string) => { const s = fs.statSync(file); return crypto.createHash('sha1').update(`${file}|${s.size}|${s.mtimeMs}|${tag}`).digest('hex').slice(0, 16) }
 export const cached = (file: string, tag: string, ext: string) => path.join(CACHE, id(file, tag) + '-' + tag.replace(/[^\w.-]/g, '_').slice(0, 40) + ext)
 /** Écrit d'abord dans un fichier temporaire : un cache interrompu n'est jamais pris pour un cache complet. */
-export async function once(out: string, make: (tmp: string) => Promise<any>) { if (fs.existsSync(out)) return out; const tmp = out.replace(/(\.\w+)$/, `.${process.pid}.${Math.random().toString(36).slice(2, 7)}.part$1`); try { await make(tmp); fs.renameSync(tmp, out) } catch (e) { fs.rmSync(tmp, { force: true }); throw e } return out }
+const making = new Map<string, Promise<string>>()
+/** Deux demandes du même fichier attendent le même travail. */
+export function once(out: string, make: (tmp: string) => Promise<any>): Promise<string> { let p = making.get(out); if (!p) { making.set(out, p = write(out, make)); p.finally(() => making.delete(out)).catch(() => {}) } return p }
+async function write(out: string, make: (tmp: string) => Promise<any>) { if (fs.existsSync(out)) return out; const tmp = out.replace(/(\.\w+)$/, `.${process.pid}.${Math.random().toString(36).slice(2, 7)}.part$1`); try { await make(tmp); fs.renameSync(tmp, out) } catch (e) { fs.rmSync(tmp, { force: true }); throw e } return out }
 
 type Vid = NonNullable<Probe['video']>
 export const matrixOf = (t: Media['colorTags'], h: number) => { const m = t?.matrix; return m === 'bt709' ? 'bt709' : m?.startsWith('bt2020') ? 'bt2020' : m === 'smpte170m' || m === 'bt470bg' || m === 'bt601' ? 'bt601' : h >= 720 ? 'bt709' : 'bt601' }
 const inRange = (t: Media['colorTags'], pix = '') => t?.range === 'pc' || /^yuvj/.test(pix) ? 'pc' : 'tv'
 
-export async function describe(file: string, mid: string): Promise<Media> {
-  const p = await probe(file), v = p.video, st = fs.statSync(file)
+export async function describe(file: string, mid: string, p?: Probe): Promise<Media> {
+  p ??= await probe(file); const v = p.video, st = fs.statSync(file)
   const kind = v ? (v.still ? 'image' : 'video') : 'audio'
   return { id: mid, name: path.basename(file), kind, path: file, duration: kind === 'image' ? 0 : p.duration, width: v?.width ?? 0, height: v?.height ?? 0, fps: kind === 'video' ? v!.fps : 0, vfr: v?.vfr, rotation: 0, hasAudio: !!p.audio && kind !== 'image', hasAlpha: v?.alpha, codec: v?.codec ?? p.audio!.codec, audioCodec: p.audio?.codec, bitDepth: v?.bits ?? 0, colorTags: v?.tags, space: v ? guessSpace(file, p) : 'rec709', size: st.size, status: 'pending' }
 }
@@ -82,35 +86,43 @@ export async function proxy(m: Media, onP: (f: number) => void, signal?: AbortSi
   const sc = `scale=${w}:${h}:flags=bicubic+accurate_rnd+full_chroma_int:${/^(rgb|bgr|gbr|argb|abgr|pal|gray)/.test(v.pix) ? '' : scaleArgs(m, v.pix) + ':'}out_color_matrix=bt709:out_range=tv,setsar=1`
   const base = `${v.interlaced ? 'bwdif=mode=send_frame,' : ''}fps=${rat(m.fps)}:start_time=0`
   const vf = v.alpha ? `[0:v:0]${base},format=${v.bits > 8 ? 'gbrap16le' : 'gbrap'},split[a][b];[b]alphaextract,scale=${w}:${h},format=yuv420p[al];[a]${sc.replace(scaleArgs(m, v.pix) + ':', '')},format=yuv420p[c];[c][al]vstack[o]` : `[0:v:0]${base},${sc},format=yuv420p[o]`
-  return once(cached(m.path, 'proxy4', '.mp4'), t => run(['-y', '-i', m.path, '-filter_complex', vf, '-map', '[o]', '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-g', '12', '-bf', '0', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv', '-movflags', '+faststart', t], { onProgress: s => onP(Math.min(1, s / m.duration)), signal }))
+  return once(cached(m.path, 'proxy4', '.mp4'), t => run(['-y', '-i', m.path, '-filter_complex', vf, '-map', '[o]', '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-g', '12', '-bf', '0', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv', '-movflags', '+faststart', t], { onProgress: s => onP(Math.min(1, s / m.duration)), signal, nice: 12 }))
 }
 export const rat = (f: number) => { for (const [a, b] of [[24000, 1001], [30000, 1001], [60000, 1001], [120000, 1001]]) if (Math.abs(f - a / b) < 0.005) return `${a}/${b}`; return String(+f.toFixed(4)) }
 export const still = (m: Media) => BROWSER_IMG.test(m.path) && m.width <= 8192 && m.height <= 8192 ? Promise.resolve(m.path) : once(cached(m.path, 'still', '.png'), t => run(['-y', '-i', m.path, '-frames:v', '1', '-vf', `scale='min(8192,iw)':-2`, t]))
 /** PCM flottant 48 kHz stéréo entrelacé, sans en-tête. */
 export const pcm = (file: string, filter?: string) => once(cached(file, 'pcm' + (filter ?? ''), '.f32'), t => run(['-y', '-i', file, '-vn', '-map', '0:a:0', '-af', [filter, 'aresample=48000:async=1:first_pts=0'].filter(Boolean).join(','), '-ac', '2', '-ar', '48000', '-f', 'f32le', t]))
-export async function peaks(pcmFile: string): Promise<string> {
-  return once(pcmFile.replace(/\.f32$/, '.pk'), async t => {
-    const o: number[] = []; let mx = 0, n = 0, rest = Buffer.alloc(0)
-    for await (const c of fs.createReadStream(pcmFile, { highWaterMark: 1 << 20 })) { const b = Buffer.concat([rest, c as Buffer]), l = b.length - b.length % 8; for (let i = 0; i < l; i += 8) { const a = Math.max(Math.abs(b.readFloatLE(i)), Math.abs(b.readFloatLE(i + 4))); if (a > mx) mx = a; if (++n === 480) { o.push(Math.min(255, Math.round(Math.sqrt(mx) * 255))); mx = 0; n = 0 } } rest = b.subarray(l) }
-    fs.writeFileSync(t, Buffer.from(o))
+/** Crêtes par centième de seconde, lues au fil du décodage : le son complet n'est écrit sur le disque que pour les rushes montés. */
+export async function peaks(file: string): Promise<string> {
+  return once(cached(file, 'ondes', '.pk'), async t => {
+    let o = new Uint8Array(1 << 16), k = 0, mx = 0, n = 0, rest = Buffer.alloc(0)
+    const put = () => { if (k === o.length) { const b = new Uint8Array(k * 2); b.set(o); o = b } o[k++] = Math.min(255, Math.round(Math.sqrt(mx / 32768) * 255)); mx = 0; n = 0 }
+    await run(['-i', file, '-vn', '-map', '0:a:0', '-af', 'aresample=48000:async=1:first_pts=0', '-ac', '2', '-ar', '48000', '-f', 's16le', 'pipe:1'], { nice: 5, onStdout: c => {
+      const b = rest.length ? Buffer.concat([rest, c]) : c, l = b.length - b.length % 4, a = b.byteOffset % 2 ? new Int16Array(Uint8Array.from(b.subarray(0, l)).buffer) : new Int16Array(b.buffer, b.byteOffset, l / 2)
+      for (let i = 0; i < a.length; i += 2) { const x = a[i] < 0 ? -a[i] : a[i], y = a[i + 1] < 0 ? -a[i + 1] : a[i + 1]; if (x > mx) mx = x; if (y > mx) mx = y; if (++n === 480) put() } rest = l < b.length ? Buffer.from(b.subarray(l)) : Buffer.alloc(0)
+    } }); fs.writeFileSync(t, o.subarray(0, k))
   })
 }
 export async function strip(m: Media, src: string): Promise<string> {
   const n = Math.max(1, Math.min(120, Math.ceil(m.duration))), h = 80
-  return once(cached(m.path, 'strip4', '.jpg'), t => run(['-y', ...(m.kind === 'video' && m.duration > 600 ? ['-skip_frame', 'nokey'] : []), '-i', src, '-frames:v', '1', '-vf', `${m.kind === 'image' ? '' : `fps=${n}/${Math.max(0.04, m.duration).toFixed(3)}:round=down,tpad=stop=-1:stop_mode=clone,`}${m.hasAlpha && src !== m.path ? 'crop=iw:ih/2:0:0,' : ''}scale=-2:${h},tile=${n}x1`, '-q:v', '4', t]))
+  return once(cached(m.path, 'strip4', '.jpg'), t => run(['-y', ...(m.kind === 'video' ? ['-skip_frame', m.duration > 150 ? 'nokey' : 'noref'] : []), '-i', src, '-frames:v', '1', '-vf', `${m.kind === 'image' ? '' : `fps=${n}/${Math.max(0.04, m.duration).toFixed(3)}:round=down,tpad=stop=-1:stop_mode=clone,`}${m.hasAlpha && src !== m.path ? 'crop=iw:ih/2:0:0,' : ''}scale=-2:${h},tile=${n}x1`, '-q:v', '4', t], { nice: 5 }))
 }
+/** Une minute de rush, une vignette par seconde. */
+export const stripPage = (m: Media, page: number) => once(cached(m.path, `page${page}`, '.jpg'), t => run(['-y', '-skip_frame', 'noref', '-ss', String(page * 60), '-t', '60', '-i', m.proxy ?? m.path, '-frames:v', '1', '-vf', `fps=1:round=down,tpad=stop=-1:stop_mode=clone,${m.hasAlpha ? 'format=rgb24,' : ''}scale=-2:64,tile=60x1`, '-q:v', '4', t], { nice: 10 }))
+/** Place libre sur le disque du cache, en octets. */
+export const room = () => { try { const s = fs.statfsSync(CACHE); return s.bavail * s.bsize } catch { return Infinity } }
 export const stripCount = (d: number) => Math.max(1, Math.min(120, Math.ceil(d)))
 
-export async function analyze(m: Media, src: string): Promise<MediaAnalysis> {
+export async function analyze(m: Media, src: string, onP?: (f: number) => void, signal?: AbortSignal): Promise<MediaAnalysis> {
   const a: MediaAnalysis = {}, jobs: Promise<any>[] = []
-  if (m.kind === 'video') jobs.push(run(['-i', src, '-an', '-vf', `scale=320:-2,select='gt(scene,0.28)',metadata=print`, '-f', 'null', '-']).then(e => { const ts = [...e.matchAll(/pts_time:([\d.]+)/g)].map(x => +x[1]); a.scenes = ts.filter((t, i) => !i || t - ts[i - 1] > 0.15) }))
-  if (m.hasAudio) jobs.push(run(['-i', m.path, '-vn', '-af', 'silencedetect=noise=-36dB:d=0.3,ebur128=peak=true', '-f', 'null', '-']).then(e => {
+  if (m.kind === 'video') jobs.push(run(['-i', src, '-an', '-vf', `scale=320:-2,select='gt(scene,0.28)',metadata=print`, '-f', 'null', '-'], { signal, onProgress: s => onP?.(Math.min(0.99, s / (m.duration || 1))) }).then(e => { const ts = [...e.matchAll(/pts_time:([\d.]+)/g)].map(x => +x[1]); a.scenes = ts.filter((t, i) => !i || t - ts[i - 1] > 0.15) }))
+  if (m.hasAudio) jobs.push(run(['-i', m.path, '-vn', '-af', 'silencedetect=noise=-36dB:d=0.3,ebur128=peak=true:framelog=quiet', '-f', 'null', '-'], { signal }).then(e => {
     const st = [...e.matchAll(/silence_start: (-?[\d.]+)/g)].map(x => Math.max(0, +x[1])), en = [...e.matchAll(/silence_end: ([\d.]+)/g)].map(x => +x[1]); a.silences = st.map((t, i) => ({ t, d: (en[i] ?? m.duration) - t }))
     const s = e.slice(e.lastIndexOf('Summary')); a.loudness = { integrated: +(s.match(/I:\s+(-?[\d.]+)/)?.[1] ?? -70), range: +(s.match(/LRA:\s+([\d.]+)/)?.[1] ?? 0), peak: +(s.match(/Peak:\s+(-?[\d.]+)/)?.[1] ?? -70) }
   }))
   await Promise.all(jobs); return a
 }
-export async function loudnessOf(file: string) { const e = await run(['-i', file, '-af', 'ebur128=peak=true', '-f', 'null', '-']), s = e.slice(e.lastIndexOf('Summary')); return { integrated: +(s.match(/I:\s+(-?[\d.]+)/)?.[1] ?? -70), range: +(s.match(/LRA:\s+([\d.]+)/)?.[1] ?? 0), peak: +(s.match(/Peak:\s+(-?[\d.]+)/)?.[1] ?? -70) } }
+export async function loudnessOf(file: string) { const e = await run(['-i', file, '-af', 'ebur128=peak=true:framelog=quiet', '-f', 'null', '-']), s = e.slice(e.lastIndexOf('Summary')); return { integrated: +(s.match(/I:\s+(-?[\d.]+)/)?.[1] ?? -70), range: +(s.match(/LRA:\s+([\d.]+)/)?.[1] ?? 0), peak: +(s.match(/Peak:\s+(-?[\d.]+)/)?.[1] ?? -70) } }
 
 /** Lecture séquentielle d'images brutes, pour l'export et les analyses. */
 export class RawReader {
@@ -126,6 +138,8 @@ export class RawReader {
     c.stdout!.on('data', (d: Buffer) => { if (c !== this.c) return; this.buf.push(d); this.have += d.length; if (this.have > this.size * 4) c.stdout!.pause(); this.wait?.() })
     c.stderr!.on('data', d => this.err += d); c.on('close', () => { live.delete(c); if (c === this.c) { this.done = true; this.wait?.() } })
   }
+  /** Lance le décodage à partir de l'image i sans l'attendre. */
+  warm(i: number) { if (this.still) i = 0; if (!this.c || i <= this.idx || i > this.idx + this.fps * 3) this.start(i) }
   async frame(i: number): Promise<Buffer | undefined> {
     if (this.still) i = 0
     if (i === this.idx && this.last) return this.last

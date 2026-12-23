@@ -33,3 +33,14 @@ export function Dialog({ title, onClose, children, wide }: { title: string; onCl
 /** Taille réelle d'un élément. */
 export function useSize<E extends HTMLElement>() { const ref = useRef<E>(null), [s, setS] = useState({ w: 0, h: 0 }); useLayoutEffect(() => { const e = ref.current!, o = new ResizeObserver(() => setS({ w: e.clientWidth, h: e.clientHeight })); o.observe(e); setS({ w: e.clientWidth, h: e.clientHeight }); return () => o.disconnect() }, []); return [ref, s] as const }
 export const MOD = navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'
+
+/** Fenêtre d'une longue liste : seules les cases visibles existent dans la page. Renvoie les bornes et la position de défilement du premier parent qui défile. */
+export function useRange(ref: React.RefObject<HTMLElement | null>, count: number, size: number, cols = 1, axis: 'x' | 'y' = 'y') {
+  const [r, setR] = useState([0, 60])
+  useLayoutEffect(() => {
+    const e = ref.current; if (!e) return; let box: HTMLElement = e; while (box.parentElement && !/auto|scroll/.test(getComputedStyle(box)[axis === 'y' ? 'overflowY' : 'overflowX'])) box = box.parentElement
+    const go = () => { const a = e.getBoundingClientRect(), b = box.getBoundingClientRect(), off = axis === 'y' ? b.top - a.top + (e === box ? e.scrollTop : 0) : b.left - a.left + (e === box ? e.scrollLeft : 0), len = axis === 'y' ? box.clientHeight : box.clientWidth, lo = Math.max(0, Math.floor(off / size) - 3), hi = Math.ceil((off + len) / size) + 3; setR(o => o[0] === lo * cols && o[1] === hi * cols ? o : [lo * cols, hi * cols]) }
+    go(); box.addEventListener('scroll', go, { passive: true }); const ro = new ResizeObserver(go); ro.observe(box); return () => { box.removeEventListener('scroll', go); ro.disconnect() }
+  }, [count, size, cols, axis])
+  return [Math.min(r[0], count), Math.min(r[1], count)] as const
+}

@@ -1,6 +1,6 @@
 // Compositeur : le même code sert à la visionneuse, aux regards de l'agent et à l'export.
 import type { Anim, Clip, Effect, GradeNode, Mask, ParamDef, Project, Shape, Timeline, TitleProps, Tracker } from '../core/types'
-import { app3, at, clipEnd, clipsOn, fpsOf, inv3, isAnim, maxOf, mul3, prevClip, rgb, speedOf, srcTime, toSec } from '../core/util'
+import { app3, at, clipEnd, fpsOf, inv3, isAnim, lane, maxOf, mul3, rankAt, rgb, speedOf, srcTime, toSec } from '../core/util'
 import { gamutMatrix, OUTPUTS, SPACES, whiteBalance } from './color'
 import { curveFn, type Lut } from './curves'
 import { effectDef, transitionDef, type EffectDef } from './effects'
@@ -48,13 +48,13 @@ export class Renderer {
 
   // ——— Quelles images faut-il décoder ?
   private at(tl: Timeline, track: string, f: number): { c: Clip; prev?: Clip; k?: number; type?: Clip['tin'] }[] {
-    const cs = clipsOn(tl, track).filter(c => c.on !== false)
-    for (const c of cs) { // transition d'entrée centrée sur la coupe, ou décalée dans le plan s'il n'a pas de voisin
-      const tr = c.tin; if (!tr) continue
-      const pv = prevClip(tl, c), a = pv ? c.start - Math.floor(tr.dur / 2) : c.start
+    const cs = lane(tl, track), i = rankAt(cs, f)
+    for (const j of [i, i + 1]) { // transition d'entrée centrée sur la coupe, ou décalée dans le plan s'il n'a pas de voisin : seuls le plan en cours et le suivant peuvent en montrer une
+      const c = cs[j], tr = c?.tin; if (!tr || c.on === false) continue
+      const q = cs[j - 1], pv = q && clipEnd(q) === c.start ? q : undefined, a = pv ? c.start - Math.floor(tr.dur / 2) : c.start
       if (f >= a && f < a + tr.dur) return [{ c, prev: pv?.on === false ? undefined : pv, k: (f - a + 0.5) / tr.dur, type: tr }]
     }
-    const c = cs.find(c => f >= c.start && f < clipEnd(c)); if (!c) return []
+    const c = cs[i]; if (!c || c.on === false || f >= clipEnd(c)) return []
     if (c.tout && f >= clipEnd(c) - c.tout.dur) return [{ c, k: 1 - (f - (clipEnd(c) - c.tout.dur) + 0.5) / c.tout.dur, type: c.tout }]
     return [{ c }]
   }
@@ -80,7 +80,7 @@ export class Renderer {
   /** Le plan qui montre `media` à cette image : lui-même, sinon celui du dessous. M : coordonnées du plan → coordonnées du média. */
   private ref(p: Project, tl: Timeline, c: Clip, f: number, media: string): Ref | undefined {
     if (c.media === media) return { clip: c, t: this.srcT(p, tl, c, f), M: I3 }
-    const o = Object.values(tl.clips).find(x => x.media === media && x.on !== false && f >= x.start && f < clipEnd(x) && tl.tracks.find(t => t.id === x.track)?.kind === 'video')
+    const o = tl.tracks.filter(t => t.kind === 'video').map(t => { const cs = lane(tl, t.id); return cs[rankAt(cs, f)] }).find(x => x && x.media === media && x.on !== false && f < clipEnd(x))
     if (!o) return
     return { clip: o, t: this.srcT(p, tl, o, f), M: mul3(inv3(this.matrix(p, tl, o, f)), this.matrix(p, tl, c, f)) }
   }

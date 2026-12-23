@@ -41,6 +41,8 @@ export function unloop(ws: Word[]): Word[] {
   const key = (w: Word) => w.w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''), out: Word[] = []
   for (let i = 0; i < ws.length;) { let j = i + 1; while (j < ws.length && key(ws[j]) === key(ws[i])) j++; out.push(...ws.slice(i, j - i > 8 ? i + 1 : j)); i = j } return out
 }
+/** Whisper étire parfois les derniers mots au-delà du morceau écouté ; sans cela ils chevauchent la phrase suivante. */
+export function fit(ws: Word[], end: number) { for (let i = ws.length - 1, lim = end; i >= 0; i--, lim -= 0.05) { const w = ws[i]; if (w.t + w.d <= lim) continue; const e = Math.min(lim, w.t + w.d); w.t = +Math.min(w.t, lim - 0.05).toFixed(3); w.d = +Math.max(0.04, e - w.t).toFixed(3) } return ws }
 export async function dictate(pcm: Float32Array, size: string, language?: string): Promise<string> {
   let e = 0; for (const v of pcm) e += v * v; if (pcm.length < 4000 || Math.sqrt(e / pcm.length) < 0.0015) return ''
   const t = await load(size), r = await t(pcm, { language: language || undefined, task: 'transcribe', chunk_length_s: 30, stride_length_s: 4 }), s = String(r.text ?? '').trim(); return junk.test(s) ? '' : s
@@ -57,6 +59,7 @@ export async function transcribe(f32: string, size: string, language: string | u
       const voice = Math.sqrt(e / m) > 0.0012 ? await speech(a).catch(() => null) : null // modèle injoignable : on transcrit sans ce filtre
       if (Math.sqrt(e / m) > 0.0012 && (!voice || voice.reduce((q, v) => q + (v > 0.5 ? 1 : 0), 0) >= 6)) {
         const r = await t(a, { language: lang || undefined, task: 'transcribe', return_timestamps: 'word' }), ws: Word[] = (r.chunks ?? []).filter((c: any) => c.text.trim() && c.timestamp[0] != null).map((c: any) => ({ w: c.text as string, t: +(pos / SR + c.timestamp[0]).toFixed(3), d: +Math.max(0.04, (c.timestamp[1] ?? c.timestamp[0] + 0.2) - c.timestamp[0]).toFixed(3) }))
+        fit(ws, (pos + n) / SR)
         for (let i = 1; i < ws.length; i++) if (!/^\s/.test(ws[i].w)) { const a = ws[i - 1], b = ws.splice(i--, 1)[0]; a.w += b.w; a.d = +(b.t + b.d - a.t).toFixed(3) } // « j » + « 'aime » : un seul mot
         if (!junk.test(String(r.text ?? ''))) { let cur: Word[] = []; const flush = () => { if (cur.length && !junk.test(cur.map(w => w.w).join('')) && voiced(cur, voice, pos / SR)) segs.push({ t: cur[0].t, d: +(cur[cur.length - 1].t + cur[cur.length - 1].d - cur[0].t).toFixed(3), text: cur.map(w => w.w).join('').trim(), words: cur }); cur = [] }; for (const w of unloop(ws)) { if (cur.length && w.t - (cur[cur.length - 1].t + cur[cur.length - 1].d) > 1) flush(); cur.push(w); if (/[.!?…]$/.test(w.w.trim())) flush() } flush() }
       }

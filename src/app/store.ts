@@ -1,10 +1,11 @@
 // État de l'application. Le projet vit ici ; toute modification passe par `dispatch`, quel que soit son auteur.
 import { produce, setAutoFreeze } from 'immer'
 import { create } from 'zustand'
+import { useShallow } from 'zustand/react/shallow'
 import { COMMANDS, newProject } from '../core/commands'
 import type { Author, Clip, Grade, Media, Project, Timeline } from '../core/types'
 import type { Status } from '../core/search'
-import { active, clamp, clipEnd, duration } from '../core/util'
+import { active, clamp, clipEnd, group, lane, lastFrame as duration, rankAt } from '../core/util'
 import { call, type Job } from './native'
 
 setAutoFreeze(false)
@@ -29,6 +30,8 @@ export const useStore = create<UI>(() => ({
   agent: { id: '', state: 'off', options: [], list: [] }, asks: [], toast: null, settings: { keys: {}, recent: [] }, boot: null, dialog: null, mediaSel: [], voice: { state: 'off', level: 0 }, picks: [], finder: { open: false, n: 0 }, library: null,
 }))
 export const get = useStore.getState, set = useStore.setState
+/** Abonnement à quelques champs seulement : un panneau ne se redessine pas quand la tête de lecture avance s'il ne la montre pas. */
+export const useUI = <K extends keyof UI>(...k: K[]): { [Q in K]: UI[Q] } => useStore(useShallow(s => { const o: any = {}; for (const q of k) o[q] = s[q]; return o }))
 /** Chaque page retrouve l'onglet qu'on y avait laissé, sinon le sien. */
 const tabOf: Partial<Record<Page, string>> = { effets: 'effets', son: 'mixage', livraison: 'export' }
 useStore.subscribe((s, o) => { if (s.page !== o.page && s.tab === o.tab) { const t = tabOf[s.page] ?? 'medias'; tabOf[o.page] = o.tab; if (t !== s.tab) set({ tab: t }) } })
@@ -60,9 +63,16 @@ function push(before: Project, after: Project, e: { label: string; by: Author; t
 }
 /** Ajoute une ressource (matte, suivi, média) : conservée même si l'on annule des gestes de montage. */
 export function resource(f: (p: Project) => void) { const n = produce(get().project, d => { f(d as Project) }) as Project; set({ project: n }) }
-export const updateMedia = (id: string, x: Partial<Media>) => { if (get().project.media[id]) resource(p => { Object.assign(p.media[id], x) }) }
-export function addMedia(m: Media) { resource(p => { p.media[m.id] = { ...m, ...pendingUpd.get(m.id) } }); pendingUpd.delete(m.id) }
-export const pendingUpd = new Map<string, Partial<Media>>()
+export const addMedia = (m: Media) => addMedias([m])
+export function addMedias(ms: Media[]) { resource(p => { for (const m of ms) p.media[m.id] = { ...m, ...pendingUpd.get(m.id) } }); for (const m of ms) pendingUpd.delete(m.id) }
+/** Nouvelles de la préparation (vignettes, ondes, copies fluides), groupées : cent fichiers prêts ne font pas cent rafraîchissements, ni un projet « modifié ». */
+const pendingUpd = new Map<string, Partial<Media>>(); let flush: any
+export function updateMedia(id: string, x: Partial<Media>) {
+  pendingUpd.set(id, { ...pendingUpd.get(id), ...x }); flush ??= setTimeout(() => { flush = undefined; const s = get(), l = [...pendingUpd].filter(([i]) => s.project.media[i]); if (!l.length) return; for (const [i] of l) pendingUpd.delete(i); resource(p => { for (const [i, u] of l) Object.assign(p.media[i], u) }); if (s.saved === s.project) set({ saved: get().project }) }, 120)
+}
+/** Dit à la préparation quels médias sont montés : eux seuls reçoivent le son complet et une copie fluide. */
+let usedKey = ''; const sayUsed = () => { const tl = tlOf(), ids = [...new Set(Object.values(tl.clips).filter(c => c.media).sort((a, b) => a.start - b.start).map(c => c.media!))], k = get().project.id + ids.join(); if (k !== usedKey) { usedKey = k; call('media.use', ids).catch(() => {}) } }
+let useT: any; useStore.subscribe((s, o) => { if (tlOf(s).clips !== tlOf(o).clips) { clearTimeout(useT); useT = setTimeout(sayUsed, 300) } })
 const RT = ['path', 'proxy', 'pcm', 'peaks', 'strip', 'status', 'error', 'transcript', 'analysis', 'duration'] as const
 function carry(target: Project, dropped: Record<string, any>): Project {
   const cur = get().project; return produce(target, d => {
@@ -87,21 +97,25 @@ export const jump = (dir: 1 | -1) => { const s = get(), c = cutPoints(), t = dir
 /** Plan visible sous la tête de lecture : la sélection d'abord, sinon le plus haut. */
 export function current(s: UI = get()): Clip | undefined {
   const tl = tlOf(s), v = new Set(tl.tracks.filter(t => t.kind === 'video').map(t => t.id)), sel = s.selection.map(i => tl.clips[i]).filter(Boolean)
-  const vis = sel.find(c => v.has(c.track)) ?? (sel[0]?.link ? Object.values(tl.clips).find(c => c.link === sel[0].link && v.has(c.track)) : undefined); if (vis) return vis
-  for (const t of [...tl.tracks].reverse()) if (t.kind === 'video' && !t.mute) { const c = Object.values(tl.clips).find(c => c.track === t.id && s.playhead >= c.start && s.playhead < clipEnd(c) && c.kind === 'media' && c.on !== false); if (c) return c }
+  const vis = sel.find(c => v.has(c.track)) ?? (sel[0]?.link ? group(tl, sel[0]).find(c => v.has(c.track)) : undefined); if (vis) return vis
+  for (const t of [...tl.tracks].reverse()) if (t.kind === 'video' && !t.mute) { const cs = lane(tl, t.id), c = cs[rankAt(cs, s.playhead)]; if (c && s.playhead < clipEnd(c) && c.kind === 'media' && c.on !== false) return c }
 }
 export const gradeOf = (c?: Clip): Grade => c?.grade ?? { nodes: [] }
 
 // ——— Fichier de projet
 export const dirty = (s: UI = get()) => s.project !== s.saved
-export function load(r: { project: Project; file: string | null; missing?: string[] }) { set({ project: r.project, file: r.file, saved: r.project, past: [], future: [], selection: [], playhead: 0, playing: false, inOut: null, compare: null, turns: [], node: null, fx: null }); seeks.forEach(x => x()); if (r.missing?.length) toast(`${r.missing.length} média(s) introuvable(s)`, true) }
+export function load(r: { project: Project; file: string | null; missing?: string[] }) { usedKey = ''; set({ project: r.project, file: r.file, saved: r.project, past: [], future: [], selection: [], playhead: 0, playing: false, inOut: null, compare: null, turns: [], node: null, fx: null }); seeks.forEach(x => x()); if (r.missing?.length) toast(`${r.missing.length} média(s) introuvable(s)`, true) }
 export async function save(as = false) { const s = get(); let f = s.file; if (!f || as) { f = await call('dialog.save', `${s.project.name === 'Sans titre' ? 'Mon film' : s.project.name}.contrechamp`, 'contrechamp', 'Projet Contrechamp'); if (!f) return false } const name = f.split(/[\\/]/).pop()!.replace(/\.contrechamp$/i, ''); if (s.project.name === 'Sans titre' || as) resource(p => { p.name = name }); const p = get().project; f = await call<string>('project.save', p, f); set({ file: f, saved: p }); return true }
 export async function open(f?: string) { f ??= await call('dialog.open'); if (f) load(await call('project.open', f)) }
+/** Importe des fichiers ou des dossiers. Les médias apparaissent par paquets, sans attendre la fin d'un gros dossier. */
 export async function importPaths(paths: string[]): Promise<{ media: Media[]; errors: string[] }> {
-  const r: any[] = await call('media.import', paths), media: Media[] = [], errors: string[] = []
-  for (const m of r) if (m.error && !m.id) errors.push(`${m.path?.split(/[\\/]/).pop()} : ${m.error}`); else { const s = get(), old = Object.values(s.project.media).find(o => o.path === m.path); if (old) { media.push(old); continue } const empty = !Object.keys(s.project.media).some(i => s.project.media[i].kind === 'video') && !Object.keys(tlOf(s).clips).length; addMedia(m); media.push(m)
-    if (empty && m.kind === 'video') adopt(m) }
-  if (errors.length) toast(errors[0], true); return { media, errors }
+  const files = await call<string[]>('media.expand', paths), have = new Map(Object.values(get().project.media).map(m => [m.path, m])), fresh = files.filter(f => !have.has(f)), done = new Map<string, Media>(), errors: string[] = []
+  for (let i = 0; i < fresh.length; i += 24) {
+    const ms: Media[] = []; for (const m of await call<any[]>('media.import', fresh.slice(i, i + 24))) if (m.error && !m.id) errors.push(`${m.path?.split(/[\\/]/).pop()} : ${m.error}`); else ms.push(m)
+    const s = get(), v = ms.find(m => m.kind === 'video'), empty = !Object.values(s.project.media).some(m => m.kind === 'video') && !Object.keys(tlOf(s).clips).length
+    if (ms.length) { addMedias(ms); for (const m of ms) done.set(m.path, m) } if (empty && v) adopt(v); if (fresh.length > 48) toast(`${Math.min(i + 24, fresh.length)} fichiers importés sur ${fresh.length}`)
+  }
+  if (errors.length) toast(errors.length > 1 ? `${errors.length} fichiers refusés. ${errors[0]}` : errors[0], true); return { media: files.flatMap(f => done.get(f) ?? have.get(f) ?? []), errors }
 }
 /** Un résultat de recherche, avec le passage trouvé s'il y en a un. */
 export interface Pick { path: string; in?: number; duration?: number }

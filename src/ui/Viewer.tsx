@@ -1,26 +1,28 @@
 // Visionneuse : l'image, ses poignées, et le transport.
 import { ChevronFirst, ChevronLast, Columns2, Crosshair, Maximize, Pause, Play, Repeat, SkipBack, SkipForward, Sun } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { initPlayer, player } from '../app/player'
-import { commit, current, get, jump, play, seek, set, tlOf, useStore } from '../app/store'
+import { commit, current, get, jump, play, seek, set, tlOf, useStore, useUI } from '../app/store'
 import { fromClip } from '../agent/tools'
 import type { Clip, Mask, Shape } from '../core/types'
-import { active, app3, clamp, clipEnd, duration, inv3, srcTime, tc } from '../core/util'
+import { active, app3, clamp, clipEnd, inv3, lastFrame as duration, srcTime, tc } from '../core/util'
 import { IconBtn, useSize } from './kit'
 import { maskOf, read, setMask, shapeAt, write } from './params'
 
-export function Viewer() {
-  const [ref, sz] = useSize<HTMLDivElement>(), cv = useRef<HTMLCanvasElement>(null), s = useStore(), tl = active(s.project), a = tl.width / tl.height, W = Math.max(10, Math.floor(Math.min(sz.w, sz.h * a))), H = Math.max(10, Math.floor(W / a)), D = duration(tl), [low, setLow] = useState(false)
+function Clock() { const t = useStore(s => tc(active(s.project), s.playhead)); return <span className="tcode" aria-label="Position">{t}</span> }
+export const Viewer = memo(function Viewer() {
+  const [ref, sz] = useSize<HTMLDivElement>(), cv = useRef<HTMLCanvasElement>(null), s = useUI('project', 'compare', 'playing', 'loop', 'view', 'overlay'), tl = active(s.project), a = tl.width / tl.height, W = Math.max(10, Math.floor(Math.min(sz.w, sz.h * a))), H = Math.max(10, Math.floor(W / a)), D = duration(tl), [low, setLow] = useState(false)
   useEffect(() => { initPlayer(cv.current!); player.draw() }, []); useEffect(() => { if (sz.w) { const r = Math.min(devicePixelRatio || 1, 2) * (low ? 0.5 : 1); player.resize(Math.round(W * r), Math.round(H * r)) } }, [W, H, low])
   return <div className="viewer"><div className="stage" ref={ref}><div className="pic" style={{ width: W, height: H }}><canvas ref={cv} aria-label="Image du montage" /><Overlay W={W} H={H} />{s.compare && <Wipe W={W} />}</div>{!D && <div className="v-empty" />}</div>
-    <div className="transport"><span className="tcode" aria-label="Position">{tc(tl, s.playhead)}</span><span className="grow" /><IconBtn icon={ChevronFirst} label="Début" hint="Origine" onClick={() => seek(0)} /><IconBtn icon={SkipBack} label="Coupe précédente" hint="Haut" onClick={() => jump(-1)} /><button type="button" className="playb" aria-label={s.playing ? 'Pause' : 'Lecture'} title={`${s.playing ? 'Pause' : 'Lecture'}  (Espace)`} onClick={() => play()} disabled={!D}>{s.playing ? <Pause size={18} fill="currentColor" strokeWidth={0} /> : <Play size={18} fill="currentColor" strokeWidth={0} />}</button><IconBtn icon={SkipForward} label="Coupe suivante" hint="Bas" onClick={() => jump(1)} /><IconBtn icon={ChevronLast} label="Fin" hint="Fin" onClick={() => seek(D - 1)} /><IconBtn icon={Repeat} label="Lecture en boucle" on={s.loop} onClick={() => set({ loop: !s.loop })} /><span className="grow" />
+    <div className="transport"><Clock /><span className="grow" /><IconBtn icon={ChevronFirst} label="Début" hint="Origine" onClick={() => seek(0)} /><IconBtn icon={SkipBack} label="Coupe précédente" hint="Haut" onClick={() => jump(-1)} /><button type="button" className="playb" aria-label={s.playing ? 'Pause' : 'Lecture'} title={`${s.playing ? 'Pause' : 'Lecture'}  (Espace)`} onClick={() => play()} disabled={!D}>{s.playing ? <Pause size={18} fill="currentColor" strokeWidth={0} /> : <Play size={18} fill="currentColor" strokeWidth={0} />}</button><IconBtn icon={SkipForward} label="Coupe suivante" hint="Bas" onClick={() => jump(1)} /><IconBtn icon={ChevronLast} label="Fin" hint="Fin" onClick={() => seek(D - 1)} /><IconBtn icon={Repeat} label="Lecture en boucle" on={s.loop} onClick={() => set({ loop: !s.loop })} /><span className="grow" />
       <IconBtn icon={Columns2} label="Avant / après étalonnage" hint="C" on={!!s.compare} onClick={() => set({ compare: s.compare ? null : { mode: 'grade', split: 0.5 } })} /><IconBtn icon={Sun} label="Fausses couleurs d’exposition" on={s.view === 1} onClick={() => set({ view: s.view === 1 ? 0 : 1 })} /><IconBtn icon={Crosshair} label="Déplacer et redimensionner dans l’image" hint="T" on={s.overlay === 'transform'} onClick={() => set({ overlay: s.overlay === 'transform' ? 'none' : 'transform' })} /><button type="button" className="txt" title="Qualité de l’aperçu, sans effet sur l’export" onClick={() => setLow(!low)}>{low ? '1/2' : 'Pleine'}</button><IconBtn icon={Maximize} label="Plein écran" hint="F" onClick={() => document.querySelector('.viewer')?.requestFullscreen()} /></div></div>
-}
+})
 function Wipe({ W }: { W: number }) { const c = useStore(s => s.compare)!; return <div className="wipe" style={{ left: c.split * W }} role="slider" aria-label="Séparation avant / après" aria-valuenow={Math.round(c.split * 100)} tabIndex={0} onKeyDown={e => { if (e.key.startsWith('Arrow')) { e.stopPropagation(); set({ compare: { ...c, split: clamp(c.split + (e.key === 'ArrowLeft' ? -0.02 : 0.02)) } }) } }} onPointerDown={e => { e.stopPropagation(); e.currentTarget.setPointerCapture(e.pointerId) }} onPointerMove={e => { if (e.buttons) { const r = e.currentTarget.parentElement!.getBoundingClientRect(); set({ compare: { ...get().compare!, split: clamp((e.clientX - r.left) / r.width) } }) } }}><b className="l">Avant</b><b className="r">Après</b></div> }
 
 /** Position d'un point de masque à l'écran, suivi compris. */
 function maskMap(c: Clip, m: Mask, f: number): number[] { const M = player.R.matrix(get().project, tlOf(), c, f), t = m.tracker ? get().project.trackers[m.tracker] : undefined; if (!t || t.media !== c.media) return M; const T = player.R.track(t, srcTime(tlOf(), c, f - c.start)), r = [0, 1, 2].flatMap(i => [0, 1, 2].map(j => M[i * 3] * T[j] + M[i * 3 + 1] * T[3 + j] + M[i * 3 + 2] * T[6 + j])); return r }
-function Overlay({ W, H }: { W: number; H: number }) {
+function Overlay(q: { W: number; H: number }) { return useStore(s => s.overlay) === 'none' ? null : <Handles {...q} /> }
+function Handles({ W, H }: { W: number; H: number }) {
   const s = useStore(), tl = active(s.project), c = current(s), f = Math.min(s.playhead, Math.max(0, duration(tl) - 1)), svg = useRef<SVGSVGElement>(null), [, tick] = useState(0); useEffect(() => { const g = () => tick(n => n + 1); player?.onFrame.add(g); return () => { player?.onFrame.delete(g) } }, [])
   const N = (e: { clientX: number; clientY: number }): [number, number] => { const r = svg.current!.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height] }
   const drag = (e: React.PointerEvent, mv: (n: [number, number], ev: PointerEvent) => void) => { e.preventDefault(); e.stopPropagation(); const t = e.currentTarget as Element; t.setPointerCapture(e.pointerId); const M = (ev: Event) => mv(N(ev as PointerEvent), ev as PointerEvent), U = () => { t.removeEventListener('pointermove', M); t.removeEventListener('pointerup', U) }; t.addEventListener('pointermove', M); t.addEventListener('pointerup', U) }

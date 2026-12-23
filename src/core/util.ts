@@ -1,4 +1,5 @@
-import type { Anim, Clip, Ease, Key, Project, Timeline, Track, Media, Word } from './types'
+import { isDraft, original } from 'immer'
+import type { Anim, Clip, Ease, Key, Project, Timeline, Track, Transcript, Media, Word } from './types'
 
 let n = 0
 export const uid = (p: string) => p + (Date.now().toString(36).slice(-4) + (n++).toString(36) + Math.random().toString(36).slice(2, 5))
@@ -55,6 +56,25 @@ export function srcTime(tl: Timeline, c: Clip, f: number) {
 export const srcSpan = (tl: Timeline, c: Clip) => toSec(tl, c.dur) * Math.abs(speedOf(c))
 export const tracksOf = (tl: Timeline, k?: Track['kind']) => k ? tl.tracks.filter(t => t.kind === k) : tl.tracks
 export const clipsOn = (tl: Timeline, track: string) => Object.values(tl.clips).filter(c => c.track === track).sort((a, b) => a.start - b.start)
+/** Plans d'une piste, dans l'ordre. Le calcul est gardé tant que la timeline ne change pas : réservé à la lecture d'un état validé, jamais à un brouillon en cours de modification. */
+const laneCache = new WeakMap<object, { byTrack: Map<string, Clip[]>; end: number; groups: Map<string, Clip[]> }>()
+function lanes(tl: Timeline) {
+  let l = laneCache.get(tl.clips); if (l) return l
+  l = { byTrack: new Map(), end: 0, groups: new Map() }
+  const push = (m: Map<string, Clip[]>, k: string, c: Clip) => { const a = m.get(k); if (a) a.push(c); else m.set(k, [c]) }
+  for (const c of Object.values(tl.clips)) { push(l.byTrack, c.track, c); if (c.link) push(l.groups, c.link, c); if (clipEnd(c) > l.end) l.end = clipEnd(c) }
+  for (const a of l.byTrack.values()) a.sort((x, y) => x.start - y.start)
+  laneCache.set(tl.clips, l); return l
+}
+const NONE: Clip[] = []
+export const lane = (tl: Timeline, track: string): Clip[] => lanes(tl).byTrack.get(track) ?? NONE
+export const lastFrame = (tl: Timeline) => lanes(tl).end
+/** Plans liés entre eux, le plan lui-même compris. */
+export const group = (tl: Timeline, c: Clip): Clip[] => c.link ? lanes(tl).groups.get(c.link) ?? [c] : [c]
+/** Rang du dernier plan qui commence à f ou avant, -1 s'il n'y en a pas. */
+export function rankAt(cs: Clip[], f: number) { let lo = 0, hi = cs.length; while (lo < hi) { const m = (lo + hi) >> 1; if (cs[m].start <= f) lo = m + 1; else hi = m } return lo - 1 }
+/** Plans d'une piste qui touchent [from, to[. */
+export function laneBetween(tl: Timeline, track: string, from: number, to: number): Clip[] { const cs = lane(tl, track); let a = Math.max(0, rankAt(cs, from)); if (cs[a] && clipEnd(cs[a]) <= from) a++; const b = rankAt(cs, to - 1); return b < a ? NONE : cs.slice(a, b + 1) }
 export const active = (p: Project) => p.timelines[p.active]
 export const prevClip = (tl: Timeline, c: Clip) => Object.values(tl.clips).find(o => o.track === c.track && o.id !== c.id && clipEnd(o) === c.start)
 export const nextClip = (tl: Timeline, c: Clip) => Object.values(tl.clips).find(o => o.track === c.track && o.id !== c.id && o.start === clipEnd(c))
@@ -84,4 +104,13 @@ export function inv3(m: number[]) {
 export const app3 = (m: number[], x: number, y: number): [number, number] => { const w = m[6] * x + m[7] * y + m[8] || 1e-9; return [(m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w] }
 
 /** Mots prononcés dans un plan. Le repère est pris près de l'attaque : la reconnaissance étire souvent la fin d'un mot sur le silence qui suit. */
-export const wordsIn = (tl: Timeline, m: Media, c: Clip): Word[] => { const a = c.in, b = a + srcSpan(tl, c); return (m.transcript?.segments ?? []).flatMap(s => s.words).filter(w => { const x = w.t + Math.min(w.d / 2, 0.15); return x >= a && x < b }) }
+export function wordsIn(tl: Timeline, m: Media, c: Clip): Word[] {
+  if (!m.transcript) return []
+  const ws = flatWords(m.transcript), a = c.in, b = a + srcSpan(tl, c), out: Word[] = []; let lo = 0, hi = ws.length
+  while (lo < hi) { const k = (lo + hi) >> 1; if (ws[k].t < a - 0.2) lo = k + 1; else hi = k }
+  for (let i = lo; i < ws.length && ws[i].t < b; i++) { const x = ws[i].t + Math.min(ws[i].d / 2, 0.15); if (x >= a && x < b) out.push(ws[i]) }
+  return out
+}
+/** Tous les mots d'une transcription, rangés une fois pour toutes : un entretien d'une heure en compte neuf mille, et un film s'en sert des centaines de fois. */
+const flat = new WeakMap<object, Word[]>()
+function flatWords(t: Transcript): Word[] { const k = isDraft(t) ? original(t)! : t; let w = flat.get(k); if (!w) flat.set(k, w = k.segments.flatMap(s => s.words).sort((x, y) => x.t - y.t)); return w }

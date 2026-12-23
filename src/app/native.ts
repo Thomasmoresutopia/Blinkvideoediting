@@ -1,7 +1,7 @@
 export interface Job { id: string; label: string; progress: number; message: string; state: 'run' | 'done' | 'error'; error?: string; at: number }
 export interface Native {
   call: <T = any>(name: string, ...a: any[]) => Promise<T>; pathOf: (f: File) => string; closed: () => void
-  on: Record<'job' | 'media' | 'tool' | 'toolAbort' | 'agent' | 'ask' | 'open' | 'closing' | 'library', (f: (...a: any[]) => void) => () => void>
+  on: Record<'job' | 'media' | 'tool' | 'toolAbort' | 'agent' | 'ask' | 'open' | 'closing' | 'library' | 'notice', (f: (...a: any[]) => void) => () => void>
 }
 export const native: Native = (window as any).native
 export const call = <T = any>(name: string, ...a: any[]): Promise<T> => native.call<T>(name, ...a)

@@ -12,17 +12,24 @@ import { Renderer, type Frame, type Need } from '../src/engine/renderer'
 import * as F from './ffmpeg'
 
 class Source {
-  private readers: { r: F.RawReader; last: number; used: number }[] = []; private cache = new Map<number, Buffer>(); private tick = 0
+  private readers: { r: F.RawReader; last: number; used: number; till: number }[] = []; slots = new Set<string>(); till = 0; private cache = new Map<number, Buffer>(); private tick = 0
   constructor(private make: () => F.RawReader, private fps: number, readonly w: number, readonly h: number) {}
-  async get(i: number): Promise<Buffer | undefined> {
-    const hit = this.cache.get(i); if (hit) return hit
-    let x = this.readers.filter(q => q.last <= i && i - q.last < this.fps * 3).sort((a, b) => b.last - a.last)[0]
+  private near = (i: number) => this.readers.filter(q => q.last <= i && i - q.last < this.fps * 3).sort((a, b) => b.last - a.last)[0]
+  /** Ouvre le lecteur d'une image à venir, sans l'attendre : au changement de plan, elle est déjà décodée. f : image du montage où elle servira. */
+  warm(i: number, f: number, now: number) {
+    this.till = Math.max(this.till, f); if (this.cache.has(i) || this.near(i) || this.readers.some(q => q.last > i && q.last - i < 40)) return
+    let x = this.readers.length < 3 ? undefined : this.readers.filter(q => q.till < now - 1).sort((a, b) => a.till - b.till)[0]; if (!x && this.readers.length >= 3) return
+    if (!x) this.readers.push(x = { r: this.make(), last: -1, used: 0, till: 0 }); x.r.warm(i); x.last = i; x.used = ++this.tick; x.till = f
+  }
+  async get(i: number, f = 0): Promise<Buffer | undefined> {
+    this.till = Math.max(this.till, f); const hit = this.cache.get(i); if (hit) return hit
+    let x = this.near(i)
     if (!x) {
       const back = this.readers.find(q => q.last > i && q.last - i < 40)
-      if (this.readers.length < 3) this.readers.push(x = { r: this.make(), last: -1, used: 0 }); else x = this.readers.sort((a, b) => a.used - b.used)[0]
+      if (this.readers.length < 3) this.readers.push(x = { r: this.make(), last: -1, used: 0, till: 0 }); else x = this.readers.sort((a, b) => a.used - b.used)[0]
       if (back) { this.cache.clear(); const lo = Math.max(0, i - 11); for (let k = lo; k <= i; k++) { const b = await x.r.frame(k); if (b) this.cache.set(k, Buffer.from(b)) } x.last = i; x.used = ++this.tick; return this.cache.get(i) } // lecture à l'envers : par blocs
     }
-    x.used = ++this.tick; x.last = i; return x.r.frame(i)
+    x.used = ++this.tick; x.last = i; x.till = Math.max(x.till, f); return x.r.frame(i)
   }
   close() { this.readers.forEach(q => q.r.close()) }
 }
@@ -30,8 +37,10 @@ async function run(p: Project, o: ExportOpts, luts: Record<string, string>, prog
   const tl = p.timelines[o.timeline], fps = fpsOf(tl), from = Math.max(0, o.from ?? 0), to = Math.min(o.to ?? duration(tl), Math.max(duration(tl), 1)), n = to - from; if (n < 1) throw new Error('La timeline est vide.')
   const only = o.format === 'wav', silent = o.format === 'png' || o.format === 'gif', tmp = path.join(F.cacheDir(), `mix-${Date.now()}.f32`), partial = o.format === 'png' ? o.out : o.out.replace(/(\.\w+)$/, '.en-cours$1'); let hasAudio = false, vol = 0, loud: any
   fs.mkdirSync(path.dirname(o.out), { recursive: true })
+  // Mieux vaut le dire tout de suite qu'au bout de deux heures : mixage temporaire plus une estimation large du fichier.
+  { const need = (silent ? 0 : n / fps * 384e3) + n / fps * ({ h264: 2.5e6, h265: 2e6, prores422hq: 28e6, prores4444: 42e6, dnxhr: 28e6 } as Record<string, number>)[o.format]! * (o.scale ?? 1) ** 2 * tl.width * tl.height / 2.07e6 || 0; let free = Infinity; try { const d = fs.statfsSync(path.dirname(o.out)); free = d.bavail * d.bsize } catch { /* système sans mesure */ } if (free < need) throw new Error(`Il faut environ ${Math.ceil(need / 1e9)} Go libres pour cet export, il en reste ${(free / 1e9).toFixed(1)}. Choisissez un autre disque ou une qualité plus légère.`) }
   if (!silent) {
-    prog(0.01, 'Mixage'); const peaks = new Map<string, Uint8Array>(); for (const m of Object.values(p.media)) if (m.peaks && fs.existsSync(m.peaks)) peaks.set(m.id, fs.readFileSync(m.peaks)); const pcms = new Map<string, Promise<string>>(), fd = fs.openSync(tmp, 'w'), A = from / fps, B = to / fps
+    prog(0.01, 'Mixage'); const peaks = new Map<string, Uint8Array>(); for (const m of new Set(Object.values(tl.clips).map(c => p.media[c.media ?? '']))) if (m?.peaks && fs.existsSync(m.peaks)) peaks.set(m.id, fs.readFileSync(m.peaks)); const pcms = new Map<string, Promise<string>>(), fd = fs.openSync(tmp, 'w'), A = from / fps, B = to / fps
     const load = async (c: any, m: Media, at: number, len: number) => { const s = pcmSpec(p, c); let f = pcms.get(s.key); if (!f) pcms.set(s.key, f = F.pcm(m.path, pcmFilter(s.speed, s.denoise))); const h = fs.openSync(await f, 'r'), size = fs.fstatSync(h).size, k = Math.max(0, Math.min(len * 8, size - at * 8)), b = Buffer.alloc(len * 8); if (k) fs.readSync(h, b, 0, k, at * 8); fs.closeSync(h); return new Float32Array(b.buffer, b.byteOffset, len * 2) }
     let pk = 0; for (let t = A; t < B - 1e-6; t += 60) { if (stopped()) throw new Error('Annulé'); const [L, R] = await mixdown(p, tl, t, Math.min(B, t + 60), load, peaks), b = new Float32Array(L.length * 2); for (let i = 0; i < L.length; i++) { b[i * 2] = L[i]; b[i * 2 + 1] = R[i]; const a = Math.max(Math.abs(L[i]), Math.abs(R[i])); if (a > pk) pk = a } fs.writeSync(fd, Buffer.from(b.buffer)); prog(0.01 + 0.04 * (t - A) / (B - A), 'Mixage') } fs.closeSync(fd); hasAudio = pk > 1e-5
     if (hasAudio) { const e = await F.run(['-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', tmp, '-af', 'ebur128=peak=true', '-f', 'null', '-']), s = e.slice(e.lastIndexOf('Summary')); loud = { integrated: +(s.match(/I:\s+(-?[\d.]+)/)?.[1] ?? -70), peak: +(s.match(/Peak:\s+(-?[\d.]+)/)?.[1] ?? -70) }; if (o.loudness != null && loud.integrated > -60) vol = Math.max(-30, Math.min(24, o.loudness - loud.integrated)) }
@@ -43,10 +52,11 @@ async function run(p: Project, o: ExportOpts, luts: Record<string, string>, prog
   const n16 = gl.getExtension('EXT_texture_norm16'), W = Math.round(tl.width * (o.scale ?? 1) / 2) * 2, H = Math.round(tl.height * (o.scale ?? 1) / 2) * 2, view = { ...tl, width: W, height: H }
   R.loadLut = q => { const t = luts[q] ?? (fs.existsSync(q) ? fs.readFileSync(q, 'utf8') : ''); if (!t) throw new Error(`LUT introuvable : ${q}`); return parseCube(t) }
   const P: Project = { ...p, timelines: { ...p.timelines, [tl.id]: view } }, srcs = new Map<string, Source>(), up = new Map<string, { t: WebGLTexture; w: number; h: number; key: string }>()
+  const pixs = new Map<string, Promise<string>>()
   const source = async (d: Need) => {
     const k = d.kind + d.id; let s = srcs.get(k); if (s) return s
     if (d.kind === 'matte') { const x = p.mattes[d.id]; s = new Source(() => F.mediaReader({ path: x.path, fps: x.fps, kind: x.fps < 0.01 ? 'image' : 'video', width: x.width, height: x.height, colorTags: { matrix: 'bt709', range: 'tv' } }, 'yuv420p', { fmt: 'rgba' }), x.fps, x.width, x.height) }
-    else { const m = p.media[d.id]; if (!fs.existsSync(m.path)) throw new Error(`Fichier source manquant : ${m.path}`); const pix = (await F.probe(m.path)).video!.pix, z = Math.min(1, g.maxTex / Math.max(m.width, m.height)), w = Math.round(m.width * z), h = Math.round(m.height * z); s = new Source(() => F.mediaReader(m, pix, { w, h }), m.fps || 25, w, h) } srcs.set(k, s); return s
+    else { const m = p.media[d.id]; if (!fs.existsSync(m.path)) throw new Error(`Fichier source manquant : ${m.path}`); let q = pixs.get(m.path); if (!q) pixs.set(m.path, q = F.probe(m.path).then(x => x.video!.pix)); const pix = await q; s = srcs.get(k); if (s) return s; const z = Math.min(1, g.maxTex / Math.max(m.width, m.height)), w = Math.round(m.width * z), h = Math.round(m.height * z); s = new Source(() => F.mediaReader(m, pix, { w, h }), m.fps || 25, w, h) } srcs.set(k, s); return s
   }
   const upload = (d: Need, b: Buffer, s: Source, slot: string): Frame => {
     let x = up.get(slot); const m8 = d.kind === 'matte', key = `${s.w}x${s.h}${m8}`
@@ -70,10 +80,13 @@ async function run(p: Project, o: ExportOpts, luts: Record<string, string>, prog
   const ring = [0, 1, 2].map(() => { const b = gl.createBuffer()!; gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b); gl.bufferData(gl.PIXEL_PACK_BUFFER, W * H * 8, gl.STREAM_READ); return b }), pend: { b: WebGLBuffer; s: WebGLSync }[] = []; gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
   const drain = async () => { const x = pend.shift()!; for (;;) { const s = gl.clientWaitSync(x.s, gl.SYNC_FLUSH_COMMANDS_BIT, 0); if (s !== gl.TIMEOUT_EXPIRED) break; await new Promise(k => setTimeout(k, 1)) } gl.deleteSync(x.s); const d = Buffer.allocUnsafe(W * H * 8); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, x.b); gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, d); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); ring.push(x.b); if (c.exitCode !== null) { await done; throw new Error('L’encodeur s’est arrêté.') } if (!c.stdin!.write(d)) await new Promise<void>(k => { const f = () => { c.stdin!.off('drain', f); c.off('close', f); k() }; c.stdin!.once('drain', f); c.once('close', f) }) }
   try {
-    const t0 = Date.now()
+    const t0 = Date.now(), lead = Math.round(fps)
     for (let f = from; f < to; f++) {
       if (stopped()) throw new Error('Annulé'); const fr = new Map<string, Frame>(), slots = new Map<string, number>()
-      for (const d of R.needs(P, view, f)) { const s = await source(d), fpsS = d.kind === 'media' ? p.media[d.id].fps || 25 : p.mattes[d.id].fps, b = await s.get(Math.floor(d.t * fpsS + 1e-3)); if (!b) { warn++; continue } const k = d.kind + d.id, z = slots.get(k) ?? 0; slots.set(k, z + 1); fr.set(d.key, upload(d, b, s, k + z)) }
+      for (const d of R.needs(P, view, f)) { const s = await source(d), fpsS = d.kind === 'media' ? p.media[d.id].fps || 25 : p.mattes[d.id].fps, b = await s.get(Math.floor(d.t * fpsS + 1e-3), f); if (!b) { warn++; continue } const k = d.kind + d.id, z = slots.get(k) ?? 0; slots.set(k, z + 1); s.slots.add(k + z); fr.set(d.key, upload(d, b, s, k + z)) }
+      if (f + lead < to) for (const d of R.needs(P, view, f + lead)) source(d).then(s => s.warm(Math.floor(d.t * (d.kind === 'media' ? p.media[d.id].fps || 25 : p.mattes[d.id].fps) + 1e-3), f + lead, f)).catch(() => {})
+      // Un long métrage passe par des centaines de rushes : décodeurs et textures sont rendus dès qu'un rush quitte l'image.
+      if (f % 24 === 0) for (const [k, s] of srcs) if (s.till < f - 2) { s.close(); for (const z of s.slots) { const x = up.get(z); if (x) gl.deleteTexture(x.t); up.delete(z) } srcs.delete(k) }
       const out = R.output(view, R.render(P, view, f, fr), 'u16', { alpha, frame: f })!, b = ring.shift()!; gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo!); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b); gl.readPixels(0, 0, out.w, out.h, gl.RGBA, gl.UNSIGNED_BYTE, 0); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); pend.push({ b, s: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)! }); gl.flush(); g.endFrame(); if (pend.length >= 3) await drain()
       const k = f - from + 1, sp = k / ((Date.now() - t0) / 1000); if (k % 5 === 0 || k === n) prog(0.05 + 0.93 * k / n, `Image ${k}/${n} · ${sp.toFixed(1)} i/s · reste ${Math.ceil((n - k) / sp)} s`)
     }
