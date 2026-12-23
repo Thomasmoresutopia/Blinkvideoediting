@@ -31,9 +31,10 @@ ACP pour les agents intégrés (Claude Code, Codex, OpenCode, Gemini CLI, Hermes
 
     npm test                                    # commandes, couleurs, invariants de timeline
     node tests/engine.mjs                       # effets et références de couleur
+    node tests/export.mjs                       # le fichier exporté est-il exactement l’aperçu ?
     CONTRECHAMP_CLIPS=a.mp4,b.mp4 node tests/agent.mjs [--http]   # chaîne complète avec un agent factice
     CONTRECHAMP_CLIPS=a.mp4 node tests/cloud.mjs                  # modèles en ligne contre un faux serveur
 
 ## Licences
 
-Contrechamp : GPL-3.0-or-later. FFmpeg 6.1.1 (GPL, binaire de `ffmpeg-static`), police Archivo (OFL). Modèles téléchargés à la première utilisation : SAM 2.1, Depth Anything V2 Small, LaMa, Whisper (Apache-2.0 / MIT), RIFE (MIT), Real-ESRGAN (BSD-3).
+Contrechamp : GPL-3.0-or-later. FFmpeg 6.1.1 (GPL, binaire de `ffmpeg-static`), police Archivo (OFL). Modèles téléchargés à la première utilisation : SAM 2.1, Depth Anything V2 Small, LaMa, Whisper (Apache-2.0 / MIT), RIFE et Silero VAD (MIT), Real-ESRGAN (BSD-3).

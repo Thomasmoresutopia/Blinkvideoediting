@@ -11,7 +11,7 @@ export class Mcp {
   tools: ToolDef[] = []; port = 0; token = crypto.randomBytes(24).toString('hex'); private srv?: http.Server
   constructor(private call: (name: string, args: any, source: string, signal: AbortSignal) => Promise<ToolResult>, private guide: () => string) {}
   private make(source: string) {
-    const s = new Server({ name: 'contrechamp', version: '1.0.0' }, { capabilities: { tools: {} }, instructions: this.guide() })
+    const s = new Server({ name: 'contrechamp', version: '1.0.1' }, { capabilities: { tools: {} }, instructions: this.guide() })
     s.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: this.tools.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: { readOnlyHint: !!t.readOnly, destructiveHint: false, openWorldHint: false } })) }))
     s.setRequestHandler(CallToolRequestSchema, async (r, x) => (await this.call(r.params.name, r.params.arguments ?? {}, source, x.signal)) as any)
     return s
