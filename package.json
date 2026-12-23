@@ -8,6 +8,9 @@
   "type": "module",
   "main": "dist-electron/main.cjs",
   "dependencies": {
+    "onnxruntime-node": "^1.31.1"
+  },
+  "devDependencies": {
     "@agentclientprotocol/claude-agent-acp": "^0.119.2",
     "@agentclientprotocol/codex-acp": "^2.17.0",
     "@agentclientprotocol/sdk": "^2.16.0",
@@ -15,17 +18,6 @@
     "@fontsource-variable/archivo": "^5.3.1",
     "@huggingface/transformers": "^4.3.2",
     "@modelcontextprotocol/sdk": "^1.32.3",
-    "ffmpeg-static": "^5.3.0",
-    "immer": "^11.2.26",
-    "lucide-react": "^1.96.0",
-    "mediabunny": "^1.66.8",
-    "onnxruntime-node": "^1.31.1",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "zod": "^4.6.7",
-    "zustand": "^5.1.1"
-  },
-  "devDependencies": {
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
@@ -33,18 +25,137 @@
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
+    "ffmpeg-static": "^5.3.0",
+    "immer": "^11.2.26",
+    "lucide-react": "^1.96.0",
+    "mediabunny": "^1.66.8",
     "playwright": "^1.66.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^7.1.2",
     "vite": "^8.4.5",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "zod": "^4.6.7",
+    "zustand": "^5.1.1"
   },
   "scripts": {
     "build": "vite build && node build.mjs",
     "start": "npm run build && electron .",
     "check": "tsc -p .",
-    "test": "vitest run --dir tests && node tests/engine.mjs"
+    "test": "vitest run --dir tests && node tests/engine.mjs",
+    "dist": "npm run build && node build/ffmpeg.mjs && electron-builder"
   },
   "overrides": {
     "onnxruntime-node": "$onnxruntime-node"
+  },
+  "build": {
+    "appId": "studio.contrechamp.app",
+    "productName": "Contrechamp",
+    "copyright": "GPL-3.0-or-later",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist",
+      "dist-electron",
+      "package.json",
+      "!**/*.map"
+    ],
+    "asarUnpack": [
+      "dist-electron/bridge.cjs",
+      "dist-electron/adapters/**",
+      "node_modules/onnxruntime-node/**",
+      "node_modules/onnxruntime-common/**"
+    ],
+    "fileAssociations": [
+      {
+        "ext": "contrechamp",
+        "name": "Projet Contrechamp",
+        "role": "Editor"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "files": [
+        "!node_modules/onnxruntime-node/bin/napi-v6/darwin",
+        "!node_modules/onnxruntime-node/bin/napi-v6/linux",
+        "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64"
+      ],
+      "extraResources": [
+        {
+          "from": "build/ffmpeg/win32-${arch}",
+          "to": "."
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.video",
+      "hardenedRuntime": true,
+      "entitlements": "build/mac.plist",
+      "entitlementsInherit": "build/mac.plist",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Contrechamp écoute vos demandes quand vous maintenez la touche V ou activez les mains libres. Le son reste sur votre ordinateur."
+      },
+      "files": [
+        "!node_modules/onnxruntime-node/bin/napi-v6/win32",
+        "!node_modules/onnxruntime-node/bin/napi-v6/linux"
+      ],
+      "extraResources": [
+        {
+          "from": "build/ffmpeg/darwin-${arch}",
+          "to": "."
+        }
+      ]
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "AudioVideo",
+      "files": [
+        "!node_modules/onnxruntime-node/bin/napi-v6/win32",
+        "!node_modules/onnxruntime-node/bin/napi-v6/darwin",
+        "!node_modules/onnxruntime-node/bin/napi-v6/linux/arm64"
+      ],
+      "extraResources": [
+        {
+          "from": "build/ffmpeg/linux-${arch}",
+          "to": "."
+        }
+      ]
+    },
+    "publish": null
   }
 }
