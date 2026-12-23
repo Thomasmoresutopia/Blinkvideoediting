@@ -21,11 +21,12 @@ const gauss = (dir: 'x' | 'y', r: string, src = 'P') => main(`
 
 export const EFFECTS: EffectDef[] = [
   // ——— Incrustation et mattes
-  { id: 'chroma-key', label: 'Incrustation chroma', cat: 'Incrustation', stage: 'pre', doc: "Retire un fond vert ou bleu. Prélevez la couleur du fond avec look puis réglez clip_black / clip_white pour nettoyer le matte, spill pour les reflets.", params: [
-    c('color', 'Couleur du fond', '#1fae3a'), f('angle', 'Tolérance de teinte', 5, 80, 38, '°'), f('clip_black', 'Seuil noir', 0, 0.6, 0.12), f('clip_white', 'Seuil blanc', 0.3, 1, 0.82), f('spill', 'Anti-reflets', 0, 1, 1), f('shrink', 'Contraction', -4, 8, 0.6, 'px'), f('soften', 'Adoucir', 0, 10, 0.8, 'px'), e('view', 'Affichage', ['composite', 'matte'], 'composite')],
+  { id: 'chroma-key', label: 'Incrustation chroma', cat: 'Incrustation', stage: 'pre', doc: "Retire un fond vert ou bleu. Sans color, la couleur du fond est prélevée automatiquement (sample_color pour un point précis). uneven compense un fond inégalement éclairé ; view:\"matte\" montre le masque ; clip_black / clip_white le nettoient ; spill retire les reflets.", params: [
+    c('color', 'Couleur du fond', '#1fae3a'), f('angle', 'Tolérance de teinte', 5, 80, 38, '°'), f('uneven', 'Éclairage inégal', 0, 1, 0.7), f('clip_black', 'Seuil noir', 0, 0.8, 0.5), f('clip_white', 'Seuil blanc', 0.3, 1, 0.85), f('spill', 'Anti-reflets', 0, 1, 1), f('shrink', 'Contraction', -4, 8, 0.6, 'px'), f('soften', 'Adoucir', 0, 10, 0.8, 'px'), e('view', 'Affichage', ['composite', 'matte'], 'composite')],
     passes: [
-      { glsl: main(`vec4 s=S(uv); vec3 v=toCode(s.a>0.?s.rgb/s.a:s.rgb), k=toCode(p_color); vec2 ch=vec2(dot(v,vec3(-.1146,-.3854,.5)),dot(v,vec3(.5,-.4542,-.0458))), kc=vec2(dot(k,vec3(-.1146,-.3854,.5)),dot(k,vec3(.5,-.4542,-.0458)));
-        float kl=max(length(kc),1e-3); vec2 u=kc/kl; float x=dot(ch,u), y=abs(ch.x*u.y-ch.y*u.x); float key=(x-y/tan(radians(p_angle)))/kl; float a=1.-smoothstep(1.-p_clip_white,1.-p_clip_black,key); o=vec4(a*s.a);`) },
+      { glsl: main(`vec4 s=S(uv); vec3 v=max(toCode(s.a>0.?s.rgb/s.a:s.rgb),0.), k=max(toCode(p_color),0.); int c=k.g>=max(k.r,k.b)?1:k.b>=k.r?2:0, a1=(c+1)%3, a2=(c+2)%3; float w=clamp((80.-p_angle)/75.,0.,1.);
+        // Écart de la voie dominante aux deux autres, rapporté à celui du fond : insensible aux petites dérives de teinte du tissu.
+        float x=v[c]-mix((v[a1]+v[a2])*.5,max(v[a1],v[a2]),w), kx=max(k[c]-mix((k[a1]+k[a2])*.5,max(k[a1],k[a2]),w),1e-3); float key=x/kx*mix(1.,k[c]/max(v[c],k[c]*.42),p_uneven); float a=1.-smoothstep(1.-p_clip_white,1.-p_clip_black,key); o=vec4(a*s.a);`) },
       { glsl: main(`float r=abs(p_shrink)*uPx; vec4 m=P(uv); if(r>.2) for(int i=0;i<12;i++){float t=float(i)*.5236; vec4 q=P(uv+vec2(cos(t),sin(t))*r/uRes); m=p_shrink>0.?min(m,q):max(m,q);} o=m;`) },
       { glsl: gauss('x', 'p_soften*uPx*.5') }, { glsl: gauss('y', 'p_soften*uPx*.5') },
       { glsl: main(`vec4 s=S(uv); float a=min(P(uv).r,s.a); if(p_view==1){o=vec4(vec3(a),1.);return;} vec3 k=p_color, col=s.rgb;

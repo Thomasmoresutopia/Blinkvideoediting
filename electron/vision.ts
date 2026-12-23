@@ -15,6 +15,7 @@ export const MODELS: Record<string, { label: string; files: Record<string, strin
   depth: { label: 'Profondeur (Depth Anything V2)', mb: 99, licence: 'Apache-2.0', files: { 'model.onnx': 'onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx' } },
   lama: { label: 'Reconstruction de décor (LaMa)', mb: 208, licence: 'Apache-2.0', files: { 'model.onnx': 'Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444/lama_fp32.onnx' } },
   rife: { label: 'Images intermédiaires (RIFE 4.25)', mb: 23, licence: 'MIT', files: { 'model.onnx': 't9749/rife-4.25-lite-onnx/resolve/8d1488a82e19fd2f2ca5b3ee1d1bfacd6787b9df/rife_v425lite.onnx' } },
+  vad: { label: 'Détection de la parole (Silero)', mb: 3, licence: 'MIT', files: { 'model.onnx': 'onnx-community/silero-vad/resolve/e71cae966052b992a7eca6b17738916ce0eca4ec/onnx/model.onnx' } },
   esrgan: { label: 'Agrandissement (Real-ESRGAN)', mb: 5, licence: 'BSD-3', files: { 'model.onnx': 'Heliosoph/realesrgan-onnx/resolve/488e5dda07333179f229a6205d92135eea4c25e9/realesr-general-x4v3.onnx' } },
 }
 let DIR = '.models', provider = ''

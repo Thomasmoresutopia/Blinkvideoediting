@@ -10,7 +10,7 @@ import { drawTitle } from './title'
 
 export interface Frame { tex: WebGLTexture; w: number; h: number; stacked?: boolean; premul?: boolean }
 export interface Need { key: string; kind: 'media' | 'matte'; id: string; t: number }
-export interface RenderOpts { scale?: number; /** Rend les plans bruts, sans étalonnage. */ noGrade?: boolean; noFx?: boolean; only?: string; hide?: string[]; skipSubtitles?: boolean }
+export interface RenderOpts { scale?: number; /** Rend les plans bruts, sans étalonnage. */ noGrade?: boolean; noFx?: boolean; /** Lumière de scène telle quelle, sans mise en image ni étalonnage ni effets : ce que voient les premiers effets. */ raw?: boolean; only?: string; hide?: string[]; skipSubtitles?: boolean }
 export type LutLoader = (path: string) => Lut | undefined
 
 const I3 = [1, 0, 0, 0, 1, 0, 0, 0, 1]
@@ -271,13 +271,13 @@ export class Renderer {
     else if (c.kind === 'generator') { const z = g.clear(g.tex(W, H)); src = this.effect(p, tl, c, { type: c.gen!.type, params: c.gen!.params }, z, f, frames); g.free(z) }
     else { src = g.tex(W, H); g.use(SH.MIX_MASK).s('uA', below).s('uB', below).f('uK', 1).i('uHas', 0).draw(src) }
     const step = (n: Tex) => { if (n !== src) { g.free(src); src = n } }
-    const fx = o.noFx ? [] : (c.fx ?? []).filter(e => e.on), stage = (e: Effect) => this.def(p, e.type)?.stage ?? 'post'
+    const fx = o.noFx || o.raw ? [] : (c.fx ?? []).filter(e => e.on), stage = (e: Effect) => this.def(p, e.type)?.stage ?? 'post'
     for (const e of fx) if (stage(e) === 'pre') step(this.effect(p, tl, c, e, src, f, frames))
     let display = false
-    if (c.grade && !o.noGrade) { const r = this.grade(p, tl, c, c.grade.nodes, src, f, scene === 1, space, frames); display = r.display; step(r.tex) }
+    if (c.grade && !o.noGrade && !o.raw) { const r = this.grade(p, tl, c, c.grade.nodes, src, f, scene === 1, space, frames); display = r.display; step(r.tex) }
     const hdr = OUTPUTS[tl.output].hdr, peak = hdr ? (tl.peak ?? 1000) / 203 : 1, roll = c.grade?.rolloff ?? 0
     const mode = display ? 0 : scene === 1 ? 1 : scene === 2 ? 2 : roll > 0 ? 2 : 0
-    if (mode) { const out = g.tex(src.w, src.h); g.use(SH.DRT).s('uTex', src).i('uMode', mode).f('uPeak', peak).f('uWhite', mode === 1 ? 16 : scene === 2 ? 4.93 : 1 + roll * 4).draw(out); step(out) }
+    if (mode && !o.raw) { const out = g.tex(src.w, src.h); g.use(SH.DRT).s('uTex', src).i('uMode', mode).f('uPeak', peak).f('uWhite', mode === 1 ? 16 : scene === 2 ? 4.93 : 1 + roll * 4).draw(out); step(out) }
     for (const e of fx) if (stage(e) !== 'pre') step(this.effect(p, tl, c, e, src, f, frames))
     const mk = c.mask && this.mask(p, tl, c, c.mask, src.w, src.h, f, frames)
     if (mk) { const out = g.tex(src.w, src.h); g.use(SH.APPLY_MASK).s('uTex', src).s('uMask', mk).draw(out); g.free(mk); step(out) }
@@ -304,7 +304,7 @@ export class Renderer {
         const n = g.tex(W, H); g.use(transitionSource(d.params, d.glsl)).s('uA', a ?? z).s('uB', b ?? z).f('uT', h.k!).f('uTime', toSec(tl, f)).f('uRes', W, H).f('uPx', H / 1080); this.setParams(d.params, h.type.params ?? {}, 0); g.draw(n); g.free(a, b, z); blend(n, h.c.blend ?? 'normal')
       }
     }
-    if (tl.grade && !o.noGrade && !o.only) { const r = this.grade(p, tl, null, tl.grade.nodes, acc, f, false, 'rec709', frames).tex; if (r !== acc) { g.free(acc); acc = r } }
+    if (tl.grade && !o.noGrade && !o.only && !o.raw) { const r = this.grade(p, tl, null, tl.grade.nodes, acc, f, false, 'rec709', frames).tex; if (r !== acc) { g.free(acc); acc = r } }
     return acc
   }
   /** Encode vers la cible. `present` : canevas (retourné) ; `u8` : texture lisible ; `u16` : 16 bits empaquetés. */

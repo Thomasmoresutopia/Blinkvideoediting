@@ -57,6 +57,7 @@ describe('montage', () => {
   it('sous-titre à partir du texte', () => {
     const { p, run, tl } = setup(); p.media.v.transcript = { language: 'fr', model: 'x', segments: [{ t: 1, d: 3, text: 'Bonjour à tous. On commence.', words: [['Bonjour', 1], ['à', 1.5], ['tous.', 1.7], ['On', 3], ['commence.', 3.3]].map(([w, t]) => ({ w: w as string, t: t as number, d: 0.3 })) }] }
     run('add_clips', { clips: [{ media: 'v', in: 1, out: 5 }] }); expect(run('add_subtitles').subtitles).toBe(2); expect(Object.values(tl().clips).filter(c => c.title).map(c => c.title!.text)).toEqual(['Bonjour à tous.', 'On commence.'])
+    run('add_title', { title: { text: 'Carton' }, at: 110, duration: 20 }); expect(tl().tracks.find(t => t.id === Object.values(tl().clips).find(c => c.title?.text === 'Carton')!.track)!.name).not.toBe('Sous-titres') // sinon il partirait dans le SRT
   })
   it('timecodes', () => { const { tl } = setup(); expect(parseTime(tl(), '00:00:04:12')).toBe(112); expect(tc(tl(), 112)).toBe('00:00:04:12'); expect(parseTime(tl(), '1:30')).toBe(2250) })
   it.each(Array.from({ length: 30 }, (_, i) => i * 977 + 42))('reste cohérent après 1000 opérations aléatoires (graine %i)', seed => {

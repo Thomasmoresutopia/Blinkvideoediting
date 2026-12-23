@@ -34,7 +34,7 @@ export const isFree = (tl: Timeline, track: string, from: number, to: number, ig
 /** Première piste libre sur l'intervalle, au-dessus de `above` pour l'image ; en crée une au besoin. */
 export function freeTrack(tl: Timeline, kind: Track['kind'], from: number, to: number, above?: string): Track {
   const ts = tl.tracks.filter(t => t.kind === kind), i = above ? ts.findIndex(t => t.id === above) + 1 : 0
-  return ts.slice(i).find(t => !t.lock && isFree(tl, t.id, from, to)) ?? addTrack(tl, kind)
+  return ts.slice(i).find(t => !t.lock && t.name !== 'Sous-titres' && isFree(tl, t.id, from, to)) ?? addTrack(tl, kind)
 }
 
 const shiftKeys = (o: any, d: number): any => {
