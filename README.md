@@ -35,6 +35,7 @@ ACP pour les agents intégrés (Claude Code, Codex, OpenCode, Gemini CLI, Hermes
 
     npm test                                    # commandes, couleurs, invariants de timeline
     node tests/engine.mjs                       # effets et références de couleur
+    CONTRECHAMP_GL=systeme node tests/engine.mjs  # idem avec le pilote OpenGL de la machine, en textures 16 bits
     node tests/export.mjs                       # le fichier exporté est-il exactement l’aperçu ?
     node tests/search.mjs                       # recherche de fichiers ; CONTRECHAMP_MODELS=<dossier> ajoute le contenu
     CONTRECHAMP_CLIPS=a.mp4,b.mp4 node tests/agent.mjs [--http]   # chaîne complète avec un agent factice

@@ -129,7 +129,7 @@ export async function loudnessOf(file: string) { const e = await run(['-i', file
 
 /** Lecture séquentielle d'images brutes, pour l'export et les analyses. */
 export class RawReader {
-  private c?: ChildProcess; private buf: Buffer[] = []; private have = 0; private idx = -1; private last?: Buffer; private wait?: () => void; private done = false; private err = ''
+  private c?: ChildProcess; private full: Buffer[] = []; private cur?: Buffer; private at = 0; private idx = -1; private last?: Buffer; private wait?: () => void; private done = false; private err = ''
   readonly size: number
   constructor(private file: string, private fps: number, private w: number, private h: number, private fmt: 'rgba64le' | 'gray' | 'rgb24' | 'rgba', private vf: string, private bytes: number, private still = false) { this.size = w * h * bytes }
   private start(i: number) {
@@ -138,7 +138,12 @@ export class RawReader {
     const k = Math.max(0, i - Math.round(2 * this.fps)), args = this.still ? ['-i', this.file, '-frames:v', '1'] : [...(k > 0 ? ['-ss', ((k - 0.25) / this.fps).toFixed(6)] : []), '-i', this.file]
     const trim = this.still ? '' : `fps=${rat(this.fps)}:start_time=0,trim=start_frame=${i - k},setpts=PTS-STARTPTS,`
     this.c = spawn(FF, ['-hide_banner', '-nostdin', '-loglevel', 'error', ...args, '-map', '0:v:0', '-an', '-vf', `${trim}${this.vf}format=${this.fmt}`, '-fps_mode', 'passthrough', '-f', 'rawvideo', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); live.add(this.c); const c = this.c
-    c.stdout!.on('data', (d: Buffer) => { if (c !== this.c) return; this.buf.push(d); this.have += d.length; if (this.have > this.size * 4) c.stdout!.pause(); this.wait?.() })
+    // Chaque morceau va droit à sa place dans l'image en cours : une seule copie, même en 4K.
+    c.stdout!.on('data', (d: Buffer) => {
+      if (c !== this.c) return
+      for (let o = 0; o < d.length;) { this.cur ??= Buffer.allocUnsafeSlow(this.size); const n = d.copy(this.cur, this.at, o); o += n; this.at += n; if (this.at === this.size) { this.full.push(this.cur); this.cur = undefined; this.at = 0 } }
+      if (this.full.length >= 3) c.stdout!.pause(); if (this.full.length) this.wait?.()
+    })
     c.stderr!.on('data', d => this.err += d); c.on('close', () => { live.delete(c); if (c === this.c) { this.done = true; this.wait?.() } })
   }
   /** Lance le décodage à partir de l'image i sans l'attendre. */
@@ -148,13 +153,13 @@ export class RawReader {
     if (i === this.idx && this.last) return this.last
     if (!this.c || i <= this.idx || i > this.idx + this.fps * 3) this.start(i)
     while (this.idx < i) {
-      while (this.have < this.size && !this.done) { this.c!.stdout!.resume(); await new Promise<void>(r => this.wait = r); this.wait = undefined }
-      if (this.have < this.size) { if (this.err && !this.last) throw new Error('Décodage : ' + this.err.slice(0, 200)); return this.last } // fin de fichier : dernière image tenue
-      const b = this.buf.length === 1 && this.buf[0].length === this.size ? this.buf[0] : Buffer.concat(this.buf); this.last = b.subarray(0, this.size); const r = b.subarray(this.size); this.buf = r.length ? [r] : []; this.have = r.length; this.idx++
+      while (!this.full.length && !this.done) { this.c!.stdout!.resume(); await new Promise<void>(r => this.wait = r); this.wait = undefined }
+      const b = this.full.shift(); if (!b) { if (this.err && !this.last) throw new Error('Décodage : ' + this.err.slice(0, 200)); return this.last } // fin de fichier : dernière image tenue
+      this.last = b; this.idx++; if (this.full.length < 2) this.c?.stdout!.resume()
     }
     return this.last
   }
-  close() { const c = this.c; this.c = undefined; this.buf = []; this.have = 0; if (c) { c.stdout?.destroy(); c.kill('SIGKILL') } }
+  close() { const c = this.c; this.c = undefined; this.full = []; this.cur = undefined; this.at = 0; if (c) { c.stdout?.destroy(); c.kill('SIGKILL') } }
 }
 export function mediaReader(m: Pick<Media, 'path' | 'fps' | 'kind' | 'width' | 'height' | 'colorTags' | 'hasAlpha'>, pix: string, o: { w?: number; h?: number; fmt?: 'rgba64le' | 'gray' | 'rgb24' | 'rgba' } = {}) {
   const w = o.w ?? m.width, h = o.h ?? m.height, fmt = o.fmt ?? 'rgba64le', yuv = !/^(rgb|bgr|gbr|argb|abgr|pal|gray|ya)/.test(pix)
