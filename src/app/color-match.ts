@@ -23,9 +23,16 @@ async function solve(f: (v: V) => Promise<number[]>, x0: V, keys: readonly strin
 }
 const round = (v: V) => ({ exposure: +v.exposure.toFixed(2), contrast: +v.contrast.toFixed(3), temp: +v.temp.toFixed(1), tint: +v.tint.toFixed(1), sat: +v.sat.toFixed(3) })
 const start = (n?: GradeNode): V => Object.fromEntries(KEYS.map(k => [k, typeof (n as any)?.[k] === 'number' ? (n as any)[k] : ZERO[k]]))
+/** Parenté de deux images, de 0,15 à 1 : on ne recopie le contraste et la densité d'une référence que si elle montre une scène comparable. Les blancs, eux, se raccordent toujours. */
+export function kinship(a: Stats[], b: Stats[]) {
+  const m = (s: Stats[], f: (q: Stats) => number) => s.reduce((x, q) => x + f(q), 0) / s.length, near = (x: number, y: number, e: number) => Math.exp(-(((x - y) / e) ** 2)), shape = (s: Stats[]) => (m(s, q => q.luma.p50) - m(s, q => q.luma.p5)) / Math.max(0.05, m(s, q => q.luma.p95) - m(s, q => q.luma.p5)), sk = (s: Stats[]) => m(s, q => q.skin?.share ?? 0)
+  return Math.max(0.15, near(shape(a), shape(b), 0.3) * near(sk(a), sk(b), 0.15))
+}
 export async function matchTo(p: Project, tl: Timeline, target: Clip, ref: { clip: Clip; at?: number }, node: GradeNode) {
-  const R = feat(await measure(p, tl, ref.clip, null, ref.at !== undefined ? [Math.min(clipEnd(ref.clip) - 1, Math.max(ref.clip.start, ref.at))] : samples(ref.clip))), at = samples(target)
-  const r = await solve(async v => feat(await measure(p, tl, target, { ...node, ...v }, at)).map((q, i) => q - R[i]), start(node), KEYS); return { set: round(r.x), error: +r.err.toFixed(4) }
+  const rs = await measure(p, tl, ref.clip, null, ref.at !== undefined ? [Math.min(clipEnd(ref.clip) - 1, Math.max(ref.clip.start, ref.at))] : samples(ref.clip)), R = feat(rs), at = samples(target), ts = await measure(p, tl, target, { ...node, ...ZERO } as any, at), kin = kinship(rs, ts), W = [kin, 0.35 + 0.65 * kin, 1, kin, kin, 1, 1, kin]
+  const lim = (k: string, v: number) => { const [lo, hi] = ({ contrast: [1 - 0.35 * kin, 1 + 0.5 * kin], sat: [1 - 0.5 * kin, 1 + 0.6 * kin] } as Record<string, number[]>)[k] ?? [LO[k], HI[k]]; return Math.min(hi, Math.max(lo, v)) }, fit = (v: V) => Object.fromEntries(KEYS.map(k => [k, lim(k, v[k])])) as V
+  const skin = (s: Stats[]) => { const q = s.filter(x => x.skin && x.skin.share > 0.03); return q.length ? q.reduce((a, x) => a + x.skin!.hueOffset, 0) / q.length : 0 }, sk0 = skin(ts)
+  const r = await solve(async v => { const s = await measure(p, tl, target, { ...node, ...fit(v) }, at), d = skin(s); return [...feat(s).map((q, i) => (q - R[i]) * W[i]), sk0 && d ? Math.max(0, Math.abs(d) - Math.max(6, Math.abs(sk0))) / 60 : 0] }, fit(start(node)), KEYS, 0.004 + 0.012 * (1 - kin)); return { set: round(fit(r.x)), error: +r.err.toFixed(4), kinship: +kin.toFixed(2) }
 }
 export async function balance(p: Project, tl: Timeline, c: Clip, node: GradeNode) {
   const at = samples(c), base = (await measure(p, tl, c, { ...node, ...ZERO } as any, at)), A = (s: Stats[], f: (q: Stats) => number) => s.reduce((x, q) => x + f(q), 0) / s.length, mid0 = A(base, s => s.luma.p50), low = A(base, s => s.luma.p95) < 0.5, mid = Math.min(0.5, Math.max(low ? 0.22 : 0.34, mid0 * 0.6 + 0.42 * 0.4))

@@ -68,6 +68,8 @@ cmd('delete_track', 'Supprimer la piste', 'Supprime une piste et ses plans.', { 
 const Add = z.object({ media: z.string(), in: z.number().optional().describe('Début dans la source, en secondes'), out: z.number().optional().describe('Fin dans la source, en secondes'), at: Time.optional().describe('Position ; par défaut à la suite'), track: z.string().optional(), duration: Time.optional().describe('Durée (images fixes)'), name: z.string().optional(), video_only: z.boolean().optional(), audio_only: z.boolean().optional() })
 cmd('add_clips', a => a.clips.length > 1 ? `Monter ${a.clips.length} plans` : 'Monter un plan', "Pose des plans dans la timeline, dans l'ordre donné, en une seule étape annulable. Sans `at`, chaque plan suit le précédent (bout à bout). mode insert décale la suite, overwrite recouvre. Le son synchrone est posé et lié automatiquement.", { clips: z.array(Add).min(1), mode: z.enum(['overwrite', 'insert']).default('overwrite') }, (c, a) => {
   const out: any[] = []; let cursor: number | null = null
+  // « V2 » demandé alors que seule V1 existe : on ajoute la piste au lieu d'échouer.
+  for (const s of a.clips) { const w = /^([VA])([1-9])$/.exec(s.track ?? ''), kind = w?.[1] === 'V' ? 'video' as const : 'audio' as const; if (w) while (!c.tl.tracks.some(t => t.name === s.track || t.id === s.track) && c.tl.tracks.filter(t => t.kind === kind).length < +w[2]) ops.addTrack(c.tl, kind) }
   for (const s of a.clips) {
     const m = c.p.media[s.media] ?? Object.values(c.p.media).find(x => x.name === s.media) ?? ops.err(`Média introuvable : ${s.media}`)
     if (m.kind !== 'image' && !m.duration) ops.err(`${m.name} n'est pas encore analysé.`)
@@ -240,11 +242,12 @@ cmd('add_subtitles', 'Sous-titrer', "Crée des sous-titres modifiables sur une p
   let t = c.tl.tracks.find(t => t.name === 'Sous-titres') ?? ops.addTrack(c.tl, 'video', 'Sous-titres'); for (const x of clipsOn(c.tl, t.id)) delete c.tl.clips[x.id]
   const src = Object.values(c.tl.clips).filter(x => x.media && c.p.media[x.media]?.transcript && speedOf(x) > 0 && ops.getTrack(c.tl, x.track).kind === (Object.values(c.tl.clips).some(o => o.link && o.link === x.link && o.id !== x.id) ? 'audio' : ops.getTrack(c.tl, x.track).kind)).sort((x, y) => x.start - y.start)
   if (!src.length) ops.err('Aucune transcription : lancez transcribe sur les médias montés.')
-  let n = 0, last = 0; const fps = fpsOf(c.tl), max = a.max_chars * a.lines, base = { size: 46, weight: 600, y: 0.88, width: 0.8, color: '#ffffff', shadow: { color: '#000000cc', blur: 10, x: 0, y: 2 }, ...(a.style ?? {}) } as any
+  let n = 0, last = 0; const fps = fpsOf(c.tl), max = a.max_chars * a.lines, base = { size: 46, weight: 600, y: 0.88, width: 0.8, color: '#ffffff', stroke: { color: '#000000d0', width: 5 }, shadow: { color: '#000000aa', blur: 12, x: 0, y: 2 }, ...(a.style ?? {}) } as any
   // Les mots sont groupés dans le temps du montage : une coupe au milieu d'une phrase ne la hache pas.
-  const said = src.flatMap(x => { const s = speedOf(x), f = (u: number) => clamp(x.start + Math.round((u - x.in) / s * fps), x.start, clipEnd(x)); return wordsIn(c.tl, c.p.media[x.media!], x).map(w => ({ w: w.w.trim(), s: f(w.t), e: f(w.t + w.d) })) }).sort((p, q) => p.s - q.s)
+  const said = src.flatMap(x => { const s = speedOf(x), f = (u: number) => clamp(x.start + Math.round((u - x.in) / s * fps), x.start, clipEnd(x)); return wordsIn(c.tl, c.p.media[x.media!], x).map(w => ({ w: w.w.trim(), s: f(w.t), e: f(w.t + w.d), m: x.media, t: w.t, u: w.t + w.d })) }).sort((p, q) => p.s - q.s)
   const groups: typeof said[] = []; let g: typeof said = []; const flush = () => { if (g.length) groups.push(g); g = [] }
-  for (const w of said) { if (g.length && (g.map(q => q.w).join(' ').length + w.w.length > max || w.s - g[g.length - 1].e > 0.7 * fps)) flush(); g.push(w); if (/[.!?…]$/.test(w.w)) flush() } flush()
+  // Un saut de plus de 4 s dans le rush, un retour en arrière ou un autre rush : c'est une autre phrase.
+  for (const w of said) { const l = g[g.length - 1]; if (l && (l.m !== w.m || w.t < l.t || w.t - l.u > 4)) flush(); if (g.length && (g.map(q => q.w).join(' ').length + w.w.length > max || w.s - g[g.length - 1].e > 0.7 * fps)) flush(); g.push(w); if (/[.!?…]$/.test(w.w)) flush() } flush()
   groups.forEach((q, i) => {
     const st = Math.max(last, q[0].s), e = Math.min(groups[i + 1]?.[0].s ?? duration(c.tl), q[q.length - 1].e + Math.round(fps * 0.4)); if (e - st < 2) return
     const text = q.map(w => w.w).join(' '), k: Clip = { id: uid('c'), kind: 'title', name: text.slice(0, 40), track: t.id, start: st, dur: e - st, in: 0, title: { ...base, text, ...(a.karaoke ? { highlight: base.highlight ?? '#ffd27a', words: q.map(w => ({ w: w.w, t: Math.max(0, w.s - st) / fps, d: Math.max(1, w.e - w.s) / fps })) } : {}) } }
