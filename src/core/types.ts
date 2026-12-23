@@ -1,0 +1,200 @@
+// Modèle de projet : la seule source de vérité, partagée par l'interface, l'agent et le rendu.
+
+export type Ease = 'linear' | 'in' | 'out' | 'inout' | 'hold' | [number, number, number, number]
+export interface Key<T> { t: number; v: T; e?: Ease }
+/** Valeur fixe, ou courbe d'images clés (t en images depuis le début du plan). */
+export type Anim<T = number> = T | { k: Key<T>[] }
+
+export type InputSpace =
+  | 'rec709' | 'srgb' | 'linear' | 'slog3' | 'logc3' | 'logc4' | 'vlog' | 'clog3' | 'log3g10' | 'bmdfilm5' | 'flog2' | 'nlog' | 'applelog' | 'dlog' | 'pq' | 'hlg' | 'p3d65' | 'acescct'
+export type OutputSpace = 'rec709' | 'p3d65' | 'pq' | 'hlg'
+
+export interface Word { t: number; d: number; w: string }
+export interface Segment { t: number; d: number; text: string; words: Word[] }
+export interface Transcript { language: string; model: string; segments: Segment[] }
+
+export interface MediaAnalysis {
+  /** Changements de plan, en secondes. */
+  scenes?: number[]
+  silences?: { t: number; d: number }[]
+  loudness?: { integrated: number; range: number; peak: number }
+}
+
+export interface Media {
+  id: string
+  name: string
+  kind: 'video' | 'audio' | 'image'
+  path: string
+  duration: number
+  width: number
+  height: number
+  fps: number
+  vfr?: boolean
+  rotation?: number
+  hasAudio: boolean
+  hasAlpha?: boolean
+  codec: string
+  audioCodec?: string
+  bitDepth: number
+  colorTags?: { primaries?: string; transfer?: string; matrix?: string; range?: string }
+  space: InputSpace
+  size: number
+  /** Fichier de lecture fluide, valeurs de code préservées. */
+  proxy?: string
+  /** PCM 48 kHz stéréo. */
+  pcm?: string
+  peaks?: string
+  strip?: string
+  status: 'pending' | 'ready' | 'error'
+  error?: string
+  tags?: string[]
+  notes?: string
+  transcript?: Transcript
+  analysis?: MediaAnalysis
+  /** Origine d'un média produit par l'IA ou dérivé d'un autre. */
+  origin?: { by: 'ai' | 'derived'; from?: string; at?: number; prompt?: string; model?: string }
+}
+
+export interface Shape {
+  type: 'ellipse' | 'rect' | 'poly' | 'gradient'
+  op?: 'add' | 'sub' | 'inter'
+  /** Centre et demi-axes en coordonnées normalisées de l'image (0-1, origine en haut à gauche). */
+  x?: Anim; y?: Anim; w?: Anim; h?: Anim; rot?: Anim
+  /** Sommets normalisés, avec poignées de Bézier facultatives. */
+  pts?: Anim<number[][]>
+  soft?: Anim
+}
+export interface Mask {
+  shapes: Shape[]
+  matte?: string
+  tracker?: string
+  invert?: boolean
+  /** Contracte (−) ou étend (+) le matte. */
+  grow?: number
+  feather?: number
+}
+
+export interface Effect { id: string; type: string; on: boolean; params: Record<string, Anim<any>>; mask?: Mask; mix?: Anim }
+
+export type RGBM = [number, number, number, number]
+export interface GradeNode {
+  id: string
+  name: string
+  on: boolean
+  mix?: Anim
+  exposure?: Anim; temp?: Anim; tint?: Anim; contrast?: Anim; pivot?: Anim
+  sat?: Anim; vib?: Anim; hue?: Anim; shadows?: Anim; highlights?: Anim
+  /** Roues : [rouge, vert, bleu, maître], neutre = 0. */
+  lift?: Anim<RGBM>; gamma?: Anim<RGBM>; gain?: Anim<RGBM>; offset?: Anim<RGBM>
+  curves?: {
+    m?: number[][]; r?: number[][]; g?: number[][]; b?: number[][]
+    hh?: number[][]; hs?: number[][]; hl?: number[][]; ls?: number[][]; ss?: number[][]
+  }
+  key?: { on: boolean; h: [number, number, number]; s: [number, number, number]; l: [number, number, number]; invert?: boolean; show?: boolean }
+  mask?: Mask
+  lut?: { path: string; mix?: number; space?: 'rec709' | 'acescct' | 'source' }
+}
+export interface Grade { nodes: GradeNode[]; rolloff?: number }
+
+export interface Transform {
+  x?: Anim; y?: Anim          // décalage du centre, en fraction de la largeur / hauteur de sortie
+  scale?: Anim; sx?: Anim; sy?: Anim
+  rot?: Anim                  // degrés
+  ax?: number; ay?: number    // point d'ancrage normalisé
+  opacity?: Anim
+  crop?: Anim<[number, number, number, number]> // gauche, haut, droite, bas (0-1)
+  fit?: 'fit' | 'fill' | 'stretch' | 'none'
+  flipX?: boolean; flipY?: boolean
+  motionBlur?: number
+}
+
+export interface AudioProps {
+  gain?: Anim                 // dB
+  pan?: Anim
+  fadeIn?: number; fadeOut?: number // images
+  low?: number; mid?: number; high?: number; hp?: number // dB, dB, dB, Hz
+  comp?: number               // 0-1
+  denoise?: number            // 0-1
+  mute?: boolean
+}
+
+export type Blend = 'normal' | 'add' | 'screen' | 'multiply' | 'overlay' | 'softlight' | 'hardlight' | 'lighten' | 'darken' | 'difference' | 'color' | 'luminosity'
+
+export interface TitleProps {
+  text: string
+  font?: string; size?: Anim; weight?: number; italic?: boolean; color?: string; align?: 'left' | 'center' | 'right'
+  tracking?: Anim; leading?: number; upper?: boolean
+  x?: number; y?: number; width?: number
+  stroke?: { color: string; width: number }
+  shadow?: { color: string; blur: number; x: number; y: number }
+  box?: { color: string; pad: number; radius: number }
+  in?: TitleAnim; out?: TitleAnim
+  words?: Word[]; highlight?: string
+}
+export interface TitleAnim { type: 'none' | 'fade' | 'rise' | 'drop' | 'slide' | 'blur' | 'scale' | 'type' | 'track'; per?: 'all' | 'line' | 'word' | 'char'; dur?: number; stagger?: number }
+
+export interface Transition { type: string; dur: number; params?: Record<string, any> }
+
+export interface Clip {
+  id: string
+  kind: 'media' | 'title' | 'generator' | 'adjustment'
+  name: string
+  media?: string
+  track: string
+  start: number      // image de timeline
+  dur: number        // images
+  in: number         // secondes dans la source
+  speed?: number     // 1 = normal, négatif = à l'envers, 0 = image figée
+  on?: boolean
+  link?: string
+  tf?: Transform
+  blend?: Blend
+  fx?: Effect[]
+  grade?: Grade
+  mask?: Mask
+  audio?: AudioProps
+  title?: TitleProps
+  gen?: { type: string; params: Record<string, Anim<any>> }
+  tin?: Transition
+  tout?: Transition
+  follow?: { tracker: string; clip: string; mode: 'position' | 'full' }
+  color?: string
+}
+
+export interface Track { id: string; name: string; kind: 'video' | 'audio'; mute?: boolean; solo?: boolean; lock?: boolean; gain?: number; pan?: number; duck?: number }
+export interface Marker { id: string; t: number; dur?: number; text: string; color?: string; by?: 'user' | 'agent' }
+
+export interface Timeline {
+  id: string; name: string
+  width: number; height: number
+  fps: [number, number]
+  output: OutputSpace
+  /** Pic de luminance visé en HDR (nits). */
+  peak?: number
+  tracks: Track[]
+  clips: Record<string, Clip>
+  markers: Marker[]
+  grade?: Grade
+  loudness?: number
+}
+
+export interface Matte { id: string; media: string; label: string; kind: 'object' | 'depth'; path: string; from: number; to: number; fps: number; width: number; height: number }
+export interface Tracker { id: string; media: string; label: string; from: number; fps: number; /** Homographies 3×3 (coordonnées normalisées) de l'image de référence vers chaque image. */ m: number[][]; ref: number; quality: number }
+export interface CustomShader { id: string; label: string; kind: 'effect' | 'generator' | 'transition'; glsl: string; params: ParamDef[]; doc?: string }
+export interface ParamDef { id: string; label: string; type: 'float' | 'color' | 'bool' | 'enum' | 'point' | 'angle' | 'text'; min?: number; max?: number; def: any; opts?: string[]; unit?: string }
+export interface Look { id: string; name: string; grade: Grade }
+
+export interface Project {
+  v: 1
+  id: string
+  name: string
+  media: Record<string, Media>
+  timelines: Record<string, Timeline>
+  active: string
+  mattes: Record<string, Matte>
+  trackers: Record<string, Tracker>
+  shaders: Record<string, CustomShader>
+  looks: Look[]
+}
+
+export type Author = 'user' | 'agent' | 'voice'

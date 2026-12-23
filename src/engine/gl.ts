@@ -1,0 +1,78 @@
+// Fine couche WebGL2 : programmes mis en cache, textures flottantes recyclées, passes plein écran.
+export interface Tex { t: WebGLTexture; w: number; h: number; fbo?: WebGLFramebuffer; fmt: 'f16' | 'u8' | 'f32' }
+
+export class ShaderError extends Error {}
+const VERT = `#version 300 es
+in vec2 a;out vec2 vUv;void main(){vUv=a*.5+.5;gl_Position=vec4(a,0.,1.);}`
+
+export class GL {
+  gl: WebGL2RenderingContext
+  private progs = new Map<string, { p: WebGLProgram; u: Map<string, WebGLUniformLocation | null> }>()
+  private pool = new Map<string, Tex[]>()
+  private live = new Set<Tex>()
+  private cur!: { p: WebGLProgram; u: Map<string, WebGLUniformLocation | null> }
+  private unit = 0
+  maxTex: number
+  /** f16 pour la visionneuse, f32 pour l'export et les mesures. */
+  depth: 'f16' | 'f32' = 'f16'
+  constructor(public canvas: HTMLCanvasElement | OffscreenCanvas) {
+    const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, premultipliedAlpha: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' }) as WebGL2RenderingContext
+    if (!gl) throw new Error('WebGL 2 est indisponible sur cette machine.')
+    this.gl = gl
+    if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) throw new Error('La carte graphique ne gère pas le rendu flottant.')
+    gl.getExtension('OES_texture_float_linear')
+    this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE)
+    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b)
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+    gl.disable(gl.DITHER); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.pixelStorei(gl.PACK_ALIGNMENT, 1)
+  }
+  compile(frag: string) {
+    const hit = this.progs.get(frag); if (hit) return hit
+    const gl = this.gl, mk = (type: number, src: string) => {
+      const s = gl.createShader(type)!; gl.shaderSource(s, src); gl.compileShader(s)
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) { const log = gl.getShaderInfoLog(s) ?? ''; gl.deleteShader(s); throw new ShaderError(log) }
+      return s
+    }
+    const p = gl.createProgram()!; const v = mk(gl.VERTEX_SHADER, VERT), f = mk(gl.FRAGMENT_SHADER, frag)
+    gl.attachShader(p, v); gl.attachShader(p, f); gl.bindAttribLocation(p, 0, 'a'); gl.linkProgram(p)
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new ShaderError(gl.getProgramInfoLog(p) ?? 'link')
+    gl.deleteShader(v); gl.deleteShader(f)
+    const l3 = gl.getUniformLocation(p, 'uLut'); if (l3) { gl.useProgram(p); gl.uniform1i(l3, 14); if (this.cur) gl.useProgram(this.cur.p) } // un sampler3D ne peut pas partager l'unité d'un sampler2D
+    const r = { p, u: new Map() }; this.progs.set(frag, r); return r
+  }
+  tex(w: number, h: number, fmt: Tex['fmt'] = this.depth): Tex {
+    w = Math.max(1, Math.min(this.maxTex, Math.round(w))); h = Math.max(1, Math.min(this.maxTex, Math.round(h)))
+    const l = this.pool.get(`${w}x${h}${fmt}`), hit = l?.pop(); if (hit) { this.live.add(hit); return hit }
+    const gl = this.gl, t = this.scratch()
+    const [i] = fmt === 'f16' ? [gl.RGBA16F] : fmt === 'f32' ? [gl.RGBA32F] : [gl.RGBA8]
+    gl.texStorage2D(gl.TEXTURE_2D, 1, i, w, h); this.params()
+    const fbo = gl.createFramebuffer()!; gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0)
+    const r = { t, w, h, fbo, fmt }; this.live.add(r); return r
+  }
+  /** Nouvelle texture liée à une unité réservée, pour ne pas déranger les échantillonneurs déjà posés. */
+  scratch(target: number = this.gl.TEXTURE_2D) { const gl = this.gl, t = gl.createTexture()!; gl.activeTexture(gl.TEXTURE15); gl.bindTexture(target, t); return t }
+  params(filter: number = this.gl.LINEAR, target: number = this.gl.TEXTURE_2D) {
+    const gl = this.gl
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, filter], [gl.TEXTURE_MAG_FILTER, filter], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(target, k, v)
+  }
+  free(...ts: (Tex | undefined)[]) { for (const t of ts) if (t && this.live.delete(t)) { const k = `${t.w}x${t.h}${t.fmt}`; let l = this.pool.get(k); if (!l) this.pool.set(k, l = []); l.push(t) } }
+  /** Fin d'image : rend les textures encore vivantes et purge les tailles inutilisées. */
+  endFrame() { this.free(...this.live); let n = 0; for (const l of this.pool.values()) n += l.length; if (n > 60) { for (const l of this.pool.values()) while (l.length > 2) this.drop(l.pop()!); if (this.pool.size > 24) { for (const [k, l] of [...this.pool].slice(0, 8)) { l.forEach(t => this.drop(t)); this.pool.delete(k) } } } }
+  drop(t: Tex) { this.gl.deleteTexture(t.t); if (t.fbo) this.gl.deleteFramebuffer(t.fbo) }
+  use(frag: string) { this.cur = this.compile(frag); this.gl.useProgram(this.cur.p); this.unit = 0; return this }
+  loc(n: string) { let l = this.cur.u.get(n); if (l === undefined) { l = this.gl.getUniformLocation(this.cur.p, n); this.cur.u.set(n, l) } return l }
+  f(n: string, ...v: number[]) { const l = this.loc(n), gl = this.gl; if (l) v.length === 1 ? gl.uniform1f(l, v[0]) : v.length === 2 ? gl.uniform2f(l, v[0], v[1]) : v.length === 3 ? gl.uniform3f(l, v[0], v[1], v[2]) : gl.uniform4f(l, v[0], v[1], v[2], v[3]); return this }
+  i(n: string, v: number) { const l = this.loc(n); if (l) this.gl.uniform1i(l, v); return this }
+  /** Matrice donnée par lignes. */
+  m(n: string, v: number[]) { const l = this.loc(n); if (l) this.gl.uniformMatrix3fv(l, true, v); return this }
+  s(n: string, t: Tex | WebGLTexture | null, target: number = this.gl.TEXTURE_2D) {
+    const l = this.loc(n); if (!l) return this
+    const gl = this.gl; gl.activeTexture(gl.TEXTURE0 + this.unit); gl.bindTexture(target, t && 't' in (t as any) ? (t as Tex).t : t as WebGLTexture); gl.uniform1i(l, this.unit++); return this
+  }
+  draw(to: Tex | null, w?: number, h?: number) {
+    const gl = this.gl; gl.bindFramebuffer(gl.FRAMEBUFFER, to?.fbo ?? null); gl.viewport(0, 0, to?.w ?? w ?? gl.drawingBufferWidth, to?.h ?? h ?? gl.drawingBufferHeight)
+    gl.drawArrays(gl.TRIANGLES, 0, 3); return to!
+  }
+  clear(t: Tex, c: [number, number, number, number] = [0, 0, 0, 0]) { const gl = this.gl; gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo!); gl.viewport(0, 0, t.w, t.h); gl.clearColor(...c); gl.clear(gl.COLOR_BUFFER_BIT); return t }
+}

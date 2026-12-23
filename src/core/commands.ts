@@ -1,0 +1,242 @@
+// Le bus de commandes. L'interface, la voix et l'agent passent tous par ici : ce que l'un sait faire, l'autre aussi.
+import { z } from 'zod'
+import { EFFECTS, effectDef, transitionDef, TRANSITIONS } from '../engine/effects'
+import { SPACES } from '../engine/color'
+import * as ops from './ops'
+import type { Author, Clip, Effect, Grade, GradeNode, Mask, Project, Timeline } from './types'
+import { at, clamp, clipEnd, clipsOn, duration, fpsOf, isAnim, parseTime, prevClip, nextClip, speedOf, srcSpan, tc, toFrame, toSec, uid } from './util'
+
+export interface Ctx { p: Project; tl: Timeline; by: Author; playhead: number; selection: string[]; /** Sélection à appliquer après la commande. */ select?: string[]; seek?: number }
+export interface Command<A = any> { name: string; label: (a: A) => string; doc: string; args: z.ZodType<A>; run: (c: Ctx, a: A) => any }
+
+const reg: Command[] = []
+function cmd<S extends z.ZodRawShape>(name: string, label: string | ((a: z.infer<z.ZodObject<S>>) => string), doc: string, shape: S, run: (c: Ctx, a: z.infer<z.ZodObject<S>>) => any) {
+  reg.push({ name, doc, label: typeof label === 'string' ? () => label : (label as any), args: z.object(shape) as any, run: run as any })
+}
+const Time = z.union([z.number(), z.string()]).describe('Images (120), secondes ("4.5s") ou timecode ("00:00:04:12")')
+const Ids = z.array(z.string()).min(1).describe('Identifiants de plans')
+const Key = z.object({ t: Time, v: z.any(), ease: z.any().optional() })
+const animatable = (d: string) => z.any().describe(d + ' Accepte aussi {k:[{t,v,e}]} : images clés, t en images depuis le début du plan, e = linear|in|out|inout|hold.')
+const T = (c: Ctx, v: number | string) => Math.max(0, parseTime(c.tl, v))
+const brief = (c: Ctx, x: Clip) => ({ id: x.id, name: x.name, track: ops.getTrack(c.tl, x.track).name, start: x.start, end: clipEnd(x), tc: tc(c.tl, x.start) })
+const sel = (c: Ctx, ids?: string[]) => { const i = ids?.length ? ids : c.selection; if (!i.length) ops.err('Aucun plan indiqué ni sélectionné.'); i.forEach(x => ops.getClip(c.tl, x)); return i }
+const vis = (c: Ctx, id: string) => { const x = ops.getClip(c.tl, id); if (ops.getTrack(c.tl, x.track).kind === 'video') return x; return ops.linked(c.tl, x).find(o => ops.getTrack(c.tl, o.track).kind === 'video') ?? ops.err(`${x.name} est un plan sonore : cette commande demande un plan image.`) }
+const snd = (c: Ctx, id: string) => { const x = ops.getClip(c.tl, id); return ops.getTrack(c.tl, x.track).kind === 'audio' ? x : ops.linked(c.tl, x).find(o => ops.getTrack(c.tl, o.track).kind === 'audio') }
+const merge = (a: any, b: any) => { for (const [k, v] of Object.entries(b)) { if (v === null) delete a[k]; else if (v !== undefined) a[k] = v } return a }
+
+// ——— Timelines et pistes
+cmd('create_timeline', a => `Créer la timeline ${a.name}`, "Crée une timeline vide et l'active.", { name: z.string(), width: z.number().int().min(16).max(8192).optional(), height: z.number().int().min(16).max(8192).optional(), fps: z.union([z.number(), z.tuple([z.number(), z.number()])]).optional() }, (c, a) => {
+  const t = newTimeline(a.name, a.width ?? c.tl.width, a.height ?? c.tl.height, a.fps ? ratio(a.fps as any) : c.tl.fps); c.p.timelines[t.id] = t; c.p.active = t.id; return { timeline: t.id }
+})
+cmd('duplicate_timeline', 'Dupliquer la timeline', "Duplique la timeline active (version courte, verticale, variante d'étalonnage) puis active la copie. L'original reste intact.", { name: z.string(), width: z.number().int().optional(), height: z.number().int().optional() }, (c, a) => {
+  const t: Timeline = JSON.parse(JSON.stringify(c.tl)); t.id = uid('tl'); t.name = a.name; if (a.width) t.width = a.width; if (a.height) t.height = a.height; c.p.timelines[t.id] = t; c.p.active = t.id; return { timeline: t.id, note: 'Les identifiants de plans sont les mêmes que dans la timeline d’origine.' }
+})
+cmd('open_timeline', 'Changer de timeline', 'Active une timeline existante.', { timeline: z.string() }, (c, a) => { const t = c.p.timelines[a.timeline] ?? Object.values(c.p.timelines).find(t => t.name === a.timeline) ?? ops.err('Timeline introuvable.'); c.p.active = t.id; return { timeline: t.id } })
+cmd('update_timeline', 'Régler la timeline', "Nom, format, cadence, espace de sortie. Changer la cadence recale les plans à durée égale. output pq ou hlg = HDR.", { name: z.string().optional(), width: z.number().int().min(16).max(8192).optional(), height: z.number().int().min(16).max(8192).optional(), fps: z.union([z.number(), z.tuple([z.number(), z.number()])]).optional(), output: z.enum(['rec709', 'p3d65', 'pq', 'hlg']).optional(), peak: z.number().min(100).max(10000).optional().describe('Pic HDR en nits') }, (c, a) => {
+  if (a.fps) { const f = ratio(a.fps as any), k = f[0] / f[1] / fpsOf(c.tl); if (k !== 1) for (const t of c.tl.tracks) for (const x of clipsOn(c.tl, t.id)) { const s = Math.round(x.start * k), e = Math.round(clipEnd(x) * k); x.start = s; x.dur = Math.max(1, e - s) } c.tl.fps = f }
+  const { fps: _, ...r } = a; merge(c.tl, r); return { width: c.tl.width, height: c.tl.height, fps: c.tl.fps }
+})
+cmd('delete_timeline', 'Supprimer la timeline', 'Supprime une timeline (il doit en rester une).', { timeline: z.string() }, (c, a) => { if (Object.keys(c.p.timelines).length < 2) ops.err('C’est la seule timeline du projet.'); if (!c.p.timelines[a.timeline]) ops.err('Timeline introuvable.'); delete c.p.timelines[a.timeline]; if (c.p.active === a.timeline) c.p.active = Object.keys(c.p.timelines)[0] })
+cmd('add_track', a => `Ajouter une piste ${a.kind === 'video' ? 'image' : 'son'}`, 'Ajoute une piste image (au-dessus) ou son (en dessous).', { kind: z.enum(['video', 'audio']), name: z.string().optional() }, (c, a) => { const t = ops.addTrack(c.tl, a.kind, a.name); return { track: t.id, name: t.name } })
+cmd('update_track', 'Régler la piste', 'Nom, muet/masqué, solo, verrou, gain (dB), panoramique, duck : baisse automatique (dB) quand une piste de dialogue parle.', { track: z.string(), name: z.string().optional(), mute: z.boolean().optional(), solo: z.boolean().optional(), lock: z.boolean().optional(), gain: z.number().min(-60).max(12).optional(), pan: z.number().min(-1).max(1).optional(), duck: z.number().min(-40).max(0).optional() }, (c, a) => { const { track, ...r } = a; merge(ops.getTrack(c.tl, track), r) })
+cmd('delete_track', 'Supprimer la piste', 'Supprime une piste et ses plans.', { track: z.string() }, (c, a) => { const t = ops.getTrack(c.tl, a.track); if (c.tl.tracks.filter(x => x.kind === t.kind).length < 2) ops.err('Il faut garder au moins une piste de ce type.'); for (const x of clipsOn(c.tl, t.id)) delete c.tl.clips[x.id]; c.tl.tracks = c.tl.tracks.filter(x => x.id !== t.id) })
+
+// ——— Montage
+const Add = z.object({ media: z.string(), in: z.number().optional().describe('Début dans la source, en secondes'), out: z.number().optional().describe('Fin dans la source, en secondes'), at: Time.optional().describe('Position ; par défaut à la suite'), track: z.string().optional(), duration: Time.optional().describe('Durée (images fixes)'), name: z.string().optional(), video_only: z.boolean().optional(), audio_only: z.boolean().optional() })
+cmd('add_clips', a => a.clips.length > 1 ? `Monter ${a.clips.length} plans` : 'Monter un plan', "Pose des plans dans la timeline, dans l'ordre donné, en une seule étape annulable. Sans `at`, chaque plan suit le précédent (bout à bout). mode insert décale la suite, overwrite recouvre. Le son synchrone est posé et lié automatiquement.", { clips: z.array(Add).min(1), mode: z.enum(['overwrite', 'insert']).default('overwrite') }, (c, a) => {
+  const out: any[] = []; let cursor: number | null = null
+  for (const s of a.clips) {
+    const m = c.p.media[s.media] ?? Object.values(c.p.media).find(x => x.name === s.media) ?? ops.err(`Média introuvable : ${s.media}`)
+    if (m.kind !== 'image' && !m.duration) ops.err(`${m.name} n'est pas encore analysé.`)
+    const inn = clamp(s.in ?? 0, 0, m.duration || 1e9), len = m.kind === 'image' ? (s.duration !== undefined ? T(c, s.duration) : toFrame(c.tl, 5)) : s.duration !== undefined ? T(c, s.duration) : Math.floor((Math.min(s.out ?? m.duration, m.duration) - inn) * fpsOf(c.tl) + 1e-3)
+    if (len < 1) ops.err(`Plan vide : ${m.name} de ${inn} à ${s.out}.`)
+    const hasV = m.kind !== 'audio' && !s.audio_only, hasA = m.hasAudio && !s.video_only
+    const vt: any = hasV ? s.track && ops.getTrack(c.tl, s.track).kind === 'video' ? ops.getTrack(c.tl, s.track) : c.tl.tracks.find(t => t.kind === 'video' && !t.lock) : undefined
+    const at0: number = s.at !== undefined ? T(c, s.at) : cursor ?? (hasV ? Math.max(0, ...clipsOn(c.tl, vt.id).map(clipEnd)) : s.track ? Math.max(0, ...clipsOn(c.tl, ops.getTrack(c.tl, s.track).id).map(clipEnd)) : 0)
+    const set: Clip[] = [], link = hasV && hasA ? uid('l') : undefined
+    if (hasV) set.push({ ...ops.mediaClip(m, vt.id, at0, len, inn, s.name), link })
+    if (hasA) { const vi = hasV ? c.tl.tracks.filter(t => t.kind === 'video').indexOf(vt) : 0, as = c.tl.tracks.filter(t => t.kind === 'audio'); let atk = s.track && ops.getTrack(c.tl, s.track).kind === 'audio' ? ops.getTrack(c.tl, s.track) : hasV ? as[vi] : undefined; if (!atk || atk.lock) atk = hasV && a.mode === 'overwrite' && as[vi] && !as[vi].lock ? as[vi] : ops.freeTrack(c.tl, 'audio', at0, at0 + len); set.push({ ...ops.mediaClip(m, atk.id, at0, len, inn, s.name), link }) }
+    for (const x of set) ops.limitToSource(c.p, c.tl, x)
+    ops.place(c.tl, set, a.mode); cursor = Math.max(...set.map(clipEnd)); out.push(...set.map(x => brief(c, x)))
+  }
+  c.select = out.map(x => x.id); return { clips: out }
+})
+const TitleShape = z.object({ text: z.string(), font: z.string(), size: animatable('Corps en pixels pour une image de 1080 lignes.'), weight: z.number(), italic: z.boolean(), color: z.string(), align: z.enum(['left', 'center', 'right']), tracking: animatable('Interlettrage en % du corps.'), leading: z.number(), upper: z.boolean(), x: z.number().describe('0-1'), y: z.number().describe('0-1'), width: z.number().describe('Largeur max 0-1'), stroke: z.object({ color: z.string(), width: z.number() }), shadow: z.object({ color: z.string(), blur: z.number(), x: z.number(), y: z.number() }), box: z.object({ color: z.string(), pad: z.number(), radius: z.number() }), in: z.object({ type: z.enum(['none', 'fade', 'rise', 'drop', 'slide', 'blur', 'scale', 'type', 'track']), per: z.enum(['all', 'line', 'word', 'char']).optional(), dur: z.number().optional().describe('images'), stagger: z.number().optional() }), out: z.object({ type: z.enum(['none', 'fade', 'rise', 'drop', 'slide', 'blur', 'scale', 'type', 'track']), per: z.enum(['all', 'line', 'word', 'char']).optional(), dur: z.number().optional(), stagger: z.number().optional() }), highlight: z.string() }).partial()
+cmd('add_title', a => `Titre « ${(a.title.text ?? '').slice(0, 24)} »`, 'Ajoute un titre sur une piste libre au-dessus. Polices embarquées : Archivo ; toute police installée sur la machine fonctionne.', { title: TitleShape, at: Time.optional(), duration: Time.default('4s'), track: z.string().optional() }, (c, a) => {
+  const s = a.at === undefined ? c.playhead : T(c, a.at), d = Math.max(1, T(c, a.duration)), top = topVideo(c, s, s + d), t = a.track ? ops.getTrack(c.tl, a.track) : ops.freeTrack(c.tl, 'video', s, s + d, top)
+  const x: Clip = { id: uid('c'), kind: 'title', name: (a.title.text ?? 'Titre').split('\n')[0].slice(0, 40), track: t.id, start: s, dur: d, in: 0, title: { size: 84, weight: 650, ...(a.title as any), text: a.title.text ?? 'Titre' } }
+  ops.place(c.tl, [x], 'overwrite'); c.select = [x.id]; return brief(c, x)
+})
+const topVideo = (c: Ctx, from: number, to: number) => { let r: string | undefined; for (const t of c.tl.tracks) if (t.kind === 'video' && !ops.isFree(c.tl, t.id, from, to)) r = t.id; return r }
+cmd('add_generator', a => `Ajouter ${effectDef(a.type)?.label ?? a.type}`, `Ajoute un plan généré (${EFFECTS.filter(e => e.kind === 'generator').map(e => e.id).join(', ')}, ou un shader sur mesure) au-dessus de l'image.`, { type: z.string(), params: z.record(z.string(), z.any()).default({}), at: Time.optional(), duration: Time.default('5s'), track: z.string().optional(), blend: z.string().optional() }, (c, a) => {
+  if (effectDef(a.type)?.kind !== 'generator' && c.p.shaders[a.type]?.kind !== 'generator') ops.err(`Générateur inconnu : ${a.type}`)
+  const s = a.at === undefined ? c.playhead : T(c, a.at), d = Math.max(1, T(c, a.duration)), t = a.track ? ops.getTrack(c.tl, a.track) : ops.freeTrack(c.tl, 'video', s, s + d, topVideo(c, s, s + d))
+  const x: Clip = { id: uid('c'), kind: 'generator', name: effectDef(a.type)?.label ?? c.p.shaders[a.type].label, track: t.id, start: s, dur: d, in: 0, gen: { type: a.type, params: checkParams(c.p, a.type, a.params) }, blend: a.blend as any }
+  ops.place(c.tl, [x], 'overwrite'); c.select = [x.id]; return brief(c, x)
+})
+cmd('add_adjustment', 'Calque de réglage', "Ajoute un calque de réglage : son étalonnage et ses effets s'appliquent à tout ce qui est dessous.", { at: Time.optional(), duration: Time.optional(), name: z.string().default('Réglage') }, (c, a) => {
+  const s = a.at === undefined ? 0 : T(c, a.at), d = Math.max(1, a.duration === undefined ? duration(c.tl) - s : T(c, a.duration)), t = ops.freeTrack(c.tl, 'video', s, s + d, topVideo(c, s, s + d))
+  const x: Clip = { id: uid('c'), kind: 'adjustment', name: a.name, track: t.id, start: s, dur: d, in: 0 }; ops.place(c.tl, [x], 'overwrite'); c.select = [x.id]; return brief(c, x)
+})
+cmd('split', 'Couper', 'Coupe à un instant tous les plans non verrouillés, ou seulement ceux indiqués.', { at: Time.optional(), clips: z.array(z.string()).optional() }, (c, a) => { const f = a.at === undefined ? c.playhead : T(c, a.at), r = ops.splitAt(c.tl, f, a.clips); if (!r.length) ops.err(`Aucun plan à couper à ${tc(c.tl, f)}.`); return { at: f, right: r.map(x => brief(c, x)) } })
+cmd('trim', 'Rogner', "Rogne un bord d'un plan. delta en images (positif = vers la droite), ou `to` pour une position absolue. ripple referme/ouvre la suite, roll déplace la coupe entre deux plans.", { clip: z.string(), edge: z.enum(['start', 'end']), delta: z.number().int().optional(), to: Time.optional(), mode: z.enum(['normal', 'ripple', 'roll']).default('normal') }, (c, a) => { const x = ops.getClip(c.tl, a.clip), d = a.to !== undefined ? T(c, a.to) - (a.edge === 'start' ? x.start : clipEnd(x)) : a.delta ?? 0; const r = ops.trimClip(c.p, c.tl, a.clip, a.edge, d, a.mode); return { applied: r, requested: d, clip: brief(c, x) } })
+cmd('split_edit', a => a.type === 'J' ? 'Coupe en J' : 'Coupe en L', "Décale le son par rapport à l'image à une coupe. J : le son du plan entrant commence avant son image. L : le son du plan sortant continue sous l'image suivante. C'est ce qui rend un dialogue naturel.", { clip: z.string().describe('Le plan entrant (à droite de la coupe)'), type: z.enum(['J', 'L']), frames: z.number().int().min(1).max(250).default(12) }, (c, a) => {
+  const v = vis(c, a.clip), s = snd(c, a.clip) ?? ops.err('Ce plan n’a pas de son.'), links = Object.values(c.tl.clips).filter(x => x.link && x.link === s.link).map(x => [x, x.link] as const), pv = prevClip(c.tl, s) ?? ops.err('Pas de son adjacent avant ce plan.'), pl = pv.link
+  for (const [x] of links) delete x.link; delete pv.link
+  const pvPartners = pl ? Object.values(c.tl.clips).filter(x => x.link === pl) : []; for (const x of pvPartners) delete x.link
+  const d = ops.trimClip(c.p, c.tl, s.id, 'start', a.type === 'J' ? -a.frames : a.frames, 'roll'); for (const [x, l] of links) x.link = l; for (const x of pvPartners) x.link = pl; if (pl) pv.link = pl
+  if (!d) ops.err('Pas assez de matière pour décaler le son.'); (s.audio ??= {}).fadeIn = Math.max(s.audio.fadeIn ?? 0, 2); (pv.audio ??= {}).fadeOut = Math.max(pv.audio.fadeOut ?? 0, 2); return { applied: Math.abs(d), picture: v.id, sound: s.id }
+})
+cmd('slip', 'Glisser le contenu', 'Change le passage utilisé de la source sans bouger le plan.', { clip: z.string(), delta: z.number().int() }, (c, a) => { ops.slipClip(c.p, c.tl, a.clip, a.delta); return { in: ops.getClip(c.tl, a.clip).in } })
+cmd('move_clips', a => a.clips.length > 1 ? 'Déplacer des plans' : 'Déplacer un plan', 'Déplace des plans : `to` (position du premier), ou delta en images ; track_delta change de piste. mode insert déplace le plan dans le récit et referme son ancien emplacement.', { clips: Ids, to: Time.optional(), delta: z.number().int().optional(), track_delta: z.number().int().default(0), mode: z.enum(['overwrite', 'insert']).default('overwrite') }, (c, a) => { const m = Math.min(...a.clips.map(i => ops.getClip(c.tl, i).start)); ops.moveClips(c.tl, a.clips, a.to !== undefined ? T(c, a.to) - m : a.delta ?? 0, a.track_delta, a.mode); return a.clips.filter(i => c.tl.clips[i]).map(i => brief(c, c.tl.clips[i])) })
+cmd('delete_clips', a => (a.clips?.length ?? 1) > 1 ? 'Supprimer des plans' : 'Supprimer un plan', 'Supprime des plans (sélection par défaut). ripple referme le trou.', { clips: z.array(z.string()).optional(), ripple: z.boolean().default(false) }, (c, a) => { const i = sel(c, a.clips); ops.removeClips(c.tl, i, a.ripple); c.select = []; return { duration: duration(c.tl) } })
+cmd('delete_ranges', a => a.ranges.length > 1 ? `Retirer ${a.ranges.length} passages` : 'Retirer un passage', 'Retire un ou plusieurs intervalles de temps sur toutes les pistes et referme. La musique (son non lié) reste en place. Positions données avant toute suppression.', { ranges: z.array(z.tuple([Time, Time])).min(1) }, (c, a) => {
+  const r = a.ranges.map(([x, y]) => [T(c, x), T(c, y)] as [number, number]).filter(([x, y]) => y > x).sort((x, y) => x[0] - y[0]), m: [number, number][] = []; for (const q of r) { const l = m[m.length - 1]; if (l && q[0] <= l[1]) l[1] = Math.max(l[1], q[1]); else m.push([...q]) }
+  const b = duration(c.tl); for (const [x, y] of m.reverse()) ops.rippleRange(c.tl, x, y); return { removed_frames: m.reduce((s, [x, y]) => s + y - x, 0), before: tc(c.tl, b), after: tc(c.tl, duration(c.tl)) }
+})
+cmd('close_gaps', 'Refermer les trous', 'Referme les trous d’une piste image (la première par défaut).', { track: z.string().optional() }, (c, a) => { const t = a.track ? ops.getTrack(c.tl, a.track) : c.tl.tracks.find(t => t.kind === 'video')!; let n = 0; for (let g = 0; g < 9999; g++) { const cs = clipsOn(c.tl, t.id); let e = 0, hit = false; for (const x of cs) { if (x.start > e) { ops.closeGap(c.tl, e, x.start); if (x.start <= e) { n++; hit = true } break } e = clipEnd(x) } if (!hit) { const i = cs.findIndex((x, k) => k > 0 && x.start > clipEnd(cs[k - 1])); if (i < 1) break; const f = clipEnd(cs[i - 1]), y = cs[i].start; ops.closeGap(c.tl, f, y); if (cs[i].start === y) break; n++ } } return { closed: n } })
+cmd('set_speed', a => a.speed === 0 ? 'Arrêt sur image' : `Vitesse ${Math.round(a.speed * 100)} %`, 'Vitesse : 0.5 ralenti, 2 accéléré, -1 à l’envers, 0 image figée. La hauteur de la voix est préservée. Pour un ralenti fluide sous 50 %, préférez interpolate_frames.', { clips: z.array(z.string()).optional(), speed: z.number().min(-20).max(20), ripple: z.boolean().default(true) }, (c, a) => { for (const i of new Set(sel(c, a.clips).map(i => ops.linked(c.tl, ops.getClip(c.tl, i))[0].id))) ops.setSpeed(c.p, c.tl, i, a.speed, a.ripple) })
+cmd('link', a => a.link ? 'Lier' : 'Délier', 'Lie ou délie image et son.', { clips: z.array(z.string()).optional(), link: z.boolean() }, (c, a) => { const l = a.link ? uid('l') : undefined; for (const x of a.link ? sel(c, a.clips).map(i => c.tl.clips[i]) : ops.withLinks(c.tl, sel(c, a.clips))) { if (l) x.link = l; else delete x.link } })
+const Tf = z.object({ x: animatable('Décalage horizontal, fraction de la largeur.'), y: animatable('Décalage vertical, fraction de la hauteur (positif = bas).'), scale: animatable('Échelle, 1 = ajusté.'), sx: z.any(), sy: z.any(), rot: animatable('Degrés.'), ax: z.number(), ay: z.number(), opacity: animatable('0-1.'), crop: animatable('[gauche, haut, droite, bas] 0-1.'), fit: z.enum(['fit', 'fill', 'stretch', 'none']), flipX: z.boolean(), flipY: z.boolean(), motionBlur: z.number().min(0).max(2).describe('0,5 = obturateur 180°') }).partial()
+const Au = z.object({ gain: animatable('dB.'), pan: animatable('-1 à 1.'), fadeIn: z.number().min(0).describe('images'), fadeOut: z.number().min(0), low: z.number().min(-24).max(24).describe('dB'), mid: z.number().min(-24).max(24), high: z.number().min(-24).max(24), hp: z.number().min(0).max(1000).describe('Coupe-bas, Hz'), comp: z.number().min(0).max(1), denoise: z.number().min(0).max(1), mute: z.boolean() }).partial()
+cmd('update_clips', 'Régler le plan', 'Transformation (transform), mélange (blend), son (audio), titre (title), paramètres de générateur (gen), nom, activation. Seuls les champs donnés changent ; null efface.', { clips: z.array(z.string()).optional(), transform: Tf.optional(), blend: z.enum(['normal', 'add', 'screen', 'multiply', 'overlay', 'softlight', 'hardlight', 'lighten', 'darken', 'difference', 'color', 'luminosity']).optional(), audio: Au.optional(), title: TitleShape.optional(), gen: z.record(z.string(), z.any()).optional(), name: z.string().optional(), on: z.boolean().optional(), color: z.string().optional() }, (c, a) => {
+  const out = []
+  for (const i of sel(c, a.clips)) {
+    const x = ops.getClip(c.tl, i)
+    if (a.transform) { const v = vis(c, i); merge(v.tf ??= {}, a.transform) }
+    if (a.blend) vis(c, i).blend = a.blend
+    if (a.audio) { const s = snd(c, i) ?? ops.err(`${x.name} n’a pas de son.`); merge(s.audio ??= {}, a.audio) }
+    if (a.title) { if (!x.title) ops.err(`${x.name} n’est pas un titre.`); merge(x.title!, a.title); if (a.title.text) x.name = a.title.text.split('\n')[0].slice(0, 40) }
+    if (a.gen) { if (!x.gen) ops.err(`${x.name} n’est pas un générateur.`); merge(x.gen!.params, checkParams(c.p, x.gen!.type, a.gen)) }
+    if (a.name) x.name = a.name; if (a.color) x.color = a.color; if (a.on !== undefined) for (const l of ops.linked(c.tl, x)) l.on = a.on
+    out.push(i)
+  }
+  return { updated: out }
+})
+cmd('set_keyframes', a => `Animer ${a.param}`, 'Anime un paramètre. param : chemin dans le plan, ex. "tf.scale", "tf.opacity", "audio.gain", "fx.<id>.radius", "grade.<id>.exposure", "title.size", "gen.density". Temps relatifs au début du plan. Une liste vide retire l’animation.', { clip: z.string(), param: z.string(), keys: z.array(Key) }, (c, a) => {
+  const x = ops.getClip(c.tl, a.clip), [o, k] = resolveParam(x, a.param)
+  if (!a.keys.length) { o[k] = isAnim(o[k]) ? at(o[k], 0, o[k].k[0]?.v) : o[k]; return { param: a.param, static: o[k] } }
+  o[k] = { k: a.keys.map(q => ({ t: parseTime(c.tl, q.t), v: q.v, ...(q.ease ? { e: q.ease } : {}) })).sort((p, q) => p.t - q.t) }; return { param: a.param, keys: o[k].k.length }
+})
+export function resolveParam(x: Clip, path: string): [any, string] {
+  const p = path.replace(/^transform\./, 'tf.').split('.')
+  if (p[0] === 'tf') return [(x.tf ??= {}), p[1]]; if (p[0] === 'audio') return [(x.audio ??= {}), p[1]]
+  if (p[0] === 'title' && x.title) return [x.title, p[1]]; if (p[0] === 'gen' && x.gen) return [x.gen.params, p[1]]
+  if (p[0] === 'fx') { const e = x.fx?.find(e => e.id === p[1] || e.type === p[1]) ?? ops.err(`Effet introuvable : ${p[1]}`); return p[2] === 'mix' ? [e, 'mix'] : p[2] === 'mask' ? [e.mask!.shapes[+p[3]], p[4]] : [e.params, p[2]] }
+  if (p[0] === 'grade') { const n = x.grade?.nodes.find((n, i) => n.id === p[1] || String(i) === p[1]) ?? ops.err(`Nœud introuvable : ${p[1]}`); return p[2] === 'mask' ? [n.mask!.shapes[+p[3]], p[4]] : [n, p[2]] }
+  if (p[0] === 'mask' && x.mask) return [x.mask.shapes[+p[1]], p[2]]
+  return ops.err(`Paramètre inconnu : ${path}`)
+}
+cmd('set_transition', a => a.type === 'none' ? 'Retirer la transition' : `Transition ${transitionDef(a.type)?.label ?? a.type}`, `Transition à l'entrée (edge in) ou à la sortie (out) d'un plan. Entre deux plans adjacents, elle se pose en « in » sur le plan de droite, centrée sur la coupe. Types : ${TRANSITIONS.map(t => t.id).join(', ')}, none.`, { clips: z.array(z.string()).optional(), type: z.string(), duration: Time.default('0.5s'), edge: z.enum(['in', 'out']).default('in'), params: z.record(z.string(), z.any()).optional() }, (c, a) => {
+  const out: any[] = []
+  for (const i of sel(c, a.clips)) {
+    const v = vis(c, i), k = a.edge === 'in' ? 'tin' : 'tout'
+    if (a.type === 'none') { delete v[k]; continue }
+    if (!transitionDef(a.type) && c.p.shaders[a.type]?.kind !== 'transition') ops.err(`Transition inconnue : ${a.type}`)
+    const pv = a.edge === 'in' ? prevClip(c.tl, v) : nextClip(c.tl, v)
+    if (a.edge === 'out' && pv) { pv.tin = { type: a.type, dur: Math.max(2, Math.min(T(c, a.duration), v.dur, pv.dur)), params: a.params }; out.push({ clip: pv.id, dur: pv.tin.dur }); continue }
+    const d = Math.max(2, Math.min(T(c, a.duration), v.dur, pv ? pv.dur * 2 : 1e9)); v[k] = { type: a.type, dur: d, params: a.params }
+    const short = pv && ops.handles(c.p, c.tl, pv)[1] < d / 2 ? 'Le plan sortant manque de matière après la coupe : sa dernière image sera figée.' : undefined; out.push({ clip: v.id, dur: d, warning: short })
+  }
+  return out
+})
+cmd('add_markers', 'Poser des repères', 'Pose des repères commentés sur la timeline.', { markers: z.array(z.object({ at: Time, text: z.string(), color: z.string().optional() })).min(1) }, (c, a) => { for (const m of a.markers) c.tl.markers.push({ id: uid('k'), t: T(c, m.at), text: m.text, color: m.color, by: c.by === 'user' ? 'user' : 'agent' }); c.tl.markers.sort((x, y) => x.t - y.t) })
+cmd('delete_markers', 'Retirer des repères', 'Retire des repères (tous par défaut).', { ids: z.array(z.string()).optional() }, (c, a) => { c.tl.markers = a.ids ? c.tl.markers.filter(m => !a.ids!.includes(m.id)) : [] })
+cmd('delete_words', a => `Couper ${a.words.length} passage(s) dans le texte`, "Montage par le texte : retire des mots prononcés. Chaque entrée vise un plan et un intervalle [de, à] en secondes de la source (voir get_transcript). Les coupes sont adoucies pour éviter les clics.", { words: z.array(z.object({ clip: z.string(), from: z.number(), to: z.number() })).min(1) }, (c, a) => {
+  const r: [number, number][] = []
+  for (const w of a.words) { const x = ops.getClip(c.tl, w.clip), s = speedOf(x); if (s <= 0) continue; const f = (t: number) => clamp(x.start + Math.round((t - x.in) / s * fpsOf(c.tl)), x.start, clipEnd(x)); const q: [number, number] = [f(w.from), f(w.to)]; if (q[1] > q[0]) r.push(q) }
+  if (!r.length) ops.err('Ces passages ne sont pas dans la timeline.')
+  const u = r.sort((x, y) => x[0] - y[0]).reduce((m: [number, number][], q) => { const l = m[m.length - 1]; if (l && q[0] <= l[1]) l[1] = Math.max(l[1], q[1]); else m.push(q); return m }, [])
+  for (const [x, y] of [...u].reverse()) ops.rippleRange(c.tl, x, y); smoothCuts(c.tl); return { removed: u.length, duration: tc(c.tl, duration(c.tl)) }
+})
+export function smoothCuts(tl: Timeline) { for (const x of Object.values(tl.clips)) if (x.link && ops.getTrack(tl, x.track).kind === 'audio') { if (prevClip(tl, x)) (x.audio ??= {}).fadeIn = Math.max(1, x.audio?.fadeIn ?? 0); if (nextClip(tl, x)) (x.audio ??= {}).fadeOut = Math.max(1, x.audio?.fadeOut ?? 0) } }
+
+// ——— Étalonnage
+const W4 = z.any().describe('[r, v, b, maître], neutre 0, réglages fins de l’ordre de ±0.02 à ±0.15')
+const NodeShape = z.object({ name: z.string(), on: z.boolean(), mix: z.any(), exposure: animatable('Diaphs.'), temp: animatable('-100 froid à 100 chaud.'), tint: animatable('-100 vert à 100 magenta.'), contrast: animatable('1 = neutre.'), pivot: z.any(), sat: animatable('1 = neutre.'), vib: animatable('-1 à 1.'), hue: animatable('Degrés.'), shadows: animatable('-1 à 1.'), highlights: animatable('-1 à 1.'), lift: W4, gamma: W4, gain: W4, offset: W4,
+  curves: z.object({ m: z.any(), r: z.any(), g: z.any(), b: z.any(), hh: z.any(), hs: z.any(), hl: z.any(), ls: z.any(), ss: z.any() }).partial().nullable().describe('Points [[x,y]…] de 0 à 1. m/r/g/b : tons. hh/hs/hl : teinte→teinte/saturation/luminance, ls : luminance→saturation, ss : saturation→saturation ; pour ces cinq-là 0,5 = neutre. Teintes : 0 rouge, .17 jaune, .33 vert, .5 cyan, .67 bleu, .83 magenta. Peau ≈ 0.05.'),
+  key: z.object({ on: z.boolean(), h: z.tuple([z.number(), z.number(), z.number()]).describe('[centre, largeur, douceur] 0-1'), s: z.tuple([z.number(), z.number(), z.number()]).describe('[bas, haut, douceur]'), l: z.tuple([z.number(), z.number(), z.number()]), invert: z.boolean().optional(), show: z.boolean().optional() }).nullable().describe('Qualificateur HSL : limite le nœud à une couleur.'), mask: z.any().describe('Fenêtre : voir set_mask'), lut: z.object({ path: z.string(), mix: z.number().optional(), space: z.enum(['rec709', 'acescct', 'source']).optional().describe('source = LUT caméra log→709') }).nullable() }).partial()
+const nodeOf = (x: Clip | Timeline, k?: string | number): GradeNode => {
+  const g: Grade = (x.grade ??= { nodes: [] })
+  if (k === undefined) { if (!g.nodes.length) g.nodes.push({ id: uid('n'), name: 'Primaire', on: true }); return g.nodes[0] }
+  return (typeof k === 'number' ? g.nodes[k] : g.nodes.find(n => n.id === k || n.name === k)) ?? ops.err(`Nœud introuvable : ${k}. Nœuds : ${g.nodes.map(n => `${n.id} (${n.name})`).join(', ') || 'aucun'}.`)
+}
+cmd('grade', a => a.new_node ? `Nœud « ${a.new_node} »` : 'Étalonner', "Règle l'étalonnage d'un ou plusieurs plans (ou de la timeline entière avec clips:[\"timeline\"]). Sans node : le premier nœud. new_node crée un nœud nommé à la suite. Ordre conseillé : équilibre (exposition, température, contraste) → secondaires (peau, ciel) → look. Vérifiez avec look et scopes.", { clips: z.array(z.string()).optional(), node: z.union([z.string(), z.number()]).optional(), new_node: z.string().optional(), set: NodeShape, rolloff: z.number().min(0).max(1).optional().describe('Adoucit les hautes lumières écrêtées') }, (c, a) => {
+  const targets: (Clip | Timeline)[] = a.clips?.length === 1 && a.clips[0] === 'timeline' ? [c.tl] : sel(c, a.clips).map(i => vis(c, i)), out = []
+  for (const x of new Set(targets)) {
+    let n: GradeNode; if (a.new_node) { n = { id: uid('n'), name: a.new_node, on: true }; (x.grade ??= { nodes: [] }).nodes.push(n) } else n = nodeOf(x, a.node)
+    const s: any = { ...a.set }; if (s.curves && n.curves) s.curves = merge({ ...n.curves }, s.curves); for (const k of ['lift', 'gamma', 'gain', 'offset']) if (Array.isArray(s[k])) { while (s[k].length < 4) s[k].push(0) } else if (typeof s[k] === 'number') s[k] = [0, 0, 0, s[k]]
+    if (s.lut) s.lut = { ...s.lut }; merge(n, s); if (a.rolloff !== undefined) x.grade!.rolloff = a.rolloff; out.push({ target: x.id, node: n.id })
+  }
+  return out
+})
+cmd('update_nodes', 'Organiser les nœuds', 'Supprime, réordonne ou vide les nœuds d’un plan.', { clip: z.string(), remove: z.array(z.string()).optional(), order: z.array(z.string()).optional(), reset: z.boolean().optional() }, (c, a) => { const x = a.clip === 'timeline' ? c.tl : vis(c, a.clip), g = x.grade ?? ops.err('Pas d’étalonnage.'); if (a.reset) { delete x.grade; return } if (a.remove) g.nodes = g.nodes.filter(n => !a.remove!.includes(n.id)); if (a.order) g.nodes.sort((p, q) => a.order!.indexOf(p.id) - a.order!.indexOf(q.id)); return g.nodes.map(n => ({ id: n.id, name: n.name })) })
+const cloneGrade = (g: Grade): Grade => ({ ...JSON.parse(JSON.stringify(g)), nodes: g.nodes.map(n => ({ ...JSON.parse(JSON.stringify(n)), id: uid('n') })) })
+cmd('copy_grade', 'Copier l’étalonnage', "Copie l'étalonnage d'un plan vers d'autres.", { from: z.string(), to: Ids }, (c, a) => { const g = vis(c, a.from).grade ?? ops.err('Le plan de référence n’est pas étalonné.'); for (const i of a.to) vis(c, i).grade = cloneGrade(g) })
+cmd('save_look', a => `Enregistrer le look ${a.name}`, "Enregistre l'étalonnage d'un plan comme look réutilisable.", { clip: z.string(), name: z.string() }, (c, a) => { const g = vis(c, a.clip).grade ?? ops.err('Pas d’étalonnage à enregistrer.'); c.p.looks.push({ id: uid('k'), name: a.name, grade: cloneGrade(g) }) })
+cmd('apply_look', a => `Appliquer le look ${a.look}`, `Ajoute un look à la suite des nœuds existants. Looks fournis : ${'{looks}'} ; ou un look du projet.`, { clips: z.array(z.string()).optional(), look: z.string(), strength: z.number().min(0).max(1).default(1) }, (c, a) => {
+  const l = c.p.looks.find(l => l.id === a.look || l.name === a.look)?.grade ?? LOOKS.find(l => l.id === a.look || l.name === a.look)?.grade ?? ops.err(`Look inconnu : ${a.look}`)
+  const ts = a.clips?.[0] === 'timeline' ? [c.tl] : sel(c, a.clips).map(i => vis(c, i)); for (const x of new Set<Clip | Timeline>(ts)) { const g = cloneGrade(l); for (const n of g.nodes) n.mix = (typeof n.mix === 'number' ? n.mix : 1) * a.strength; (x.grade ??= { nodes: [] }).nodes.push(...g.nodes) }
+})
+
+// ——— Effets, masques, suivi
+export function checkParams(p: Project, type: string, params: Record<string, any>) {
+  const d = effectDef(type)?.params ?? p.shaders[type]?.params ?? ops.err(`Effet inconnu : ${type}. Voir list_effects.`)
+  for (const [k, v] of Object.entries(params)) { const q = d.find(x => x.id === k); if (!q && k !== 'tracker') ops.err(`« ${k} » n'existe pas pour ${type}. Paramètres : ${d.map(x => x.id).join(', ')}.`); if (q?.type === 'enum' && typeof v === 'string' && !q.opts!.includes(v)) ops.err(`${k} : valeurs possibles ${q.opts!.join(', ')}.`); if (q?.type === 'float' && typeof v === 'number') params[k] = clamp(v, q.min, q.max) }
+  return params
+}
+cmd('add_effect', a => `Effet ${effectDef(a.type)?.label ?? a.type}`, 'Ajoute un effet à un ou plusieurs plans. list_effects donne la bibliothèque et les paramètres. Un masque peut limiter l’effet.', { clips: z.array(z.string()).optional(), type: z.string(), params: z.record(z.string(), z.any()).default({}), mask: z.any().optional(), mix: z.any().optional(), index: z.number().int().optional() }, (c, a) => {
+  const out = []; for (const i of new Set(sel(c, a.clips).map(i => vis(c, i).id))) { const x = c.tl.clips[i], e: Effect = { id: uid('e'), type: a.type, on: true, params: checkParams(c.p, a.type, { ...a.params }), mask: a.mask && checkMask(c.p, a.mask), mix: a.mix }; const f = (x.fx ??= []); a.index === undefined ? f.push(e) : f.splice(a.index, 0, e); out.push({ clip: i, effect: e.id }) } return out
+})
+cmd('update_effect', 'Régler l’effet', 'Modifie les paramètres, le masque, le dosage (mix) ou l’activation d’un effet.', { clip: z.string(), effect: z.string(), params: z.record(z.string(), z.any()).optional(), on: z.boolean().optional(), mix: z.any().optional(), mask: z.any().optional() }, (c, a) => { const e = vis(c, a.clip).fx?.find(e => e.id === a.effect || e.type === a.effect) ?? ops.err('Effet introuvable sur ce plan.'); if (a.params) merge(e.params, checkParams(c.p, e.type, a.params)); if (a.on !== undefined) e.on = a.on; if (a.mix !== undefined) e.mix = a.mix; if (a.mask !== undefined) e.mask = a.mask ? checkMask(c.p, a.mask) : undefined })
+cmd('remove_effects', 'Retirer des effets', 'Retire des effets d’un plan (tous par défaut).', { clip: z.string(), effects: z.array(z.string()).optional() }, (c, a) => { const x = vis(c, a.clip); x.fx = a.effects ? x.fx?.filter(e => !a.effects!.includes(e.id) && !a.effects!.includes(e.type)) : [] })
+const checkMask = (p: Project, m: any): Mask => {
+  const o: Mask = { ...m, shapes: m.shapes ?? [] }
+  if (o.matte && !p.mattes[o.matte]) ops.err(`Matte inconnu : ${o.matte}`); if (o.tracker && !p.trackers[o.tracker]) ops.err(`Tracker inconnu : ${o.tracker}`)
+  for (const s of o.shapes) if (!['ellipse', 'rect', 'poly', 'gradient'].includes(s.type)) ops.err('Forme de masque : ellipse, rect, poly ou gradient.'); return o
+}
+cmd('set_mask', 'Poser un masque', `Masque un plan entier (target "clip"), un effet ("fx:<id>") ou un nœud d'étalonnage ("grade:<id>"). mask = {shapes:[{type, x, y, w, h, rot, soft, pts, op}], matte, tracker, invert, grow, feather}. Coordonnées 0-1, origine en haut à gauche ; w/h sont des demi-axes ; gradient va de (x,y) opaque à (w,h) transparent ; poly prend pts [[x,y],…]. matte vient de segment_object, tracker de track_motion : le masque suit alors le sujet. mask null retire.`, { clip: z.string(), target: z.string().default('clip'), mask: z.any() }, (c, a) => {
+  const x = vis(c, a.clip), [k, id] = a.target.split(':'), m = a.mask ? checkMask(c.p, a.mask) : undefined
+  if (k === 'clip') x.mask = m; else if (k === 'fx') (x.fx?.find(e => e.id === id || e.type === id) ?? ops.err('Effet introuvable.')).mask = m; else if (k === 'grade') nodeOf(x, id).mask = m; else ops.err('target : clip, fx:<id> ou grade:<id>.')
+})
+cmd('follow', 'Accrocher à un mouvement', "Accroche un titre, une image ou un générateur à un point suivi d'un autre plan (track_motion). position : suit le point ; full : épouse aussi l'échelle, la rotation et la perspective.", { clip: z.string(), tracker: z.string().nullable(), host: z.string().optional().describe('Plan suivi'), mode: z.enum(['position', 'full']).default('position') }, (c, a) => { const x = vis(c, a.clip); if (!a.tracker) { delete x.follow; return } const t = c.p.trackers[a.tracker] ?? ops.err('Tracker inconnu.'), h = a.host ? vis(c, a.host) : Object.values(c.tl.clips).find(o => o.media === t.media && o.start < clipEnd(x) && clipEnd(o) > x.start && ops.getTrack(c.tl, o.track).kind === 'video') ?? ops.err('Le plan suivi n’est pas sous cet élément.'); x.follow = { tracker: t.id, clip: h.id, mode: a.mode } })
+
+// ——— Médias
+cmd('update_media', 'Annoter le média', 'Nom, étiquettes, notes, espace colorimétrique d’entrée.', { media: z.array(z.string()).min(1), name: z.string().optional(), tags: z.array(z.string()).optional(), notes: z.string().optional(), space: z.enum(Object.keys(SPACES) as [string, ...string[]]).optional() }, (c, a) => { const { media, ...r } = a; for (const i of media) merge(c.p.media[i] ?? ops.err(`Média introuvable : ${i}`), r) })
+cmd('remove_media', 'Retirer du projet', 'Retire un média du projet et ses plans. Le fichier reste sur le disque.', { media: z.array(z.string()).min(1) }, (c, a) => { for (const i of a.media) { for (const t of Object.values(c.p.timelines)) for (const x of Object.values(t.clips)) if (x.media === i) delete t.clips[x.id]; delete c.p.media[i] } })
+cmd('replace_media', 'Remplacer la source', 'Remplace la source de plans par un autre média (version nettoyée ou truquée) sans toucher au montage. offset : décalage en secondes si le nouveau média ne couvre que le passage utilisé.', { clips: Ids, media: z.string(), offset: z.number().default(0) }, (c, a) => { const m = c.p.media[a.media] ?? ops.err('Média introuvable.'); for (const i of a.clips) { const x = vis(c, i); x.media = m.id; x.in = Math.max(0, x.in - a.offset); if (m.kind !== 'image' && x.in + srcSpan(c.tl, x) > m.duration + 0.05) x.in = Math.max(0, m.duration - srcSpan(c.tl, x)); ops.limitToSource(c.p, c.tl, x) } })
+cmd('add_subtitles', 'Sous-titrer', "Crée des sous-titres modifiables sur une piste dédiée à partir des transcriptions des plans montés. Style : objet de titre facultatif ; karaoke colore le mot prononcé.", { max_chars: z.number().int().min(10).max(80).default(38), lines: z.number().int().min(1).max(3).default(2), style: TitleShape.optional(), karaoke: z.boolean().default(false) }, (c, a) => {
+  let t = c.tl.tracks.find(t => t.name === 'Sous-titres') ?? ops.addTrack(c.tl, 'video', 'Sous-titres'); for (const x of clipsOn(c.tl, t.id)) delete c.tl.clips[x.id]
+  const src = Object.values(c.tl.clips).filter(x => x.media && c.p.media[x.media]?.transcript && speedOf(x) > 0 && ops.getTrack(c.tl, x.track).kind === (Object.values(c.tl.clips).some(o => o.link && o.link === x.link && o.id !== x.id) ? 'audio' : ops.getTrack(c.tl, x.track).kind)).sort((x, y) => x.start - y.start)
+  if (!src.length) ops.err('Aucune transcription : lancez transcribe sur les médias montés.')
+  let n = 0, last = 0; const fps = fpsOf(c.tl), max = a.max_chars * a.lines, base = { size: 46, weight: 600, y: 0.88, width: 0.8, color: '#ffffff', shadow: { color: '#000000cc', blur: 10, x: 0, y: 2 }, ...(a.style ?? {}) } as any
+  for (const x of src) {
+    const words = c.p.media[x.media!].transcript!.segments.flatMap(s => s.words).filter(w => w.t + w.d / 2 >= x.in && w.t + w.d / 2 < x.in + srcSpan(c.tl, x)), groups: typeof words[] = []; let g: typeof words = []
+    const flush = () => { if (g.length) groups.push(g); g = [] }
+    for (const w of words) { const len = g.map(q => q.w.trim()).join(' ').length; if (g.length && (len + w.w.length > max || w.t - (g[g.length - 1].t + g[g.length - 1].d) > 0.7)) flush(); g.push(w); if (/[.!?…]$/.test(w.w.trim())) flush() } flush()
+    groups.forEach((q, i) => { const s = speedOf(x), f = (u: number) => x.start + Math.round((u - x.in) / s * fps), st = Math.max(last, x.start, f(q[0].t)), nx = groups[i + 1], e = Math.min(clipEnd(x), nx ? f(nx[0].t) : Infinity, f(q[q.length - 1].t + q[q.length - 1].d) + Math.round(fps * 0.4)); if (e - st < 2) return; const text = q.map(w => w.w.trim()).join(' '); const k: Clip = { id: uid('c'), kind: 'title', name: text.slice(0, 40), track: t.id, start: st, dur: e - st, in: 0, title: { ...base, text, ...(a.karaoke ? { highlight: base.highlight ?? '#ffd27a', words: q.map(w => ({ w: w.w, t: (f(w.t) - st) / fps, d: w.d / s })) } : {}) } }; c.tl.clips[k.id] = k; last = e; n++ })
+  }
+  return { subtitles: n, track: t.name }
+})
+cmd('create_shader', a => `Créer l’effet « ${a.label} »`, `Écrit un effet, un générateur ou une transition sur mesure en GLSL ES 3.00, aussitôt réglable dans l'interface. Fournissez void main() qui écrit dans \`o\` (vec4, linéaire ACEScg, alpha prémultiplié) ; \`vUv\` a son origine en haut à gauche. Effet/générateur : S(uv) image d'entrée, D(uv) profondeur si uHasDepth, trackP(p) point suivi, uTime, uFrame, uDur (s), uRes, uPx (pixels pour 1080 lignes). Transition : A(uv), B(uv), uT 0→1. Utilitaires : toCode()/fromCode() (linéaire↔gamma 2.4), hash(vec2), noise(vec3), fbm(vec3), LUM. Chaque paramètre devient l'uniform p_<id>. Le shader est compilé avant d'être accepté.`, { id: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/), label: z.string(), kind: z.enum(['effect', 'generator', 'transition']), glsl: z.string().max(20000), params: z.array(z.object({ id: z.string().regex(/^[a-z][a-z0-9_]{0,30}$/), label: z.string(), type: z.enum(['float', 'color', 'bool', 'enum', 'point', 'angle']), min: z.number().optional(), max: z.number().optional(), def: z.any(), opts: z.array(z.string()).optional(), unit: z.string().optional() })).default([]), doc: z.string().optional() }, (c, a) => { if (effectDef(a.id) || transitionDef(a.id)) ops.err('Cet identifiant est celui d’un effet fourni.'); c.p.shaders[a.id] = a as any; return { id: a.id, use: a.kind === 'generator' ? 'add_generator' : a.kind === 'transition' ? 'set_transition' : 'add_effect' } })
+
+// ——— Utilitaires
+export const ratio = (f: number | [number, number]): [number, number] => Array.isArray(f) ? f : Math.abs(f - 23.976) < 0.01 ? [24000, 1001] : Math.abs(f - 29.97) < 0.01 ? [30000, 1001] : Math.abs(f - 59.94) < 0.01 ? [60000, 1001] : Math.abs(f - 119.88) < 0.02 ? [120000, 1001] : [Math.round(f * 1000) / 1000, 1]
+export function newTimeline(name: string, width = 1920, height = 1080, fps: [number, number] = [25, 1]): Timeline {
+  const v = uid('t'), a = uid('t'), b = uid('t'); return { id: uid('tl'), name, width, height, fps, output: 'rec709', clips: {}, markers: [], tracks: [{ id: v, kind: 'video', name: 'V1' }, { id: a, kind: 'audio', name: 'A1' }, { id: b, kind: 'audio', name: 'A2' }] }
+}
+export function newProject(name: string): Project { const t = newTimeline('Montage'); return { v: 1, id: uid('p'), name, media: {}, timelines: { [t.id]: t }, active: t.id, mattes: {}, trackers: {}, shaders: {}, looks: [] } }
+
+const N = (name: string, o: Partial<GradeNode>): GradeNode => ({ id: name, name, on: true, ...o })
+export const LOOKS: { id: string; name: string; doc: string; grade: Grade }[] = [
+  { id: 'tirage-2383', name: 'Tirage positif', doc: 'Noirs denses et bleutés, peaux chaudes, hautes lumières douces.', grade: { nodes: [N('Tirage positif', { contrast: 1.12, sat: 1.05, lift: [-0.012, 0, 0.014, -0.01], gain: [0.03, 0.008, -0.04, -0.01], curves: { m: [[0, 0.012], [0.25, 0.215], [0.6, 0.64], [1, 0.965]], hs: [[0.05, 0.53], [0.33, 0.4], [0.62, 0.47], [0.85, 0.42]], hh: [[0.05, 0.5], [0.3, 0.47], [0.62, 0.47], [0.85, 0.5]], ls: [[0, 0.35], [0.35, 0.54], [0.8, 0.46], [1, 0.3]] } })] } },
+  { id: 'bleach', name: 'Sans blanchiment', doc: 'Contraste dur, argent conservé, couleurs retenues.', grade: { nodes: [N('Sans blanchiment', { contrast: 1.35, sat: 0.45, highlights: 0.15, shadows: -0.1 })] } },
+  { id: 'nuit-americaine', name: 'Nuit américaine', doc: 'Transforme un plan de jour en nuit bleutée.', grade: { nodes: [N('Nuit américaine', { exposure: -2.1, temp: -55, tint: -6, sat: 0.55, contrast: 1.15, highlights: -0.4, curves: { hs: [[0.05, 0.3], [0.33, 0.25], [0.6, 0.55]] } })] } },
+  { id: 'heure-doree', name: 'Heure dorée', doc: 'Lumière rasante chaude, ombres gardées froides.', grade: { nodes: [N('Heure dorée', { temp: 28, tint: 5, lift: [-0.012, -0.002, 0.016, 0], gain: [0.05, 0.015, -0.05, 0.01], vib: 0.15, highlights: -0.1 })] } },
+  { id: 'froid-clinique', name: 'Froid clinique', doc: 'Neutre froid, verts éteints, contraste net.', grade: { nodes: [N('Froid clinique', { temp: -22, tint: -4, contrast: 1.1, sat: 0.72, curves: { hs: [[0.05, 0.52], [0.3, 0.3], [0.6, 0.55]] } })] } },
+  { id: 'super8', name: 'Super 8', doc: 'Noirs relevés, tons chauds passés.', grade: { nodes: [N('Super 8', { temp: 18, sat: 0.85, contrast: 0.92, lift: [0.035, 0.022, 0.012, 0.03], gain: [0.02, 0, -0.07, -0.03], curves: { hh: [[0.6, 0.46], [0.1, 0.5]] } })] } },
+  { id: 'neon', name: 'Néon', doc: 'Nuits urbaines : cyans et magentas poussés, noirs profonds.', grade: { nodes: [N('Néon', { contrast: 1.18, vib: 0.4, lift: [-0.01, -0.012, 0.03, -0.015], curves: { hh: [[0.05, 0.47], [0.5, 0.52], [0.66, 0.53], [0.85, 0.5]], hs: [[0.05, 0.55], [0.33, 0.35], [0.5, 0.62], [0.85, 0.64]] } })] } },
+  { id: 'noir-blanc', name: 'Noir et blanc', doc: 'Noir et blanc contrasté, ciel assombri, peau lumineuse.', grade: { nodes: [N('Mélange', { curves: { hl: [[0.05, 0.6], [0.33, 0.5], [0.6, 0.36]] } }), N('Noir et blanc', { sat: 0, contrast: 1.22 })] } },
+]
+for (const c of reg) c.doc = c.doc.replace('{looks}', LOOKS.map(l => `${l.id} (${l.doc})`).join(' '))
+export const COMMANDS = new Map(reg.map(c => [c.name, c]))

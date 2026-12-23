@@ -1,0 +1,84 @@
+import type { Anim, Clip, Ease, Key, Project, Timeline, Track } from './types'
+
+let n = 0
+export const uid = (p: string) => p + (Date.now().toString(36).slice(-4) + (n++).toString(36) + Math.random().toString(36).slice(2, 5))
+export const clamp = (x: number, a = 0, b = 1) => Math.min(b, Math.max(a, x))
+export const lerp = (a: number, b: number, t: number) => a + (b - a) * t
+
+function bez(p: [number, number, number, number], x: number) {
+  const f = (a: number, b: number, t: number) => 3 * a * t * (1 - t) ** 2 + 3 * b * t * t * (1 - t) + t ** 3
+  let lo = 0, hi = 1
+  for (let i = 0; i < 24; i++) { const m = (lo + hi) / 2; if (f(p[0], p[2], m) < x) lo = m; else hi = m }
+  return f(p[1], p[3], (lo + hi) / 2)
+}
+const EASES: Record<string, [number, number, number, number]> = { in: [0.5, 0, 0.9, 0.6], out: [0.1, 0.4, 0.4, 1], inout: [0.6, 0, 0.3, 1] }
+export function ease(e: Ease | undefined, x: number): number {
+  if (!e || e === 'linear') return x
+  if (e === 'hold') return x >= 1 ? 1 : 0
+  return bez(Array.isArray(e) ? e : EASES[e] ?? [0, 0, 1, 1], x)
+}
+const mix = (a: any, b: any, t: number): any =>
+  typeof a === 'number' ? lerp(a, b, t)
+    : Array.isArray(a) && Array.isArray(b) && a.length === b.length ? a.map((v, i) => mix(v, b[i], t))
+      : typeof a === 'string' && /^#[0-9a-f]{6}$/i.test(a) && /^#[0-9a-f]{6}$/i.test(b) ? hex(mix(rgb(a), rgb(b), t))
+        : t < 1 ? a : b
+export const rgb = (h: string): number[] => { const s = h.replace('#', ''); const f = s.length === 3 ? s.split('').map(c => c + c).join('') : s; return [0, 2, 4].map(i => parseInt(f.slice(i, i + 2), 16) / 255) }
+export const hex = (c: number[]) => '#' + c.slice(0, 3).map(v => Math.round(clamp(v) * 255).toString(16).padStart(2, '0')).join('')
+
+export const isAnim = (v: any): v is { k: Key<any>[] } => !!v && typeof v === 'object' && Array.isArray(v.k)
+/** Valeur d'un paramètre à l'image t. L'interpolation d'une clé vaut pour le segment qui la suit. */
+export function at<T>(v: Anim<T> | undefined, t: number, def: T): T {
+  if (v === undefined || v === null) return def
+  if (!isAnim(v)) return v as T
+  const k = v.k as Key<T>[]
+  if (!k.length) return def
+  if (t <= k[0].t) return k[0].v
+  for (let i = 1; i < k.length; i++) if (t < k[i].t) {
+    const a = k[i - 1], b = k[i]
+    return mix(a.v, b.v, ease(a.e ?? 'inout', (t - a.t) / (b.t - a.t)))
+  }
+  return k[k.length - 1].v
+}
+export function maxOf(v: Anim | undefined, def: number) { return v === undefined ? def : isAnim(v) ? Math.max(...v.k.map(k => k.v)) : (v as number) }
+
+export const fpsOf = (tl: Pick<Timeline, 'fps'>) => tl.fps[0] / tl.fps[1]
+export const toSec = (tl: Timeline, f: number) => f * tl.fps[1] / tl.fps[0]
+export const toFrame = (tl: Timeline, s: number) => Math.round(s * tl.fps[0] / tl.fps[1])
+export const clipEnd = (c: Clip) => c.start + c.dur
+export const duration = (tl: Timeline) => Object.values(tl.clips).reduce((m, c) => Math.max(m, clipEnd(c)), 0)
+export const speedOf = (c: Clip) => c.speed ?? 1
+/** Instant source (s) affiché par un plan à l'image locale f. À l'envers, `in` reste le début du passage utilisé. */
+export function srcTime(tl: Timeline, c: Clip, f: number) {
+  const s = speedOf(c), d = toSec(tl, f)
+  return s >= 0 ? c.in + d * s : c.in + (toSec(tl, c.dur - 1) - d) * -s
+}
+export const srcSpan = (tl: Timeline, c: Clip) => toSec(tl, c.dur) * Math.abs(speedOf(c))
+export const tracksOf = (tl: Timeline, k?: Track['kind']) => k ? tl.tracks.filter(t => t.kind === k) : tl.tracks
+export const clipsOn = (tl: Timeline, track: string) => Object.values(tl.clips).filter(c => c.track === track).sort((a, b) => a.start - b.start)
+export const active = (p: Project) => p.timelines[p.active]
+export const prevClip = (tl: Timeline, c: Clip) => Object.values(tl.clips).find(o => o.track === c.track && o.id !== c.id && clipEnd(o) === c.start)
+export const nextClip = (tl: Timeline, c: Clip) => Object.values(tl.clips).find(o => o.track === c.track && o.id !== c.id && o.start === clipEnd(c))
+
+export function tc(tl: Pick<Timeline, 'fps'>, f: number) {
+  const r = Math.round(fpsOf(tl)), a = Math.max(0, Math.round(f)), p = (x: number) => String(x).padStart(2, '0')
+  return `${p(Math.floor(a / r / 3600))}:${p(Math.floor(a / r / 60) % 60)}:${p(Math.floor(a / r) % 60)}:${p(a % r)}`
+}
+/** Accepte des images (nombre entier), "12.5s", ou un timecode "HH:MM:SS:II" / "MM:SS". */
+export function parseTime(tl: Timeline, v: number | string): number {
+  if (typeof v === 'number') return Math.round(v)
+  const s = v.trim(), r = Math.round(fpsOf(tl))
+  if (/^-?[\d.]+s$/.test(s)) return toFrame(tl, parseFloat(s))
+  if (/^-?\d+f?$/.test(s)) return parseInt(s)
+  const p = s.split(/[:;]/).map(Number)
+  if (p.some(isNaN)) throw new Error(`Temps illisible : « ${v} ». Utilisez des images (120), des secondes ("4.5s") ou un timecode ("00:00:04:12").`)
+  if (p.length === 4) return ((p[0] * 60 + p[1]) * 60 + p[2]) * r + p[3]
+  if (p.length === 3) return toFrame(tl, (p[0] * 60 + p[1]) * 60 + p[2])
+  if (p.length === 2) return toFrame(tl, p[0] * 60 + p[1])
+  return toFrame(tl, p[0])
+}
+export const mul3 = (a: number[], b: number[]) => [0, 1, 2].flatMap(r => [0, 1, 2].map(c => a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c]))
+export function inv3(m: number[]) {
+  const [a, b, c, d, e, f, g, h, i] = m, A = e * i - f * h, B = f * g - d * i, C = d * h - e * g, D = a * A + b * B + c * C || 1e-12
+  return [A, c * h - b * i, b * f - c * e, B, a * i - c * g, c * d - a * f, C, b * g - a * h, a * e - b * d].map(v => v / D)
+}
+export const app3 = (m: number[], x: number, y: number): [number, number] => { const w = m[6] * x + m[7] * y + m[8] || 1e-9; return [(m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w] }
