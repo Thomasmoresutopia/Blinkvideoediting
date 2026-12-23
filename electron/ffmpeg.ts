@@ -119,10 +119,10 @@ export class RawReader {
   constructor(private file: string, private fps: number, private w: number, private h: number, private fmt: 'rgba64le' | 'gray' | 'rgb24' | 'rgba', private vf: string, private bytes: number, private still = false) { this.size = w * h * bytes }
   private start(i: number) {
     this.close(); this.idx = i - 1; this.done = false; this.err = ''
-    // Recherche rapide puis cadence constante : l'image i est toujours celle affichée à i / fps. Le quart d'image de marge évite un arrondi défavorable.
+    // Recherche rapide puis cadence constante : l'image i est toujours celle affichée à i / fps. Le quart d'image de marge évite un arrondi défavorable. La sortie repart de zéro et rien n’est redoublé : sans cela FFmpeg comble le début par une image figée.
     const k = Math.max(0, i - Math.round(2 * this.fps)), args = this.still ? ['-i', this.file, '-frames:v', '1'] : [...(k > 0 ? ['-ss', ((k - 0.25) / this.fps).toFixed(6)] : []), '-i', this.file]
-    const trim = this.still ? '' : `fps=${rat(this.fps)}:start_time=0,trim=start_frame=${i - k},`
-    this.c = spawn(FF, ['-hide_banner', '-nostdin', '-loglevel', 'error', ...args, '-map', '0:v:0', '-an', '-vf', `${trim}${this.vf}format=${this.fmt}`, '-f', 'rawvideo', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); live.add(this.c); const c = this.c
+    const trim = this.still ? '' : `fps=${rat(this.fps)}:start_time=0,trim=start_frame=${i - k},setpts=PTS-STARTPTS,`
+    this.c = spawn(FF, ['-hide_banner', '-nostdin', '-loglevel', 'error', ...args, '-map', '0:v:0', '-an', '-vf', `${trim}${this.vf}format=${this.fmt}`, '-fps_mode', 'passthrough', '-f', 'rawvideo', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); live.add(this.c); const c = this.c
     c.stdout!.on('data', (d: Buffer) => { if (c !== this.c) return; this.buf.push(d); this.have += d.length; if (this.have > this.size * 4) c.stdout!.pause(); this.wait?.() })
     c.stderr!.on('data', d => this.err += d); c.on('close', () => { live.delete(c); if (c === this.c) { this.done = true; this.wait?.() } })
   }

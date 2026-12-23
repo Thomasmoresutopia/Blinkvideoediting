@@ -252,7 +252,7 @@ export class Renderer {
       const cv = this.canvas2d; if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H }
       drawTitle(cv.getContext('2d')!, t, W, H, lf, c.dur, fpsOf(tl))
       const tex = g.scratch(); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, cv); g.params()
-      h = { tex, used: 0 }; this.titles.set(key, h)
+      h = { tex, used: ++this.tick }; this.titles.set(key, h) // datée dès sa création, sinon la purge ci-dessous jetterait la texture qu’on va lire
       if (this.titles.size > 24) { let o: any; for (const e of this.titles) if (!o || e[1].used < o[1].used) o = e; gl.deleteTexture(o[1].tex); this.titles.delete(o[0]) }
     }
     h.used = ++this.tick

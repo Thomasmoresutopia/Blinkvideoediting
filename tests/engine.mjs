@@ -8,4 +8,5 @@ for (const n of names) { const d = await p.evaluate(([n, v]) => transfer(n, v, '
 { const d = await p.evaluate(v => transfer('hlg', v, 'decode'), vals), r = await p.evaluate(v => transfer('hlg', v, 'encode'), d); const e = Math.max(...r.map((x, i) => Math.abs(x - vals[i]))); ok('aller-retour hlg', e < 0.003, e.toExponential(2)) }
 if (ref._m) for (const [k, m] of Object.entries(ref._m)) { const q = await p.evaluate(k => matrix(k), k); const e = Math.max(...q.map((x, i) => Math.abs(x - m[i]))); ok('primaires ' + k, e < 0.002, e.toExponential(2)) }
 for (const s of ['slog3', 'logc3', 'pq']) { const r = await p.evaluate(s => ramp({}, s), s); let mono = true; for (let i = 1; i < 256; i++) if (r[i][1] < r[i - 1][1] - 1) mono = false; ok('rendu ' + s, mono && r[255][1] >= 250, `gris log→${r[s === 'pq' ? 100 : 105][1]} max ${r[255][1]}`) }
+{ const r = await p.evaluate(() => longTitle()); ok('titre animé sur 60 images', !r.bad.length && !r.err, JSON.stringify(r)) }
 await b.close(); process.exit(bad ? 1 : 0)
