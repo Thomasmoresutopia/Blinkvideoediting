@@ -8,6 +8,7 @@ import type { ExportOpts } from '../src/core/formats'
 import { pcmFilter } from '../src/audio/graph'
 import { AgentLink, detect } from './agents'
 import * as cloud from './cloud'
+import * as Relink from './relink'
 import * as F from './ffmpeg'
 import { GUIDE } from './guide'
 import { Mcp, type ToolResult } from './mcp'
@@ -129,11 +130,19 @@ const SAVE = (p: Project, f: string) => { const t = f + '.tmp'; fs.writeFileSync
 const recent = (f: string) => { settings.recent = [f, ...settings.recent.filter(x => x !== f)].slice(0, 12); saveSettings(); app.addRecentDocument(f) }
 async function openProject(f: string) {
   const p: Project = JSON.parse(fs.readFileSync(f, 'utf8')); if (p.v !== 1 || !p.timelines) throw new Error('Ce fichier n’est pas un projet Contrechamp.')
-  const missing: string[] = [], dir = path.dirname(f)
-  for (const m of Object.values(p.media)) { if (!fs.existsSync(m.path)) { const near = path.join(dir, path.basename(m.path)); if (fs.existsSync(near)) m.path = near; else { missing.push(m.path); m.status = 'error'; m.error = 'Fichier introuvable'; continue } } if (m.status === 'error') { m.status = 'pending'; delete m.error } for (const k of ['proxy', 'pcm', 'peaks', 'strip'] as const) if (m[k] && !fs.existsSync(m[k]!)) delete m[k]; known.set(m.id, m); for (const x of [m.path, m.proxy, m.pcm, m.peaks, m.strip]) allow(x) }
-  used = []; const list = Object.values(p.media).filter(m => m.status !== 'error'); await pool(list.filter(m => m.kind !== 'audio' && !m.proxy), 4, async m => { try { if (m.kind === 'image') m.proxy = allow(await F.still(m)); else if (F.direct(m, await F.probe(m.path))) m.proxy = m.path; if (m.proxy) m.status = 'ready' } catch (e: any) { m.status = 'error'; m.error = e.message } }); for (const m of list) { if (m.kind === 'audio') m.status = 'ready'; if (m.status !== 'error') plan(m) } setTimeout(pump, 400)
+  const dir = path.dirname(f), lost = Object.values(p.media).filter(m => !fs.existsSync(m.path)), back = Relink.near(lost, [dir, path.dirname(dir)]), missing: string[] = []
+  for (const m of lost) { const x = back.get(m.id); if (x) moved(m, x); else { missing.push(m.path); m.error = Relink.GONE } }
+  used = []; await revive(Object.values(p.media))
   for (const x of Object.values(p.mattes)) allow(x.path); return { project: p, file: f, missing }
 }
+const moved = (m: Media, to: string) => { if (m.proxy === m.path) m.proxy = to; m.path = to; delete m.error }
+/** Remet des médias en service. Un rush absent dont la copie fluide existe encore reste montable ; seul l'export le réclame. */
+async function revive(ms: Media[]) {
+  for (const m of ms) { const gone = m.error === Relink.GONE; if (gone && m.proxy === m.path) delete m.proxy; for (const k of ['proxy', 'pcm', 'peaks', 'strip'] as const) if (m[k] && !fs.existsSync(m[k]!)) delete m[k]; for (const x of [gone ? undefined : m.path, m.proxy, m.pcm, m.peaks, m.strip]) allow(x); if (gone) { m.status = m.proxy || m.kind === 'audio' && m.pcm ? 'ready' : 'error'; continue } if (m.status === 'error') { m.status = 'pending'; delete m.error } known.set(m.id, m) }
+  const list = ms.filter(m => m.error !== Relink.GONE && m.status !== 'error'); await pool(list.filter(m => m.kind !== 'audio' && !m.proxy), 4, async m => { try { if (m.kind === 'image') m.proxy = allow(await F.still(m)); else if (F.direct(m, await F.probe(m.path))) m.proxy = m.path; if (m.proxy) m.status = 'ready' } catch (e: any) { m.status = 'error'; m.error = e.message } }); for (const m of list) { if (m.kind === 'audio') m.status = 'ready'; if (m.status !== 'error') plan(m) } setTimeout(pump, 400)
+}
+/** Cherche les rushes absents dans un dossier choisi, et rend ceux qu'il a retrouvés. */
+async function relink(root: string, lost: Media[]) { const r = await Relink.search(lost, path.resolve(root)), ms = lost.filter(m => r.found.has(m.id)); for (const m of ms) moved(m, r.found.get(m.id)!); await revive(ms); return { media: ms, other: r.other } }
 
 // ——— Export
 function runExport(project: Project, opts: ExportOpts, luts: Record<string, string>) {
@@ -166,7 +175,7 @@ const api: Record<string, (...a: any[]) => any> = {
   'lut.read': (p: string) => { if (!/\.cube$/i.test(p) || fs.statSync(p).size > 6e7) throw new Error('Fichier .cube attendu.'); return fs.readFileSync(p, 'utf8') },
   'project.save': (p: Project, f: string) => { const x = /\.contrechamp$/i.test(f) ? f : f + '.contrechamp'; SAVE(p, x); recent(x); return x },
   'project.autosave': (p: Project, f?: string) => { SAVE(p, path.join(D('sauvegardes'), `${p.id}.contrechamp`)); fs.writeFileSync(path.join(D('sauvegardes'), 'dernier.json'), JSON.stringify({ id: p.id, file: f ?? null, at: Date.now() })) },
-  'project.open': openProject,
+  'project.open': openProject, 'project.relink': relink, 'dialog.folder': async (title: string) => (await dialog.showOpenDialog(win!, { title, properties: ['openDirectory'] })).filePaths[0],
   'project.recover': async () => { try { const l = JSON.parse(fs.readFileSync(path.join(D('sauvegardes'), 'dernier.json'), 'utf8')); const r = await openProject(path.join(D('sauvegardes'), `${l.id}.contrechamp`)); return { ...r, file: l.file } } catch { return null } },
   'file.write': (name: string, text: string) => { fs.writeFileSync(name, text); return name },
   'jobs.list': () => [...jobs.values()].map(pub), 'jobs.cancel': (id: string) => jobs.get(id)?.ctl.abort(),
@@ -185,7 +194,7 @@ const api: Record<string, (...a: any[]) => any> = {
   'cloud.generate': (model: string, a: any, src: any, label: string) => job(label, async (p, s) => { const f: any = { images: src.images }; if (src.video) f.video = await extract(src.video, src.range, src.min); if (src.mask) f.mask = await extract(src.mask, src.maskRange, src.min); if (src.audio) f.audio = await wav(src.audio, src.audioRange); const files = await cloud.generate(key('fal'), model, a, f, D('creations'), p, s); return Promise.all(files.map(x => importFile(x, { by: 'ai', from: src.from, at: src.range?.from, prompt: a.prompt, model }))) }).promise,
   'frame.save': (png: Uint8Array) => { const f = outFile('image', '.png'); fs.writeFileSync(f, png); return f },
   dictate: async (pcm: Float32Array) => compute('dictate', { pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength), size: await size(), language: settings.language || undefined }), 'speech.warm': async () => { const s = await size(); return job('Reconnaissance vocale', p => compute('warm', { size: s }, p)).promise },
-  'export.start': (p: Project, o: ExportOpts, l: Record<string, string>) => { const j = runExport(p, o, l); exporting++; F.hold(true); return j.promise.finally(() => { if (!--exporting) { F.hold(false); pump() } }) },
+  'export.start': (p: Project, o: ExportOpts, l: Record<string, string>) => { const tl = p.timelines[o.timeline], gone = new Set(Object.values(tl.clips).filter(c => c.media && c.on !== false && c.start < (o.to ?? Infinity) && c.start + c.dur > (o.from ?? 0)).map(c => p.media[c.media!]).filter(m => m && !fs.existsSync(m.path)).map(m => m.name)); if (gone.size) throw new Error(`${gone.size > 1 ? `${gone.size} rushes du film sont introuvables` : 'Un rush du film est introuvable'} : ${[...gone].slice(0, 4).join(', ')}${gone.size > 4 ? ` et ${gone.size - 4} autre${gone.size > 5 ? 's' : ''}` : ''}. Reliez-les depuis l’onglet Médias avant d’exporter.`); const j = runExport(p, o, l); exporting++; F.hold(true); return j.promise.finally(() => { if (!--exporting) { F.hold(false); pump() } }) },
   'loudness.file': (f: string) => F.loudnessOf(f),
   'agent.list': () => detect(settings.customAgent),
   'agent.start': async (id: string, pid: string) => { agent?.stop(); agent = null; const cwd = D('agent/' + pid.replace(/\W/g, '')); fs.writeFileSync(path.join(cwd, 'AGENTS.md'), GUIDE); fs.writeFileSync(path.join(cwd, 'CLAUDE.md'), GUIDE); fs.writeFileSync(path.join(cwd, 'GEMINI.md'), GUIDE); const a = new AgentLink({ id, custom: settings.customAgent, cwd, adapters: unpack(path.join(HERE, 'adapters')), node: process.execPath, mcp: { url: mcp.url('agent'), token: mcp.token, bridge: unpack(path.join(HERE, 'bridge.cjs')) }, onEvent: e => { if (agent === a || e.type === 'mode') send('agent', e) }, onAsk: x => new Promise(ok => { const n = ++cn; asks.set(n, ok); send('agent:ask', n, x) }), log: s => { if (DEV) console.error('[agent]', s) } }); agent = a; try { const r = await a.start(); for (const [k, v] of Object.entries(settings.agentOptions[id] ?? {})) if (r.options.some((o: any) => o.id === k && o.value !== v && o.options.some((q: any) => q.value === v))) await a.setOption(k, v).catch(() => {}); settings.agent = id; saveSettings(); return { ...r, options: a.options } } catch (e) { a.stop(); if (agent === a) agent = null; throw e } },

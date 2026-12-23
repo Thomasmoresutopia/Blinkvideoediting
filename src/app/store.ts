@@ -104,7 +104,13 @@ export const gradeOf = (c?: Clip): Grade => c?.grade ?? { nodes: [] }
 
 // ——— Fichier de projet
 export const dirty = (s: UI = get()) => s.project !== s.saved
-export function load(r: { project: Project; file: string | null; missing?: string[] }) { usedKey = ''; set({ project: r.project, file: r.file, saved: r.project, past: [], future: [], selection: [], playhead: 0, playing: false, inOut: null, compare: null, turns: [], node: null, fx: null }); seeks.forEach(x => x()); if (r.missing?.length) toast(`${r.missing.length} média(s) introuvable(s)`, true) }
+export function load(r: { project: Project; file: string | null; missing?: string[] }) { usedKey = ''; set({ project: r.project, file: r.file, saved: r.project, past: [], future: [], selection: [], playhead: 0, playing: false, inOut: null, compare: null, turns: [], node: null, fx: null }); seeks.forEach(x => x()); if (r.missing?.length) { set({ page: 'montage', tab: 'medias' }); toast(r.missing.length > 1 ? `${r.missing.length} rushes introuvables. Indiquez leur dossier dans l’onglet Médias.` : 'Un rush est introuvable. Indiquez son dossier dans l’onglet Médias.', true) } }
+export const isGone = (m: Media) => m.error === 'Fichier introuvable'
+/** Retrouve les rushes absents sous un dossier, demandé à l'utilisateur s'il n'est pas donné. */
+export async function relink(folder?: string) {
+  folder ??= await call<string | undefined>('dialog.folder', 'Où sont les rushes ?'); if (!folder) return; const lost = Object.values(get().project.media).filter(isGone), r = await call<{ media: Media[]; other: number }>('project.relink', folder, lost)
+  resource(p => { for (const m of r.media) p.media[m.id] = { ...m, ...pendingUpd.get(m.id) } }); usedKey = ''; sayUsed(); return { found: r.media.length, missing: lost.length - r.media.length, different: r.other }
+}
 export async function save(as = false) { const s = get(); let f = s.file; if (!f || as) { f = await call('dialog.save', `${s.project.name === 'Sans titre' ? 'Mon film' : s.project.name}.contrechamp`, 'contrechamp', 'Projet Contrechamp'); if (!f) return false } const name = f.split(/[\\/]/).pop()!.replace(/\.contrechamp$/i, ''); if (s.project.name === 'Sans titre' || as) resource(p => { p.name = name }); const p = get().project; f = await call<string>('project.save', p, f); set({ file: f, saved: p }); return true }
 export async function open(f?: string) { f ??= await call('dialog.open'); if (f) load(await call('project.open', f)) }
 /** Importe des fichiers ou des dossiers. Les médias apparaissent par paquets, sans attendre la fin d'un gros dossier. */
