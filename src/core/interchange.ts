@@ -1,33 +1,45 @@
 // Échanges avec les autres logiciels : FCPXML (Final Cut, Resolve, Premiere via conversion), EDL, OpenTimelineIO, SRT.
 import type { Clip, Project, Timeline } from './types'
-import { at, clipEnd, clipsOn, duration, fpsOf, speedOf, srcSpan, tc, toSec, tracksOf } from './util'
+import { at, clipEnd, clipsOn, duration, fpsOf, rankAt, speedOf, srcSpan, tc, toSec, tracksOf } from './util'
 
 const X = (s: string) => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
 const fileUrl = (p: string) => 'file://' + (/^[a-z]:/i.test(p) ? '/' : '') + p.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/').replace(/%3A/i, ':')
 export function toSrt(tl: Timeline) {
-  const T = (f: number) => { const s = Math.max(0, toSec(tl, f)), p = (v: number, n = 2) => String(Math.floor(v)).padStart(n, '0'); return `${p(s / 3600)}:${p(s / 60 % 60)}:${p(s % 60)},${p(Math.round((s % 1) * 1000) % 1000, 3)}` }
+  const T = (f: number) => { const ms = Math.round(Math.max(0, toSec(tl, f)) * 1000), p = (v: number, n = 2) => String(Math.floor(v)).padStart(n, '0'); return `${p(ms / 3.6e6)}:${p(ms / 60000 % 60)}:${p(ms / 1000 % 60)},${p(ms % 1000, 3)}` }
   const t = tl.tracks.find(t => t.name === 'Sous-titres'), cs = t ? clipsOn(tl, t.id) : tracksOf(tl, 'video').flatMap(t => clipsOn(tl, t.id)).filter(c => c.kind === 'title').sort((a, b) => a.start - b.start)
   return cs.map((c, i) => `${i + 1}\n${T(c.start)} --> ${T(clipEnd(c))}\n${c.title!.text}\n`).join('\n')
 }
 export function toEdl(p: Project, tl: Timeline) {
-  const o = [`TITLE: ${tl.name}`, 'FCM: NON-DROP FRAME', ''], r = Math.round(fpsOf(tl)), T = (s: number) => tc({ fps: [r, 1] }, Math.round(s * fpsOf(tl))), H = 3600 * r; let n = 1
-  for (const c of clipsOn(tl, tracksOf(tl, 'video')[0].id)) { if (!c.media) continue; const m = p.media[c.media], reel = m.name.replace(/\W/g, '').slice(0, 8).toUpperCase().padEnd(8), tr = c.tin; o.push(`${String(n++).padStart(3, '0')}  ${reel} V     ${tr ? `D    ${String(tr.dur).padStart(3, '0')}` : 'C        '} ${T(c.in)} ${T(c.in + srcSpan(tl, c))} ${tc({ fps: [r, 1] }, c.start + H)} ${tc({ fps: [r, 1] }, clipEnd(c) + H)}`, `* FROM CLIP NAME: ${m.name}`); if (speedOf(c) !== 1) o.push(`M2   ${reel}       ${(speedOf(c) * fpsOf(tl)).toFixed(1).padStart(5, '0')}                ${T(c.in)}`) }
+  const r = Math.round(fpsOf(tl)), T = (s: number) => tc({ fps: [r, 1] }, Math.round(Math.max(0, s) * fpsOf(tl))), R = (f: number) => tc({ fps: [r, 1] }, f + 3600 * r)
+  const cs = clipsOn(tl, tracksOf(tl, 'video')[0].id).filter(c => c.media), pad = Math.max(3, String(cs.length).length), reel = (c: Clip) => p.media[c.media!].name.replace(/\W/g, '').slice(0, 8).toUpperCase().padEnd(8), o = [`TITLE: ${tl.name}`, 'FCM: NON-DROP FRAME', '']
+  // Un fondu est centré sur la coupe : l'événement commence une demi-durée avant, là où s'arrête le précédent.
+  const joined = (i: number) => i > 0 && cs[i] && clipEnd(cs[i - 1]) === cs[i].start, half = (i: number) => joined(i) && cs[i].tin ? cs[i].tin!.dur >> 1 : 0
+  const src = (c: Clip, a: number, b: number): [number, number] => { const s = Math.abs(speedOf(c)), x = toSec(tl, a) * s, y = toSec(tl, b) * s, e = c.in + srcSpan(tl, c); return speedOf(c) < 0 ? [c.in - y, e - x] : [c.in + x, e + y] }
+  cs.forEach((c, i) => {
+    const id = String(i + 1).padStart(pad, '0'), a = -half(i), b = -half(i + 1), [x, y] = src(c, a, b), at = R(c.start + a)
+    if (c.tin) { const q = joined(i) ? src(cs[i - 1], 0, a)[1] : 0; o.push(`${id}  ${joined(i) ? reel(cs[i - 1]) : 'BL      '} V     C         ${T(q)} ${T(q)} ${at} ${at}`) }
+    o.push(`${id}  ${reel(c)} V     ${c.tin ? `D    ${String(c.tin.dur).padStart(3, '0')}` : 'C        '} ${T(x)} ${T(y)} ${at} ${R(clipEnd(c) + b)}`, `* FROM CLIP NAME: ${p.media[c.media!].name}`)
+    if (speedOf(c) !== 1) o.push(`M2   ${reel(c)}       ${(speedOf(c) * fpsOf(tl)).toFixed(1).padStart(5, '0')}                ${T(x)}`)
+  })
   return o.join('\r\n') + '\r\n'
 }
 export function toFcpxml(p: Project, tl: Timeline) {
   const [N, D] = tl.fps, fr = (f: number) => `${Math.round(f) * D}/${N}s`, sec = (s: number) => fr(Math.round(s * N / D)), vs = tracksOf(tl, 'video'), as = tracksOf(tl, 'audio'), used = new Set(Object.values(tl.clips).map(c => c.media).filter(Boolean) as string[])
   const res = [`<format id="r1" name="FFVideoFormatRateUndefined" frameDuration="${D}/${N}s" width="${tl.width}" height="${tl.height}" colorSpace="${tl.output === 'pq' ? '9-16-9 (Rec. 2020 PQ)' : tl.output === 'hlg' ? '9-18-9 (Rec. 2020 HLG)' : '1-1-1 (Rec. 709)'}"/>`, ...[...used].map((id, i) => { const m = p.media[id], F = m.fps ? (Math.abs(m.fps * 1001 / 1000 - Math.round(m.fps)) < 0.01 && Math.abs(m.fps - Math.round(m.fps)) > 0.005 ? `1001/${Math.round(m.fps) * 1000}s` : `100/${Math.round(m.fps * 100)}s`) : ''; return `${m.kind === 'video' ? `<format id="f${i}" frameDuration="${F}" width="${m.width}" height="${m.height}"/>` : ''}<asset id="a-${id}" name="${X(m.name)}" start="0s" duration="${sec(m.duration || 3600)}"${m.kind !== 'audio' ? ` hasVideo="1" videoSources="1"${m.kind === 'video' ? ` format="f${i}"` : ''}` : ''}${m.hasAudio ? ' hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000"' : ''}><media-rep kind="original-media" src="${fileUrl(m.path)}"/></asset>` }), `<effect id="rT" name="Basic Title" uid=".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti"/>`]
+  // Début d'un plan dans son temps propre, vitesse comprise : les éléments accrochés s'y repèrent aussi.
+  const from = (c: Clip) => { const s = speedOf(c), d = p.media[c.media!]?.duration || 0; return s > 0 ? c.in / s : s < 0 ? Math.max(0, d - c.in - srcSpan(tl, c)) / -s : c.in }
   const el = (c: Clip, lane: number, inner = '', base?: Clip) => {
-    const off = base ? fr(c.start - base.start + (base.media ? Math.round(base.in * N / D) : 0)) : fr(c.start), L = lane ? ` lane="${lane}"` : '', on = c.on === false ? ' enabled="0"' : '', x = c.tf ?? {}
+    const off = base ? fr(c.start - base.start + (base.media ? Math.round(from(base) * N / D) : 0)) : fr(c.start), L = lane ? ` lane="${lane}"` : '', on = c.on === false ? ' enabled="0"' : '', x = c.tf ?? {}
     if (c.kind === 'title') return `<title ref="rT"${L} offset="${off}" name="${X(c.name)}" duration="${fr(c.dur)}" start="0s"${on}><text><text-style ref="ts-${c.id}">${X(c.title!.text)}</text-style></text><text-style-def id="ts-${c.id}"><text-style font="Archivo" fontSize="${at(c.title!.size, 0, 84)}" alignment="${c.title!.align ?? 'center'}"/></text-style-def>${inner}</title>`
     if (!c.media) return base ? '' : `<gap offset="${off}" name="${X(c.name)}" duration="${fr(c.dur)}" start="0s">${inner}</gap>`
-    const m = p.media[c.media], tr = tl.tracks.find(t => t.id === c.track)!, s = speedOf(c), tm = s !== 1 && s > 0 ? `<timeMap><timept time="0s" value="0s" interp="linear"/><timept time="${sec((m.duration || 1) / s)}" value="${sec(m.duration || 1)}" interp="linear"/></timeMap>` : ''
+    const m = p.media[c.media], tr = tl.tracks.find(t => t.id === c.track)!, s = speedOf(c), M = m.duration || 1, pt = (t: number, v: number) => `<timept time="${sec(t)}" value="${sec(v)}" interp="linear"/>`, tm = s === 1 || m.kind === 'image' ? '' : `<timeMap>${s > 0 ? pt(0, 0) + pt(M / s, M) : s < 0 ? pt(0, M) + pt(M / -s, 0) : pt(0, c.in) + pt(M, c.in)}</timeMap>`
     const adj = tr.kind === 'video' ? `${x.x || x.y || x.scale || x.rot ? `<adjust-transform position="${(at(x.x, 0, 0) * tl.width / tl.height * 100).toFixed(3)} ${(-at(x.y, 0, 0) * 100).toFixed(3)}" scale="${at(x.scale, 0, 1)} ${at(x.scale, 0, 1)}" rotation="${-at(x.rot, 0, 0)}"/>` : ''}${at(x.opacity, 0, 1) !== 1 ? `<adjust-blend amount="${at(x.opacity, 0, 1)}"/>` : ''}` : c.audio?.gain !== undefined ? `<adjust-volume amount="${at(c.audio.gain, 0, 0)}dB"/>` : ''
-    return `<asset-clip ref="a-${m.id}"${L} offset="${off}" name="${X(c.name)}" start="${sec(s > 0 ? c.in / s : c.in)}" duration="${fr(c.dur)}"${on} ${tr.kind === 'video' ? 'srcEnable="video"' : 'srcEnable="audio" audioRole="dialogue"'}>${tm}${adj}${inner}</asset-clip>`
+    return `<asset-clip ref="a-${m.id}"${L} offset="${off}" name="${X(c.name)}" start="${sec(from(c))}" duration="${fr(c.dur)}"${on} ${tr.kind === 'video' ? 'srcEnable="video"' : 'srcEnable="audio" audioRole="dialogue"'}>${tm}${adj}${inner}</asset-clip>`
   }
   const spine: Clip[] = []; let e = 0; for (const c of clipsOn(tl, vs[0].id)) { if (c.start > e) spine.push({ id: 'g' + e, kind: 'generator', name: 'Vide', track: vs[0].id, start: e, dur: c.start - e, in: 0 }); spine.push(c); e = clipEnd(c) } const end = duration(tl); if (end > e) spine.push({ id: 'g' + e, kind: 'generator', name: 'Vide', track: vs[0].id, start: e, dur: end - e, in: 0 })
-  const kids = new Map<string, string[]>(); const hang = (c: Clip, lane: number) => { const b = spine.find(s => c.start >= s.start && c.start < clipEnd(s)); if (b) kids.set(b.id, [...(kids.get(b.id) ?? []), el(c, lane, '', b)]) }
+  const kids = new Map<string, string[]>(), put = (b: Clip, x: string) => { const l = kids.get(b.id); if (l) l.push(x); else kids.set(b.id, [x]) }, under = (f: number) => spine[rankAt(spine, f)], hang = (c: Clip, lane: number) => { const b = under(c.start); if (b) put(b, el(c, lane, '', b)) }
   vs.slice(1).forEach((t, i) => clipsOn(tl, t.id).forEach(c => hang(c, i + 1))); as.forEach((t, i) => clipsOn(tl, t.id).forEach(c => hang(c, -i - 1)))
+  for (const m of tl.markers) { const b = under(m.t); if (b && m.t < clipEnd(b)) put(b, `<marker start="${fr(m.t - b.start + (b.media ? Math.round(from(b) * N / D) : 0))}" duration="${fr(1)}" value="${X(m.text)}"/>`) }
   return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n<fcpxml version="1.10"><resources>${res.join('')}</resources><library><event name="${X(p.name)}"><project name="${X(tl.name)}"><sequence format="r1" duration="${fr(end)}" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k"><spine>${spine.map(c => el(c, 0, (kids.get(c.id) ?? []).join(''))).join('')}</spine></sequence></project></event></library></fcpxml>\n`
 }
 export function toOtio(p: Project, tl: Timeline) {
