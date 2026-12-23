@@ -16,7 +16,30 @@ function cmd<S extends z.ZodRawShape>(name: string, label: string | ((a: z.infer
 const Time = z.union([z.number(), z.string()]).describe('Images (120), secondes ("4.5s") ou timecode ("00:00:04:12")')
 const Ids = z.array(z.string()).min(1).describe('Identifiants de plans')
 const Key = z.object({ t: Time, v: z.any(), ease: z.any().optional() })
-const animatable = (d: string) => z.any().describe(d + ' Accepte aussi {k:[{t,v,e}]} : images clés, t en images depuis le début du plan, e = linear|in|out|inout|hold.')
+/** Remet d'aplomb une valeur fixe ou animée venue de l'extérieur ; une forme inutilisable est refusée ici, jamais au rendu. */
+export function animated(v: any, one: (v: any) => any): any {
+  if (v === null || v === undefined) return v
+  const keys = Array.isArray(v) && v.length && v[0] && typeof v[0] === 'object' && 't' in v[0] ? v : typeof v === 'object' && Array.isArray(v.k) ? v.k : null
+  if (!keys) return one(v)
+  if (!keys.length) throw new Error('liste d’images clés vide')
+  return { k: keys.map((k: any) => {
+    const t = Number(k?.t), e = k?.e ?? k?.ease; if (!Number.isFinite(t)) throw new Error('chaque image clé veut un temps t, en images')
+    if (e !== undefined && !(Array.isArray(e) ? e.length === 4 && e.every(Number.isFinite) : ['linear', 'in', 'out', 'inout', 'hold'].includes(e))) throw new Error('e : linear, in, out, inout, hold ou [x1,y1,x2,y2]')
+    return { t: Math.round(t), v: one(k.v), ...(e !== undefined && { e }) }
+  }).sort((a: any, b: any) => a.t - b.t) }
+}
+const num = (v: any) => { const n = typeof v === 'string' && v.trim() ? Number(v) : v; if (typeof n !== 'number' || !Number.isFinite(n)) throw new Error('un nombre est attendu'); return n }
+const colour = (v: any) => { if (typeof v !== 'string' || !/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(v.trim())) throw new Error('une couleur #rrvvbb est attendue'); return v.trim() }
+const list = (n: number) => (v: any) => { if (!Array.isArray(v) || v.length !== n) throw new Error(`une liste de ${n} nombres est attendue`); return v.map(num) }
+const wheel = (v: any) => {
+  if (typeof v === 'number') return [0, 0, 0, v]
+  if (v && typeof v === 'object' && !Array.isArray(v)) v = [v.r ?? 0, v.g ?? 0, v.b ?? 0, v.m ?? v.master ?? 0]
+  if (!Array.isArray(v) || v.length < 3 || v.length > 4) throw new Error('[r, v, b, maître] est attendu'); return [...v, 0].slice(0, 4).map(num)
+}
+const points = (v: any) => { if (!Array.isArray(v) || !v.every(p => Array.isArray(p) && p.length >= 2)) throw new Error('une liste de points [[x,y],…] est attendue'); return v.map(p => p.map(num)) }
+const checked = (f: (v: any) => any, doc?: string) => { const s = z.any().transform((v, x) => { try { return f(v) } catch (e: any) { x.addIssue({ code: 'custom', message: e.message }); return z.NEVER } }); return doc ? s.describe(doc) : s }
+const animatable = (d: string, one: (v: any) => any = num) => checked(v => animated(v, one), d + ' Accepte aussi {k:[{t,v,e}]} : images clés, t en images depuis le début du plan, e = linear|in|out|inout|hold.')
+const Curve = checked(v => v === null || v === undefined ? v : points(v).sort((a, b) => a[0] - b[0]))
 const T = (c: Ctx, v: number | string) => Math.max(0, parseTime(c.tl, v))
 const brief = (c: Ctx, x: Clip) => ({ id: x.id, name: x.name, track: ops.getTrack(c.tl, x.track).name, start: x.start, end: clipEnd(x), tc: tc(c.tl, x.start) })
 const sel = (c: Ctx, ids?: string[]) => { const i = ids?.length ? ids : c.selection; if (!i.length) ops.err('Aucun plan indiqué ni sélectionné.'); i.forEach(x => ops.getClip(c.tl, x)); return i }
@@ -97,7 +120,7 @@ cmd('delete_ranges', a => a.ranges.length > 1 ? `Retirer ${a.ranges.length} pass
 cmd('close_gaps', 'Refermer les trous', 'Referme les trous d’une piste image (la première par défaut).', { track: z.string().optional() }, (c, a) => { const t = a.track ? ops.getTrack(c.tl, a.track) : c.tl.tracks.find(t => t.kind === 'video')!; let n = 0; for (let g = 0; g < 9999; g++) { const cs = clipsOn(c.tl, t.id); let e = 0, hit = false; for (const x of cs) { if (x.start > e) { ops.closeGap(c.tl, e, x.start); if (x.start <= e) { n++; hit = true } break } e = clipEnd(x) } if (!hit) { const i = cs.findIndex((x, k) => k > 0 && x.start > clipEnd(cs[k - 1])); if (i < 1) break; const f = clipEnd(cs[i - 1]), y = cs[i].start; ops.closeGap(c.tl, f, y); if (cs[i].start === y) break; n++ } } return { closed: n } })
 cmd('set_speed', a => a.speed === 0 ? 'Arrêt sur image' : `Vitesse ${Math.round(a.speed * 100)} %`, 'Vitesse : 0.5 ralenti, 2 accéléré, -1 à l’envers, 0 image figée. La hauteur de la voix est préservée. Pour un ralenti fluide sous 50 %, préférez interpolate_frames.', { clips: z.array(z.string()).optional(), speed: z.number().min(-20).max(20), ripple: z.boolean().default(true) }, (c, a) => { for (const i of new Set(sel(c, a.clips).map(i => ops.linked(c.tl, ops.getClip(c.tl, i))[0].id))) ops.setSpeed(c.p, c.tl, i, a.speed, a.ripple) })
 cmd('link', a => a.link ? 'Lier' : 'Délier', 'Lie ou délie image et son.', { clips: z.array(z.string()).optional(), link: z.boolean() }, (c, a) => { const l = a.link ? uid('l') : undefined; for (const x of a.link ? sel(c, a.clips).map(i => c.tl.clips[i]) : ops.withLinks(c.tl, sel(c, a.clips))) { if (l) x.link = l; else delete x.link } })
-const Tf = z.object({ x: animatable('Décalage horizontal, fraction de la largeur.'), y: animatable('Décalage vertical, fraction de la hauteur (positif = bas).'), scale: animatable('Échelle, 1 = ajusté.'), sx: z.any(), sy: z.any(), rot: animatable('Degrés.'), ax: z.number(), ay: z.number(), opacity: animatable('0-1.'), crop: animatable('[gauche, haut, droite, bas] 0-1.'), fit: z.enum(['fit', 'fill', 'stretch', 'none']), flipX: z.boolean(), flipY: z.boolean(), motionBlur: z.number().min(0).max(2).describe('0,5 = obturateur 180°') }).partial()
+const Tf = z.object({ x: animatable('Décalage horizontal, fraction de la largeur.'), y: animatable('Décalage vertical, fraction de la hauteur (positif = bas).'), scale: animatable('Échelle, 1 = ajusté.'), sx: animatable('Étirement horizontal.'), sy: animatable('Étirement vertical.'), rot: animatable('Degrés.'), ax: z.number(), ay: z.number(), opacity: animatable('0-1.'), crop: animatable('[gauche, haut, droite, bas] 0-1.', list(4)), fit: z.enum(['fit', 'fill', 'stretch', 'none']), flipX: z.boolean(), flipY: z.boolean(), motionBlur: z.number().min(0).max(2).describe('0,5 = obturateur 180°') }).partial()
 const Au = z.object({ gain: animatable('dB.'), pan: animatable('-1 à 1.'), fadeIn: z.number().min(0).describe('images'), fadeOut: z.number().min(0), low: z.number().min(-24).max(24).describe('dB'), mid: z.number().min(-24).max(24), high: z.number().min(-24).max(24), hp: z.number().min(0).max(1000).describe('Coupe-bas, Hz'), comp: z.number().min(0).max(1), denoise: z.number().min(0).max(1), mute: z.boolean() }).partial()
 cmd('update_clips', 'Régler le plan', 'Transformation (transform), mélange (blend), son (audio), titre (title), paramètres de générateur (gen), nom, activation. Seuls les champs donnés changent ; null efface.', { clips: z.array(z.string()).optional(), transform: Tf.optional(), blend: z.enum(['normal', 'add', 'screen', 'multiply', 'overlay', 'softlight', 'hardlight', 'lighten', 'darken', 'difference', 'color', 'luminosity']).optional(), audio: Au.optional(), title: TitleShape.optional(), gen: z.record(z.string(), z.any()).optional(), name: z.string().optional(), on: z.boolean().optional(), color: z.string().optional() }, (c, a) => {
   const out = []
@@ -115,8 +138,11 @@ cmd('update_clips', 'Régler le plan', 'Transformation (transform), mélange (bl
 })
 cmd('set_keyframes', a => `Animer ${a.param}`, 'Anime un paramètre. param : chemin dans le plan, ex. "tf.scale", "tf.opacity", "audio.gain", "fx.<id>.radius", "grade.<id>.exposure", "title.size", "gen.density". Temps relatifs au début du plan. Une liste vide retire l’animation.', { clip: z.string(), param: z.string(), keys: z.array(Key) }, (c, a) => {
   const x = ops.getClip(c.tl, a.clip), [o, k] = resolveParam(x, a.param)
+  const w = a.param.split('.'), fx = w[0] === 'fx' && !['mix', 'mask'].includes(w[2]) ? x.fx!.find(e => e.id === w[1] || e.type === w[1])!.type : w[0] === 'gen' ? x.gen!.type : null
   if (!a.keys.length) { o[k] = isAnim(o[k]) ? at(o[k], 0, o[k].k[0]?.v) : o[k]; return { param: a.param, static: o[k] } }
-  o[k] = { k: a.keys.map(q => ({ t: parseTime(c.tl, q.t), v: q.v, ...(q.ease ? { e: q.ease } : {}) })).sort((p, q) => p.t - q.t) }; return { param: a.param, keys: o[k].k.length }
+  o[k] = { k: a.keys.map(q => ({ t: parseTime(c.tl, q.t), v: q.v, ...(q.ease ? { e: q.ease } : {}) })).sort((p, q) => p.t - q.t) }
+  if (fx) o[k] = checkParams(c.p, fx, { [k]: o[k] })[k]; else try { o[k] = animated(o[k], ['lift', 'gamma', 'gain', 'offset'].includes(k) && w[0] === 'grade' ? wheel : k === 'crop' ? list(4) : k === 'pts' ? points : num) } catch (e: any) { ops.err(`${a.param} : ${e.message}.`) }
+  return { param: a.param, keys: o[k].k.length }
 })
 export function resolveParam(x: Clip, path: string): [any, string] {
   const p = path.replace(/^transform\./, 'tf.').split('.')
@@ -152,9 +178,9 @@ cmd('delete_words', a => `Couper ${a.words.length} passage(s) dans le texte`, "M
 export function smoothCuts(tl: Timeline) { for (const x of Object.values(tl.clips)) if (x.link && ops.getTrack(tl, x.track).kind === 'audio') { if (prevClip(tl, x)) (x.audio ??= {}).fadeIn = Math.max(1, x.audio?.fadeIn ?? 0); if (nextClip(tl, x)) (x.audio ??= {}).fadeOut = Math.max(1, x.audio?.fadeOut ?? 0) } }
 
 // ——— Étalonnage
-const W4 = z.any().describe('[r, v, b, maître], neutre 0, réglages fins de l’ordre de ±0.02 à ±0.15')
-const NodeShape = z.object({ name: z.string(), on: z.boolean(), mix: z.any(), exposure: animatable('Diaphs.'), temp: animatable('-100 froid à 100 chaud.'), tint: animatable('-100 vert à 100 magenta.'), contrast: animatable('1 = neutre.'), pivot: z.any(), sat: animatable('1 = neutre.'), vib: animatable('-1 à 1.'), hue: animatable('Degrés.'), shadows: animatable('-1 à 1.'), highlights: animatable('-1 à 1.'), lift: W4, gamma: W4, gain: W4, offset: W4,
-  curves: z.object({ m: z.any(), r: z.any(), g: z.any(), b: z.any(), hh: z.any(), hs: z.any(), hl: z.any(), ls: z.any(), ss: z.any() }).partial().nullable().describe('Points [[x,y]…] de 0 à 1. m/r/g/b : tons. hh/hs/hl : teinte→teinte/saturation/luminance, ls : luminance→saturation, ss : saturation→saturation ; pour ces cinq-là 0,5 = neutre. Teintes : 0 rouge, .17 jaune, .33 vert, .5 cyan, .67 bleu, .83 magenta. Peau ≈ 0.05.'),
+const W4 = animatable('[r, v, b, maître], neutre 0, réglages fins de l’ordre de ±0.02 à ±0.15.', wheel)
+const NodeShape = z.object({ name: z.string(), on: z.boolean(), mix: animatable('Dosage 0-1.'), exposure: animatable('Diaphs.'), temp: animatable('-100 froid à 100 chaud.'), tint: animatable('-100 vert à 100 magenta.'), contrast: animatable('1 = neutre.'), pivot: animatable('Pivot du contraste.'), sat: animatable('1 = neutre.'), vib: animatable('-1 à 1.'), hue: animatable('Degrés.'), shadows: animatable('-1 à 1.'), highlights: animatable('-1 à 1.'), lift: W4, gamma: W4, gain: W4, offset: W4,
+  curves: z.object({ m: Curve, r: Curve, g: Curve, b: Curve, hh: Curve, hs: Curve, hl: Curve, ls: Curve, ss: Curve }).partial().nullable().describe('Points [[x,y]…] de 0 à 1. m/r/g/b : tons. hh/hs/hl : teinte→teinte/saturation/luminance, ls : luminance→saturation, ss : saturation→saturation ; pour ces cinq-là 0,5 = neutre. Teintes : 0 rouge, .17 jaune, .33 vert, .5 cyan, .67 bleu, .83 magenta. Peau ≈ 0.05.'),
   key: z.object({ on: z.boolean(), h: z.tuple([z.number(), z.number(), z.number()]).describe('[centre, largeur, douceur] 0-1'), s: z.tuple([z.number(), z.number(), z.number()]).describe('[bas, haut, douceur]'), l: z.tuple([z.number(), z.number(), z.number()]), invert: z.boolean().optional(), show: z.boolean().optional() }).nullable().describe('Qualificateur HSL : limite le nœud à une couleur.'), mask: z.any().describe('Fenêtre : voir set_mask'), lut: z.object({ path: z.string(), mix: z.number().optional(), space: z.enum(['rec709', 'acescct', 'source']).optional().describe('source = LUT caméra log→709') }).nullable() }).partial()
 const nodeOf = (x: Clip | Timeline, k?: string | number): GradeNode => {
   const g: Grade = (x.grade ??= { nodes: [] })
@@ -166,7 +192,7 @@ cmd('grade', a => a.new_node ? `Nœud « ${a.new_node} »` : 'Étalonner', "Règ
   for (const x of new Set(targets)) {
     let n: GradeNode; if (a.new_node) { n = { id: uid('n'), name: a.new_node, on: true }; (x.grade ??= { nodes: [] }).nodes.push(n) } else n = nodeOf(x, a.node)
     const s: any = { ...a.set }; if (s.curves && n.curves) s.curves = merge({ ...n.curves }, s.curves); for (const k of ['lift', 'gamma', 'gain', 'offset']) if (Array.isArray(s[k])) { while (s[k].length < 4) s[k].push(0) } else if (typeof s[k] === 'number') s[k] = [0, 0, 0, s[k]]
-    if (s.lut) s.lut = { ...s.lut }; merge(n, s); if (a.rolloff !== undefined) x.grade!.rolloff = a.rolloff; out.push({ target: x.id, node: n.id })
+    if (s.lut) s.lut = { ...s.lut }; if (s.mask) s.mask = checkMask(c.p, s.mask); merge(n, s); if (a.rolloff !== undefined) x.grade!.rolloff = a.rolloff; out.push({ target: x.id, node: n.id })
   }
   return out
 })
@@ -182,18 +208,22 @@ cmd('apply_look', a => `Appliquer le look ${a.look}`, `Ajoute un look à la suit
 // ——— Effets, masques, suivi
 export function checkParams(p: Project, type: string, params: Record<string, any>) {
   const d = effectDef(type)?.params ?? p.shaders[type]?.params ?? ops.err(`Effet inconnu : ${type}. Voir list_effects.`)
-  for (const [k, v] of Object.entries(params)) { const q = d.find(x => x.id === k); if (!q && k !== 'tracker') ops.err(`« ${k} » n'existe pas pour ${type}. Paramètres : ${d.map(x => x.id).join(', ')}.`); if (q?.type === 'enum' && typeof v === 'string' && !q.opts!.includes(v)) ops.err(`${k} : valeurs possibles ${q.opts!.join(', ')}.`); if (q?.type === 'float' && typeof v === 'number') params[k] = clamp(v, q.min, q.max) }
+  for (const [k, v] of Object.entries(params)) { const q = d.find(x => x.id === k); if (!q && k !== 'tracker') ops.err(`« ${k} » n'existe pas pour ${type}. Paramètres : ${d.map(x => x.id).join(', ')}.`); if (q?.type === 'enum' && typeof v === 'string' && !q.opts!.includes(v)) ops.err(`${k} : valeurs possibles ${q.opts!.join(', ')}.`); if (!q || v === null) continue
+    try { params[k] = q.type === 'float' || q.type === 'angle' ? animated(v, x => clamp(num(x), q.min ?? -Infinity, q.max ?? Infinity)) : q.type === 'point' ? animated(v, list(2)) : q.type === 'bool' ? animated(v, x => x === true || x === 1 || x === 'true') : q.type === 'color' ? animated(v, colour) : v } catch (e: any) { ops.err(`${k} : ${e.message}.`) } }
   return params
 }
-cmd('add_effect', a => `Effet ${effectDef(a.type)?.label ?? a.type}`, 'Ajoute un effet à un ou plusieurs plans. list_effects donne la bibliothèque et les paramètres. Un masque peut limiter l’effet.', { clips: z.array(z.string()).optional(), type: z.string(), params: z.record(z.string(), z.any()).default({}), mask: z.any().optional(), mix: z.any().optional(), index: z.number().int().optional() }, (c, a) => {
+cmd('add_effect', a => `Effet ${effectDef(a.type)?.label ?? a.type}`, 'Ajoute un effet à un ou plusieurs plans. list_effects donne la bibliothèque et les paramètres. Un masque peut limiter l’effet.', { clips: z.array(z.string()).optional(), type: z.string(), params: z.record(z.string(), z.any()).default({}), mask: z.any().optional(), mix: animatable('Dosage 0-1.').optional(), index: z.number().int().optional() }, (c, a) => {
   const out = []; for (const i of new Set(sel(c, a.clips).map(i => vis(c, i).id))) { const x = c.tl.clips[i], e: Effect = { id: uid('e'), type: a.type, on: true, params: checkParams(c.p, a.type, { ...a.params }), mask: a.mask && checkMask(c.p, a.mask), mix: a.mix }; const f = (x.fx ??= []); a.index === undefined ? f.push(e) : f.splice(a.index, 0, e); out.push({ clip: i, effect: e.id }) } return out
 })
-cmd('update_effect', 'Régler l’effet', 'Modifie les paramètres, le masque, le dosage (mix) ou l’activation d’un effet.', { clip: z.string(), effect: z.string(), params: z.record(z.string(), z.any()).optional(), on: z.boolean().optional(), mix: z.any().optional(), mask: z.any().optional() }, (c, a) => { const e = vis(c, a.clip).fx?.find(e => e.id === a.effect || e.type === a.effect) ?? ops.err('Effet introuvable sur ce plan.'); if (a.params) merge(e.params, checkParams(c.p, e.type, a.params)); if (a.on !== undefined) e.on = a.on; if (a.mix !== undefined) e.mix = a.mix; if (a.mask !== undefined) e.mask = a.mask ? checkMask(c.p, a.mask) : undefined })
+cmd('update_effect', 'Régler l’effet', 'Modifie les paramètres, le masque, le dosage (mix) ou l’activation d’un effet.', { clip: z.string(), effect: z.string(), params: z.record(z.string(), z.any()).optional(), on: z.boolean().optional(), mix: animatable('Dosage 0-1.').optional(), mask: z.any().optional() }, (c, a) => { const e = vis(c, a.clip).fx?.find(e => e.id === a.effect || e.type === a.effect) ?? ops.err('Effet introuvable sur ce plan.'); if (a.params) merge(e.params, checkParams(c.p, e.type, a.params)); if (a.on !== undefined) e.on = a.on; if (a.mix !== undefined) e.mix = a.mix; if (a.mask !== undefined) e.mask = a.mask ? checkMask(c.p, a.mask) : undefined })
 cmd('remove_effects', 'Retirer des effets', 'Retire des effets d’un plan (tous par défaut).', { clip: z.string(), effects: z.array(z.string()).optional() }, (c, a) => { const x = vis(c, a.clip); x.fx = a.effects ? x.fx?.filter(e => !a.effects!.includes(e.id) && !a.effects!.includes(e.type)) : [] })
 const checkMask = (p: Project, m: any): Mask => {
+  if (typeof m !== 'object' || (m.shapes && !Array.isArray(m.shapes))) ops.err('Masque : {shapes:[…], matte, tracker, invert, grow, feather}.')
   const o: Mask = { ...m, shapes: m.shapes ?? [] }
   if (o.matte && !p.mattes[o.matte]) ops.err(`Matte inconnu : ${o.matte}`); if (o.tracker && !p.trackers[o.tracker]) ops.err(`Tracker inconnu : ${o.tracker}`)
-  for (const s of o.shapes) if (!['ellipse', 'rect', 'poly', 'gradient'].includes(s.type)) ops.err('Forme de masque : ellipse, rect, poly ou gradient.'); return o
+  for (const s of o.shapes) if (!['ellipse', 'rect', 'poly', 'gradient'].includes(s.type)) ops.err('Forme de masque : ellipse, rect, poly ou gradient.')
+  try { o.shapes = o.shapes.map(s => { const q: any = { ...s }; for (const k of ['x', 'y', 'w', 'h', 'rot', 'soft']) if (q[k] !== undefined) q[k] = animated(q[k], num); if (q.pts) q.pts = Array.isArray(q.pts) && Array.isArray(q.pts[0]) ? points(q.pts) : animated(q.pts, points); if (q.type === 'poly' && !q.pts) throw new Error('poly veut pts'); return q }) } catch (e: any) { ops.err(`Masque : ${e.message}.`) }
+  return o
 }
 cmd('set_mask', 'Poser un masque', `Masque un plan entier (target "clip"), un effet ("fx:<id>") ou un nœud d'étalonnage ("grade:<id>"). mask = {shapes:[{type, x, y, w, h, rot, soft, pts, op}], matte, tracker, invert, grow, feather}. Coordonnées 0-1, origine en haut à gauche ; w/h sont des demi-axes ; gradient va de (x,y) opaque à (w,h) transparent ; poly prend pts [[x,y],…]. matte vient de segment_object, tracker de track_motion : le masque suit alors le sujet. mask null retire.`, { clip: z.string(), target: z.string().default('clip'), mask: z.any() }, (c, a) => {
   const x = vis(c, a.clip), [k, id] = a.target.split(':'), m = a.mask ? checkMask(c.p, a.mask) : undefined

@@ -27,6 +27,9 @@ export const useStore = create<UI>(() => ({
   agent: { id: '', state: 'off', options: [], list: [] }, asks: [], toast: null, settings: { keys: {}, recent: [] }, boot: null, dialog: null, mediaSel: [], voice: { state: 'off', level: 0 }, picks: [],
 }))
 export const get = useStore.getState, set = useStore.setState
+/** Chaque page retrouve l'onglet qu'on y avait laissé, sinon le sien. */
+const tabOf: Partial<Record<Page, string>> = { effets: 'effets', son: 'mixage', livraison: 'export' }
+useStore.subscribe((s, o) => { if (s.page !== o.page && s.tab === o.tab) { const t = tabOf[s.page] ?? 'medias'; tabOf[o.page] = o.tab; if (t !== s.tab) set({ tab: t }) } })
 export const tlOf = (s: UI = get()): Timeline => active(s.project)
 export const toast = (text: string, bad = false) => set({ toast: { text, bad, at: Date.now() } })
 export const attempt = async <T>(f: () => T | Promise<T>): Promise<T | undefined> => { try { return await f() } catch (e: any) { toast(e?.issues ? e.issues.map((i: any) => i.message).join(' ') : e?.message ?? String(e), true) } }

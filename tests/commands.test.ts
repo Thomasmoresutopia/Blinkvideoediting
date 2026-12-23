@@ -41,6 +41,13 @@ describe('montage', () => {
   it('refuse un effet ou un paramètre inconnu avec un message utile', () => {
     const { run } = setup(); const r = run('add_clips', { clips: [{ media: 'w' }] }); expect(() => run('add_effect', { clips: [r.clips[0].id], type: 'blur', params: { rayon: 3 } })).toThrow(/radius/)
   })
+  it('redresse les valeurs approximatives et refuse les autres avant le rendu', () => {
+    const { run, tl } = setup(); const id = run('add_clips', { clips: [{ media: 'w' }] }).clips[0].id, n = () => tl().clips[id].grade!.nodes[0] as any
+    run('grade', { clips: [id], set: { lift: { r: -0.01, b: 0.02 }, gain: [0.1, 0, 0], exposure: '0.5', temp: [{ t: 10, v: 5 }, { t: 0, v: 1, ease: 'in' }] } })
+    expect(n().lift).toEqual([-0.01, 0, 0.02, 0]); expect(n().gain).toEqual([0.1, 0, 0, 0]); expect(n().exposure).toBe(0.5); expect(n().temp).toEqual({ k: [{ t: 0, v: 1, e: 'in' }, { t: 10, v: 5 }] })
+    for (const set of [{ lift: 'fort' }, { exposure: {} }, { curves: { m: [0, 1] } }, { temp: { k: [{ v: 1 }] } }, { mask: { shapes: [{ type: 'poly' }] } }]) expect(() => run('grade', { clips: [id], set })).toThrow()
+    run('add_effect', { clips: [id], type: 'blur', params: { radius: '1e9' } }); expect(typeof (tl().clips[id].fx![0].params as any).radius).toBe('number'); expect(() => run('set_keyframes', { clip: id, param: 'fx.blur.radius', keys: [{ t: 0, v: 'x' }] })).toThrow(/nombre/)
+  })
   it('sous-titre à partir du texte', () => {
     const { p, run, tl } = setup(); p.media.v.transcript = { language: 'fr', model: 'x', segments: [{ t: 1, d: 3, text: 'Bonjour à tous. On commence.', words: [['Bonjour', 1], ['à', 1.5], ['tous.', 1.7], ['On', 3], ['commence.', 3.3]].map(([w, t]) => ({ w: w as string, t: t as number, d: 0.3 })) }] }
     run('add_clips', { clips: [{ media: 'v', in: 1, out: 5 }] }); expect(run('add_subtitles').subtitles).toBe(2); expect(Object.values(tl().clips).filter(c => c.title).map(c => c.title!.text)).toEqual(['Bonjour à tous.', 'On commence.'])
