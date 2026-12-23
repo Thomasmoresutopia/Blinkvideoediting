@@ -17,7 +17,7 @@ export function load(size: string, onP: (f: number, m?: string) => void = () => 
   p = (async () => {
     const { pipeline, env } = await import('@huggingface/transformers'); env.cacheDir = dir; env.allowLocalModels = false
     const got = new Map<string, number>(), progress_callback = (e: any) => { if (e.status === 'progress') { got.set(e.file, e.loaded); onP(Math.min(0.98, [...got.values()].reduce((a, b) => a + b, 0) / (S.mb * 1e6)), `Téléchargement : reconnaissance vocale (${S.label.toLowerCase()})`) } }
-    const mk = (device: any, dtype: any) => pipeline('automatic-speech-recognition', S.repo, { revision: S.rev, device, dtype, progress_callback, session_options: { enableMemPattern: false, enableCpuMemArena: false } })
+    const mk = (device: any, dtype: any) => pipeline('automatic-speech-recognition', S.repo, { revision: S.rev, device, dtype, progress_callback, session_options: { enableMemPattern: false } })
     if (process.env.CONTRECHAMP_EP !== 'cpu') try { return await mk('webgpu', size === 'turbo' ? { encoder_model: 'q4', decoder_model_merged: 'q4' } : { encoder_model: 'fp32', decoder_model_merged: 'q4' }) } catch { /* pas de GPU */ }
     return mk('cpu', size === 'turbo' ? 'q4' : 'q8')
   })(); pipes.set(size, p); p.catch(() => pipes.delete(size)); return p

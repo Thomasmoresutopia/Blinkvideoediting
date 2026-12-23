@@ -58,12 +58,15 @@ export const askSpend = async (title: string, detail: string) => (await pushAsk(
 
 // ——— Appels d'outils, de l'agent intégré ou d'un client MCP externe
 const live = new Map<number, AbortController>()
+/** Certains agents abandonnent un outil au bout d'une minute : au-delà de 45 s on rend la main, et wait_job reprend l'attente. */
+const late = new Map<string, Promise<any>>(), SOON = 45000
+const soon = (p: Promise<any>) => Promise.race([p, new Promise<null>(r => setTimeout(() => r(null), SOON))])
 native?.on.toolAbort((id: number) => live.get(id)?.abort())
 native?.on.tool(async (id: number, name: string, args: any, source: string) => {
   let turn = running; if (source !== 'agent' || !turn) { if (!external || Date.now() - external.at > 45000) { const t: Turn = { id: uid('q'), ask: 'Agent externe', by: 'externe', at: Date.now(), items: [], status: 'done', before: get().project, touched: [] }; external = { id: t.id, at: Date.now() }; set(s => ({ turns: [...s.turns, t] })) } external.at = Date.now(); turn = external.id } else external = null
   const c = new AbortController(); live.set(id, c); const key = 'o' + id, lab = LABEL[name], T = turn; if (lab) item(T, { type: 'tool', id: key, label: lab, status: 'run' })
   const cx: RunCtx = { turn: T, signal: c.signal, see: (label, img) => patchTurn(T, t => ({ items: [...t.items.filter(x => !(x.type === 'tool' && x.id === key)), { type: 'see', label, img }] })), file: (path, label) => item(T, { type: 'file', path, label }), ask: askSpend }
-  const r = await runTool(name, args, cx); live.delete(id); if (lab) patchTurn(T, t => ({ items: t.items.map(x => x.type === 'tool' && x.id === key ? { ...x, status: r.isError ? 'error' : 'done', detail: r.isError ? r.content[0].text : undefined } : x) })); call('tool.done', id, r).catch(() => {})
+  const wait = name === 'wait_job', full = wait ? late.get(args?.job) ?? Promise.resolve({ isError: true, content: [{ type: 'text', text: 'Calcul inconnu ou déjà livré.' }] }) : runTool(name, args, cx); full.finally(() => live.delete(id)); let r = await soon(full); if (!r) { const job = wait ? args.job : 'j' + id; late.set(job, full); full.finally(() => setTimeout(() => late.delete(job), 600000)); full.then(r => lab && patchTurn(T, t => ({ items: t.items.map(x => x.type === 'tool' && x.id === key ? { ...x, status: r.isError ? 'error' : 'done' } : x) }))); r = { content: [{ type: 'text', text: JSON.stringify({ running: true, job, progress: Object.values(get().jobs).filter(j => j.state === 'run').map(j => `${j.label} : ${Math.round(j.progress * 100)} %`), note: 'Le calcul continue. Appelle wait_job avec ce numéro pour attendre le résultat ; tu peux monter autre chose entre-temps.' }) }] }; call('tool.done', id, r).catch(() => {}); return } if (lab) patchTurn(T, t => ({ items: t.items.map(x => x.type === 'tool' && x.id === key ? { ...x, status: r.isError ? 'error' : 'done', detail: r.isError ? r.content[0].text : undefined } : x) })); call('tool.done', id, r).catch(() => {})
 })
 export const registerTools = () => call('tools.register', toolDefs()).catch(e => toast(e.message, true))
 void turnEntries
