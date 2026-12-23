@@ -1,0 +1,12 @@
+export interface Format { id: string; label: string; ext: string; doc: string; alpha?: boolean; hdr?: boolean; audio?: 'aac' | 'pcm' | 'none' | 'only' }
+export const FORMATS: Format[] = [
+  { id: 'h264', label: 'H.264', ext: 'mp4', doc: 'Web, clients, réseaux sociaux', audio: 'aac' },
+  { id: 'h265', label: 'H.265 10 bits', ext: 'mp4', doc: 'Web haute qualité et HDR', hdr: true, audio: 'aac' },
+  { id: 'prores422hq', label: 'ProRes 422 HQ', ext: 'mov', doc: 'Master, diffusion', hdr: true, audio: 'pcm' },
+  { id: 'prores4444', label: 'ProRes 4444', ext: 'mov', doc: 'Master avec transparence', alpha: true, hdr: true, audio: 'pcm' },
+  { id: 'dnxhr', label: 'DNxHR HQX', ext: 'mov', doc: 'Master pour Avid', hdr: true, audio: 'pcm' },
+  { id: 'png', label: 'Suite PNG 16 bits', ext: 'png', doc: 'Échange VFX', alpha: true, hdr: true, audio: 'none' },
+  { id: 'gif', label: 'GIF', ext: 'gif', doc: 'Aperçu animé', audio: 'none' },
+  { id: 'wav', label: 'WAV 24 bits', ext: 'wav', doc: 'Mixage seul', audio: 'only' },
+]
+export interface ExportOpts { timeline: string; format: string; out: string; from?: number; to?: number; scale?: number; quality?: 'haute' | 'moyenne' | 'légère'; loudness?: number | null; alpha?: boolean }

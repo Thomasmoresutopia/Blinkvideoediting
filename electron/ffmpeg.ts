@@ -1,0 +1,145 @@
+// Tout ce qui passe par FFmpeg : analyse des fichiers, médias optimisés, son, mesures.
+import { spawn, type ChildProcess } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import crypto from 'node:crypto'
+import type { InputSpace, Media, MediaAnalysis } from '../src/core/types'
+
+let FF = 'ffmpeg', CACHE = '.cache'
+export const configure = (ffmpeg: string, cache: string) => { FF = ffmpeg; CACHE = cache; fs.mkdirSync(cache, { recursive: true }) }
+export const ffmpegPath = () => FF
+export const cacheDir = () => CACHE
+
+const live = new Set<ChildProcess>()
+export const killAll = () => { for (const c of live) c.kill('SIGKILL') }
+export interface RunOpts { onProgress?: (sec: number) => void; onStdout?: (b: Buffer) => void; signal?: AbortSignal; input?: Buffer }
+/** Lance FFmpeg et renvoie sa sortie d'erreur ; rejette avec un message court et lisible. */
+export function run(args: string[], o: RunOpts = {}): Promise<string> {
+  return new Promise((ok, no) => {
+    const c = spawn(FF, ['-hide_banner', '-nostdin', ...(o.onProgress ? ['-progress', 'pipe:2', '-nostats'] : []), ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); live.add(c)
+    let err = ''; const stop = () => c.kill('SIGKILL'); o.signal?.addEventListener('abort', stop, { once: true })
+    c.stdout!.on('data', d => o.onStdout?.(d))
+    c.stderr!.on('data', d => { const s = d.toString(); err = (err + s).slice(-400000); if (o.onProgress) for (const m of s.matchAll(/out_time_us=(\d+)/g)) o.onProgress(+m[1] / 1e6) })
+    c.on('error', e => { live.delete(c); no(e) })
+    c.on('close', code => { live.delete(c); o.signal?.removeEventListener('abort', stop); if (o.signal?.aborted) no(new Error('Annulé')); else if (code) no(new Error('FFmpeg : ' + (err.split('\n').filter(l => l.trim() && !/^(frame|out_time|bitrate|speed|progress|total_size|dup|drop|fps|stream)/.test(l)).slice(-3).join(' ') || `code ${code}`))); else ok(err) })
+  })
+}
+
+export interface Probe { duration: number; video?: { codec: string; pix: string; width: number; height: number; fps: number; vfr: boolean; rotation: number; tags: NonNullable<Media['colorTags']>; bits: number; alpha: boolean; still: boolean; interlaced: boolean }; audio?: { codec: string; rate: number; channels: string }; raw: string }
+const IMG = /\.(png|jpe?g|webp|bmp|tiff?|heic|heif|avif|exr|dpx|tga|psd|jxl|hdr|cr2|nef|arw|dng)$/i
+export const BROWSER_IMG = /\.(png|jpe?g|webp|bmp|avif)$/i
+export async function probe(file: string): Promise<Probe> {
+  if (!fs.existsSync(file)) throw new Error(`Fichier introuvable : ${file}`)
+  const raw = await new Promise<string>((ok, no) => { const c = spawn(FF, ['-hide_banner', '-nostdin', '-i', file], { windowsHide: true }); let e = ''; c.stderr.on('data', d => e += d); c.on('error', no); c.on('close', () => ok(e)) })
+  const d = raw.match(/Duration: (\d+):(\d+):([\d.]+)/), duration = d ? +d[1] * 3600 + +d[2] * 60 + +d[3] : 0, r: Probe = { duration, raw }
+  const vl = raw.split('\n').filter(l => /Stream #.*Video:/.test(l) && !/attached pic/.test(l))[0]
+  if (vl) {
+    const body = vl.split('Video: ')[1], codec = body.match(/^(\w+)/)![1], pm = body.match(/, (\w+)(?:\(([^)]*)\))?(?:, |$)/), pix = pm?.[1] ?? '', tg = (pm?.[2] ?? '').split(/,\s*/), sz = body.match(/, (\d{2,5})x(\d{2,5})/), sar = body.match(/SAR (\d+):(\d+)/)
+    let w = +(sz?.[1] ?? 0), h = +(sz?.[2] ?? 0); if (sar && +sar[1] && +sar[2] && sar[1] !== sar[2]) w = Math.round(w * +sar[1] / +sar[2] / 2) * 2
+    const num = (x?: string) => { if (!x) return 0; const v = parseFloat(x) * (/k$/.test(x) ? 1000 : 1); return Math.abs(v - 23.98) < 0.01 ? 24000 / 1001 : Math.abs(v - 29.97) < 0.01 ? 30000 / 1001 : Math.abs(v - 59.94) < 0.01 ? 60000 / 1001 : Math.abs(v - 119.88) < 0.01 ? 120000 / 1001 : v }
+    const fps = num(body.match(/([\d.]+k?) fps/)?.[1]), tbr = num(body.match(/([\d.]+k?) tbr/)?.[1]), rot = Math.round(+(raw.match(/rotation of (-?[\d.]+) degrees/)?.[1] ?? 0)), rotation = ((-rot % 360) + 360) % 360
+    if (rotation % 180) [w, h] = [h, w]
+    const tags: any = {}; for (const t of tg) { if (t === 'tv' || t === 'pc') tags.range = t; else if (t.includes('/')) [tags.matrix, tags.primaries, tags.transfer] = t.split('/'); else if (/^(bt|smpte|arib|iec)/.test(t)) tags.matrix = tags.primaries = tags.transfer = t }
+    const bits = +(pix.match(/p(9|10|12|14|16)(le|be)?$/)?.[1] ?? (/48|64/.test(pix) ? 16 : /f32|f16/.test(pix) ? 32 : /^(p010|v210|y210)/.test(pix) ? 10 : 8))
+    const f = fps && fps < 240 ? fps : tbr && tbr < 240 ? tbr : 25
+    r.video = { codec, pix, width: w, height: h, fps: f, vfr: !!(fps && tbr && Math.abs(fps - tbr) / tbr > 0.002), rotation, tags, bits, alpha: /^(yuva|rgba|argb|bgra|abgr|gbrap|ya\d|pal8)/.test(pix), still: IMG.test(file) || (!duration && codec !== 'gif'), interlaced: /top first|bottom first|(top|bottom) coded/.test(body) }
+  }
+  const al = raw.split('\n').find(l => /Stream #.*Audio:/.test(l)); if (al) { const b = al.split('Audio: ')[1]; r.audio = { codec: b.match(/^(\w+)/)![1], rate: +(b.match(/(\d+) Hz/)?.[1] ?? 48000), channels: b.match(/Hz, ([^,]+)/)?.[1] ?? 'stereo' } }
+  if (!r.video && !r.audio) throw new Error(`Format non reconnu : ${path.basename(file)}`)
+  return r
+}
+/** Devine le profil d'entrée : balises HDR, sinon métadonnées de caméra présentes dans le fichier. */
+export function guessSpace(file: string, p: Probe): InputSpace {
+  const t = p.video?.tags; if (t?.transfer === 'smpte2084') return 'pq'; if (t?.transfer === 'arib-std-b67') return 'hlg'; if (t?.transfer === 'linear') return 'linear'
+  if (p.video?.still) return /\.(exr|hdr)$/i.test(file) ? 'linear' : 'rec709'
+  try {
+    const fd = fs.openSync(file, 'r'), size = fs.fstatSync(fd).size, n = Math.min(size, 1 << 19), a = Buffer.alloc(n), b = Buffer.alloc(n); fs.readSync(fd, a, 0, n, 0); fs.readSync(fd, b, 0, n, Math.max(0, size - n)); fs.closeSync(fd)
+    const s = a.toString('latin1') + b.toString('latin1') + p.raw
+    for (const [re, sp] of [[/s-?log3/i, 'slog3'], [/V-?Log/, 'vlog'], [/apple[ -]?log/i, 'applelog'], [/LogC4|ARRI LogC4/i, 'logc4'], [/LOG-?C(?!4)/, 'logc3'], [/Canon ?Log ?3|C-?Log3/i, 'clog3'], [/Log3G10/i, 'log3g10'], [/Blackmagic (Design )?Film|bmdfilm/i, 'bmdfilm5'], [/F-?Log2/i, 'flog2'], [/N-?Log\b/, 'nlog'], [/D-?Log\b(?! ?M)/, 'dlog']] as [RegExp, InputSpace][]) if (re.test(s)) return sp
+  } catch { /* fichier illisible par morceaux : on garde Rec.709 */ }
+  return 'rec709'
+}
+const id = (file: string, tag: string) => { const s = fs.statSync(file); return crypto.createHash('sha1').update(`${file}|${s.size}|${s.mtimeMs}|${tag}`).digest('hex').slice(0, 16) }
+export const cached = (file: string, tag: string, ext: string) => path.join(CACHE, id(file, tag) + '-' + tag.replace(/[^\w.-]/g, '_').slice(0, 40) + ext)
+/** Écrit d'abord dans un fichier temporaire : un cache interrompu n'est jamais pris pour un cache complet. */
+export async function once(out: string, make: (tmp: string) => Promise<any>) { if (fs.existsSync(out)) return out; const tmp = out.replace(/(\.\w+)$/, `.${process.pid}.${Math.random().toString(36).slice(2, 7)}.part$1`); try { await make(tmp); fs.renameSync(tmp, out) } catch (e) { fs.rmSync(tmp, { force: true }); throw e } return out }
+
+type Vid = NonNullable<Probe['video']>
+export const matrixOf = (t: Media['colorTags'], h: number) => { const m = t?.matrix; return m === 'bt709' ? 'bt709' : m?.startsWith('bt2020') ? 'bt2020' : m === 'smpte170m' || m === 'bt470bg' || m === 'bt601' ? 'bt601' : h >= 720 ? 'bt709' : 'bt601' }
+const inRange = (t: Media['colorTags'], pix = '') => t?.range === 'pc' || /^yuvj/.test(pix) ? 'pc' : 'tv'
+
+export async function describe(file: string, mid: string): Promise<Media> {
+  const p = await probe(file), v = p.video, st = fs.statSync(file)
+  const kind = v ? (v.still ? 'image' : 'video') : 'audio'
+  return { id: mid, name: path.basename(file), kind, path: file, duration: kind === 'image' ? 0 : p.duration, width: v?.width ?? 0, height: v?.height ?? 0, fps: kind === 'video' ? v!.fps : 0, vfr: v?.vfr, rotation: 0, hasAudio: !!p.audio && kind !== 'image', hasAlpha: v?.alpha, codec: v?.codec ?? p.audio!.codec, audioCodec: p.audio?.codec, bitDepth: v?.bits ?? 0, colorTags: v?.tags, space: v ? guessSpace(file, p) : 'rec709', size: st.size, status: 'pending' }
+}
+/** Lisible tel quel par le décodeur matériel, sans perte de fidélité des couleurs ? */
+export const direct = (m: Media, p: Probe) => !!p.video && p.video.codec === 'h264' && p.video.pix === 'yuv420p' && !p.video.rotation && !p.video.vfr && !p.video.interlaced && m.height <= 1200 && matrixOf(m.colorTags, m.height) === 'bt709' && /\.(mp4|mov|m4v)$/i.test(m.path)
+
+const scaleArgs = (m: Media, pix: string) => `in_color_matrix=${matrixOf(m.colorTags, m.height)}:in_range=${inRange(m.colorTags, pix)}`
+export async function proxy(m: Media, onP: (f: number) => void, signal?: AbortSignal): Promise<string> {
+  const p = await probe(m.path), v = p.video!, k = Math.min(1, 1920 / m.width, 1088 / m.height), w = Math.round(m.width * k / 2) * 2, h = Math.round(m.height * k / 2) * 2
+  const sc = `scale=${w}:${h}:flags=bicubic+accurate_rnd+full_chroma_int:${/^(rgb|bgr|gbr|argb|abgr|pal|gray)/.test(v.pix) ? '' : scaleArgs(m, v.pix) + ':'}out_color_matrix=bt709:out_range=tv,setsar=1`
+  const base = `${v.interlaced ? 'bwdif=mode=send_frame,' : ''}fps=${rat(m.fps)}:start_time=0`
+  const vf = v.alpha ? `[0:v:0]${base},format=${v.bits > 8 ? 'gbrap16le' : 'gbrap'},split[a][b];[b]alphaextract,scale=${w}:${h},format=yuv420p[al];[a]${sc.replace(scaleArgs(m, v.pix) + ':', '')},format=yuv420p[c];[c][al]vstack[o]` : `[0:v:0]${base},${sc},format=yuv420p[o]`
+  return once(cached(m.path, 'proxy4', '.mp4'), t => run(['-y', '-i', m.path, '-filter_complex', vf, '-map', '[o]', '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-g', '12', '-bf', '0', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv', '-movflags', '+faststart', t], { onProgress: s => onP(Math.min(1, s / m.duration)), signal }))
+}
+export const rat = (f: number) => { for (const [a, b] of [[24000, 1001], [30000, 1001], [60000, 1001], [120000, 1001]]) if (Math.abs(f - a / b) < 0.005) return `${a}/${b}`; return String(+f.toFixed(4)) }
+export const still = (m: Media) => BROWSER_IMG.test(m.path) && m.width <= 8192 && m.height <= 8192 ? Promise.resolve(m.path) : once(cached(m.path, 'still', '.png'), t => run(['-y', '-i', m.path, '-frames:v', '1', '-vf', `scale='min(8192,iw)':-2`, t]))
+/** PCM flottant 48 kHz stéréo entrelacé, sans en-tête. */
+export const pcm = (file: string, filter?: string) => once(cached(file, 'pcm' + (filter ?? ''), '.f32'), t => run(['-y', '-i', file, '-vn', '-map', '0:a:0', '-af', [filter, 'aresample=48000:async=1:first_pts=0'].filter(Boolean).join(','), '-ac', '2', '-ar', '48000', '-f', 'f32le', t]))
+export async function peaks(pcmFile: string): Promise<string> {
+  return once(pcmFile.replace(/\.f32$/, '.pk'), async t => {
+    const o: number[] = []; let mx = 0, n = 0, rest = Buffer.alloc(0)
+    for await (const c of fs.createReadStream(pcmFile, { highWaterMark: 1 << 20 })) { const b = Buffer.concat([rest, c as Buffer]), l = b.length - b.length % 8; for (let i = 0; i < l; i += 8) { const a = Math.max(Math.abs(b.readFloatLE(i)), Math.abs(b.readFloatLE(i + 4))); if (a > mx) mx = a; if (++n === 480) { o.push(Math.min(255, Math.round(Math.sqrt(mx) * 255))); mx = 0; n = 0 } } rest = b.subarray(l) }
+    fs.writeFileSync(t, Buffer.from(o))
+  })
+}
+export async function strip(m: Media, src: string): Promise<string> {
+  const n = Math.max(1, Math.min(120, Math.ceil(m.duration))), h = 80
+  return once(cached(m.path, 'strip3', '.jpg'), t => run(['-y', ...(m.kind === 'video' && m.duration > 600 ? ['-skip_frame', 'nokey'] : []), '-i', src, '-frames:v', '1', '-vf', `${m.kind === 'image' ? '' : `fps=${n}/${Math.max(0.04, m.duration).toFixed(3)}:round=down,`}${m.hasAlpha && src !== m.path ? 'crop=iw:ih/2:0:0,' : ''}scale=-2:${h},tile=${n}x1`, '-q:v', '4', t]))
+}
+export const stripCount = (d: number) => Math.max(1, Math.min(120, Math.ceil(d)))
+
+export async function analyze(m: Media, src: string): Promise<MediaAnalysis> {
+  const a: MediaAnalysis = {}, jobs: Promise<any>[] = []
+  if (m.kind === 'video') jobs.push(run(['-i', src, '-an', '-vf', `scale=320:-2,select='gt(scene,0.28)',metadata=print`, '-f', 'null', '-']).then(e => { const ts = [...e.matchAll(/pts_time:([\d.]+)/g)].map(x => +x[1]); a.scenes = ts.filter((t, i) => !i || t - ts[i - 1] > 0.15) }))
+  if (m.hasAudio) jobs.push(run(['-i', m.path, '-vn', '-af', 'silencedetect=noise=-36dB:d=0.3,ebur128=peak=true', '-f', 'null', '-']).then(e => {
+    const st = [...e.matchAll(/silence_start: (-?[\d.]+)/g)].map(x => Math.max(0, +x[1])), en = [...e.matchAll(/silence_end: ([\d.]+)/g)].map(x => +x[1]); a.silences = st.map((t, i) => ({ t, d: (en[i] ?? m.duration) - t }))
+    const s = e.slice(e.lastIndexOf('Summary')); a.loudness = { integrated: +(s.match(/I:\s+(-?[\d.]+)/)?.[1] ?? -70), range: +(s.match(/LRA:\s+([\d.]+)/)?.[1] ?? 0), peak: +(s.match(/Peak:\s+(-?[\d.]+)/)?.[1] ?? -70) }
+  }))
+  await Promise.all(jobs); return a
+}
+export async function loudnessOf(file: string) { const e = await run(['-i', file, '-af', 'ebur128=peak=true', '-f', 'null', '-']), s = e.slice(e.lastIndexOf('Summary')); return { integrated: +(s.match(/I:\s+(-?[\d.]+)/)?.[1] ?? -70), range: +(s.match(/LRA:\s+([\d.]+)/)?.[1] ?? 0), peak: +(s.match(/Peak:\s+(-?[\d.]+)/)?.[1] ?? -70) } }
+
+/** Lecture séquentielle d'images brutes, pour l'export et les analyses. */
+export class RawReader {
+  private c?: ChildProcess; private buf: Buffer[] = []; private have = 0; private idx = -1; private last?: Buffer; private wait?: () => void; private done = false; private err = ''
+  readonly size: number
+  constructor(private file: string, private fps: number, private w: number, private h: number, private fmt: 'rgba64le' | 'gray' | 'rgb24' | 'rgba', private vf: string, private bytes: number, private still = false) { this.size = w * h * bytes }
+  private start(i: number) {
+    this.close(); this.idx = i - 1; this.done = false; this.err = ''
+    // Recherche rapide puis cadence constante : l'image i est toujours celle affichée à i / fps. Le quart d'image de marge évite un arrondi défavorable.
+    const k = Math.max(0, i - Math.round(2 * this.fps)), args = this.still ? ['-i', this.file, '-frames:v', '1'] : [...(k > 0 ? ['-ss', ((k - 0.25) / this.fps).toFixed(6)] : []), '-i', this.file]
+    const trim = this.still ? '' : `fps=${rat(this.fps)}:start_time=0,trim=start_frame=${i - k},`
+    this.c = spawn(FF, ['-hide_banner', '-nostdin', '-loglevel', 'error', ...args, '-map', '0:v:0', '-an', '-vf', `${trim}${this.vf}format=${this.fmt}`, '-f', 'rawvideo', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); live.add(this.c); const c = this.c
+    c.stdout!.on('data', (d: Buffer) => { if (c !== this.c) return; this.buf.push(d); this.have += d.length; if (this.have > this.size * 4) c.stdout!.pause(); this.wait?.() })
+    c.stderr!.on('data', d => this.err += d); c.on('close', () => { live.delete(c); if (c === this.c) { this.done = true; this.wait?.() } })
+  }
+  async frame(i: number): Promise<Buffer | undefined> {
+    if (this.still) i = 0
+    if (i === this.idx && this.last) return this.last
+    if (!this.c || i <= this.idx || i > this.idx + this.fps * 3) this.start(i)
+    while (this.idx < i) {
+      while (this.have < this.size && !this.done) { this.c!.stdout!.resume(); await new Promise<void>(r => this.wait = r); this.wait = undefined }
+      if (this.have < this.size) { if (this.err && !this.last) throw new Error('Décodage : ' + this.err.slice(0, 200)); return this.last } // fin de fichier : dernière image tenue
+      const b = this.buf.length === 1 && this.buf[0].length === this.size ? this.buf[0] : Buffer.concat(this.buf); this.last = b.subarray(0, this.size); const r = b.subarray(this.size); this.buf = r.length ? [r] : []; this.have = r.length; this.idx++
+    }
+    return this.last
+  }
+  close() { const c = this.c; this.c = undefined; this.buf = []; this.have = 0; if (c) { c.stdout?.destroy(); c.kill('SIGKILL') } }
+}
+export function mediaReader(m: Pick<Media, 'path' | 'fps' | 'kind' | 'width' | 'height' | 'colorTags' | 'hasAlpha'>, pix: string, o: { w?: number; h?: number; fmt?: 'rgba64le' | 'gray' | 'rgb24' | 'rgba' } = {}) {
+  const w = o.w ?? m.width, h = o.h ?? m.height, fmt = o.fmt ?? 'rgba64le', yuv = !/^(rgb|bgr|gbr|argb|abgr|pal|gray|ya)/.test(pix)
+  return new RawReader(m.path, m.fps || 25, w, h, fmt, `scale=${w}:${h}:flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp${yuv ? ':' + scaleArgs(m as Media, pix) : ''}:out_range=pc,`, { rgba64le: 8, gray: 1, rgb24: 3, rgba: 4 }[fmt], m.kind === 'image')
+}
