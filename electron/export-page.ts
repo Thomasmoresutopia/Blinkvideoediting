@@ -33,19 +33,31 @@ class Source {
   }
   close() { this.readers.forEach(q => q.r.close()) }
 }
+/** Plafond des crêtes, en dB : garde la marge que réclame la compression AAC. */
+const CEILING = -1.7
 async function run(p: Project, o: ExportOpts, luts: Record<string, string>, prog: (f: number, m: string) => void, stopped: () => boolean) {
   const tl = p.timelines[o.timeline], fps = fpsOf(tl), from = Math.max(0, o.from ?? 0), to = Math.min(o.to ?? duration(tl), Math.max(duration(tl), 1)), n = to - from; if (n < 1) throw new Error('La timeline est vide.')
   const only = o.format === 'wav', silent = o.format === 'png' || o.format === 'gif', tmp = path.join(F.cacheDir(), `mix-${Date.now()}.f32`), partial = o.format === 'png' ? o.out : o.out.replace(/(\.\w+)$/, '.en-cours$1'); let hasAudio = false, vol = 0, loud: any
   fs.mkdirSync(path.dirname(o.out), { recursive: true })
   // Mieux vaut le dire tout de suite qu'au bout de deux heures : mixage temporaire plus une estimation large du fichier.
   { const need = (silent ? 0 : n / fps * 384e3) + n / fps * ({ h264: 2.5e6, h265: 2e6, prores422hq: 28e6, prores4444: 42e6, dnxhr: 28e6 } as Record<string, number>)[o.format]! * (o.scale ?? 1) ** 2 * tl.width * tl.height / 2.07e6 || 0; let free = Infinity; try { const d = fs.statfsSync(path.dirname(o.out)); free = d.bavail * d.bsize } catch { /* système sans mesure */ } if (free < need) throw new Error(`Il faut environ ${Math.ceil(need / 1e9)} Go libres pour cet export, il en reste ${(free / 1e9).toFixed(1)}. Choisissez un autre disque ou une qualité plus légère.`) }
+  const ain = ['-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', tmp], limit = `alimiter=limit=${10 ** (CEILING / 20)}:level=false:latency=true`
   if (!silent) {
     prog(0.01, 'Mixage'); const peaks = new Map<string, Uint8Array>(); for (const m of new Set(Object.values(tl.clips).map(c => p.media[c.media ?? '']))) if (m?.peaks && fs.existsSync(m.peaks)) peaks.set(m.id, fs.readFileSync(m.peaks)); const pcms = new Map<string, Promise<string>>(), fd = fs.openSync(tmp, 'w'), A = from / fps, B = to / fps
     const load = async (c: any, m: Media, at: number, len: number) => { const s = pcmSpec(p, c); let f = pcms.get(s.key); if (!f) pcms.set(s.key, f = F.pcm(m.path, pcmFilter(s.speed, s.denoise))); const h = fs.openSync(await f, 'r'), size = fs.fstatSync(h).size, k = Math.max(0, Math.min(len * 8, size - at * 8)), b = Buffer.alloc(len * 8); if (k) fs.readSync(h, b, 0, k, at * 8); fs.closeSync(h); return new Float32Array(b.buffer, b.byteOffset, len * 2) }
     let pk = 0; for (let t = A; t < B - 1e-6; t += 60) { if (stopped()) throw new Error('Annulé'); const [L, R] = await mixdown(p, tl, t, Math.min(B, t + 60), load, peaks), b = new Float32Array(L.length * 2); for (let i = 0; i < L.length; i++) { b[i * 2] = L[i]; b[i * 2 + 1] = R[i]; const a = Math.max(Math.abs(L[i]), Math.abs(R[i])); if (a > pk) pk = a } fs.writeSync(fd, Buffer.from(b.buffer)); prog(0.01 + 0.04 * (t - A) / (B - A), 'Mixage') } fs.closeSync(fd); hasAudio = pk > 1e-5
-    if (hasAudio) { const e = await F.run(['-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', tmp, '-af', 'ebur128=peak=true', '-f', 'null', '-']), s = e.slice(e.lastIndexOf('Summary')); loud = { integrated: +(s.match(/I:\s+(-?[\d.]+)/)?.[1] ?? -70), peak: +(s.match(/Peak:\s+(-?[\d.]+)/)?.[1] ?? -70) }; if (o.loudness != null && loud.integrated > -60) vol = Math.max(-30, Math.min(24, o.loudness - loud.integrated)) }
+    if (hasAudio) {
+      const meter = async (af: string) => { const e = await F.run([...ain, '-af', af + 'ebur128=peak=true:framelog=quiet', '-f', 'null', '-']), s = e.slice(e.lastIndexOf('Summary')), get = (r: RegExp) => +(s.match(r)?.[1] ?? -70); return { integrated: get(/I:\s+(-?[\d.]+)/), peak: get(/Peak:\s+(-?[\d.]+)/) } }
+      loud = await meter('')
+      if (o.loudness != null && loud.integrated > -60) {
+        vol = Math.max(-30, Math.min(24, o.loudness - loud.integrated))
+        // Le limiteur retient les crêtes et donc un peu de sonie : on remesure derrière lui, jusqu'à tomber sur la cible.
+        for (let i = 0; i < 4 && loud.peak + vol > CEILING && !stopped(); i++) { prog(0.05, 'Sonie'); const miss = o.loudness - (await meter(`volume=${vol.toFixed(2)}dB,${limit},`)).integrated; if (Math.abs(miss) < 0.15) break; vol = Math.min(24, vol + miss) }
+      }
+    }
   }
-  const ain = ['-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', tmp], af = ['-af', `volume=${vol.toFixed(2)}dB,alimiter=limit=0.82:level=false:latency=true`]
+  // Limiteur en suréchantillonnage : les crêtes entre deux échantillons comptent aussi, sinon le fichier compressé dépasse 0 dB à la lecture.
+  const af = ['-af', `volume=${vol.toFixed(2)}dB,aresample=192000,${limit},aresample=48000`]
   if (only) { if (!hasAudio) throw new Error('Aucun son dans la timeline.'); await F.run(['-y', ...ain, ...af, '-c:a', 'pcm_s24le', partial]); fs.renameSync(partial, o.out); fs.rmSync(tmp, { force: true }); return { file: o.out, duration: n / fps, loudness: loud && { before: loud.integrated, target: o.loudness } } }
 
   const cv = new OffscreenCanvas(16, 16), R = new Renderer(cv), g = R.gl, gl = g.gl; if (gl.getExtension('OES_texture_float_linear') && gl.getExtension('EXT_color_buffer_float')) g.depth = 'f32'

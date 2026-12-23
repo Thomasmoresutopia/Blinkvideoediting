@@ -1,12 +1,12 @@
 // De bout en bout, dans l'application réelle : le fichier exporté montre-t-il exactement ce que montre l'aperçu ?
 // Le rush porte un numéro d'image codé en bandes et une piste son ; le montage saute dans le fichier, superpose, fond et anime un long titre.
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { launch } from './app.mjs'
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-export-')), W = 640, H = 360, FF = process.env.FFMPEG ?? 'ffmpeg', src = path.join(dir, 'rush.mp4'), out = path.join(dir, 'film.mov')
-execFileSync(FF, ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', `color=black:s=${W}x${H}:r=30000/1001,format=gray,geq=lum='16+200*mod(floor(N/pow(2,floor(X/64))),2)*lt(Y,120)+gte(Y,120)*(60+X/8)'`, '-f', 'lavfi', '-i', 'sine=440:r=48000', '-frames:v', '420', '-shortest', '-c:v', 'libx264', '-crf', '10', '-g', '150', '-bf', '3', '-pix_fmt', 'yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', src])
+execFileSync(FF, ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', `color=black:s=${W}x${H}:r=30000/1001,format=gray,geq=lum='16+200*mod(floor(N/pow(2,floor(X/64))),2)*lt(Y,120)+gte(Y,120)*(60+X/8)'`, '-f', 'lavfi', '-i', 'aevalsrc=0.06*sin(2*PI*440*t)+0.9*sin(2*PI*997*t)*lt(mod(t\\,0.5)\\,0.006):s=48000', '-frames:v', '420', '-shortest', '-c:v', 'libx264', '-crf', '10', '-g', '150', '-bf', '3', '-pix_fmt', 'yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', src])
 let bad = 0; const ok = (n, c, x = '') => { console.log(c ? 'ok  ' : 'ECHEC', n, x); if (!c) bad++ }
 const bits = (d, at) => { let v = 0; for (let b = 0; b < 10; b++) if (d[at + (60 * W + b * 64 + 32) * 4] > 110) v |= 1 << b; return v }
 const { app, w } = await launch()
@@ -26,5 +26,9 @@ try {
   ok('export : images exactes', n === 150 && !wrong.length, `${n} images ${JSON.stringify(wrong.slice(0, 5))}`)
   let mx = 0, where = -1; for (const [f, d] of r) for (let y = 130; y < H; y += 6) for (let x = 5; x < W; x += 9) { const i = (y * W + x) * 4; let a = 1e9; for (const j of [0, -4, 4, -W * 4, W * 4]) a = Math.min(a, Math.max(...[0, 1, 2].map(q => Math.abs(d[i + q] - raw[f * N + i + j + q])))); if (a > mx) { mx = a; where = f } }
   ok('export : mêmes couleurs que l’aperçu, titre compris', mx <= 12, `écart maximal ${mx} sur 255, image ${where}`)
+  // Un son à fortes crêtes : la sonie demandée doit être atteinte derrière le limiteur, sans dépasser 0 dB une fois compressé.
+  const mp4 = path.join(dir, 'film.mp4'); await w.evaluate(o => window.native.call('export.start', window.cc.get().project, { timeline: window.cc.tlOf().id, format: 'h264', quality: 'moyenne', loudness: -14, out: o }, {}), mp4)
+  const lu = spawnSync(FF, ['-hide_banner', '-nostats', '-i', mp4, '-vn', '-af', 'ebur128=peak=true:framelog=quiet', '-f', 'null', '-'], { encoding: 'utf8' }).stderr, I = +lu.match(/I:\s+(-?[\d.]+)/)[1], pk = +lu.match(/Peak:\s+(-?[\d.]+)/)[1]
+  ok('export : sonie atteinte, crêtes sous 0 dB', Math.abs(I + 14) <= 0.5 && pk < 0, `${I} LUFS, crête ${pk} dB`)
 } finally { await app.close(); fs.rmSync(dir, { recursive: true, force: true }) }
 process.exit(bad ? 1 : 0)
