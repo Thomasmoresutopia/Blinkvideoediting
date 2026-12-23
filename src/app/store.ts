@@ -3,6 +3,7 @@ import { produce, setAutoFreeze } from 'immer'
 import { create } from 'zustand'
 import { COMMANDS, newProject } from '../core/commands'
 import type { Author, Clip, Grade, Media, Project, Timeline } from '../core/types'
+import type { Status } from '../core/search'
 import { active, clamp, clipEnd, duration } from '../core/util'
 import { call, type Job } from './native'
 
@@ -20,11 +21,12 @@ export interface UI {
   /** Masque en cours d'édition : clip, fx:<id> ou grade:<id>. */ maskAt: string
   jobs: Record<string, Job>; turns: Turn[]; agent: { id: string; state: 'off' | 'starting' | 'ready' | 'busy' | 'error'; error?: string; options: any[]; list: { id: string; label: string; path?: string; install: string; url: string }[] }
   asks: Ask[]; toast: { text: string; bad?: boolean; at: number } | null; settings: any; boot: any; dialog: 'settings' | 'agent' | 'keys' | 'recover' | null; mediaSel: string[]; voice: { state: 'off' | 'listen' | 'hear' | 'think'; level: number; partial?: string; error?: string }; picks: { x: number; y: number; add: boolean }[]
+  /** Recherche de fichiers ouverte par-dessus la visionneuse ; `q` est la demande à lancer. */ finder: { open: boolean; q?: string; like?: { path: string; t?: number }; n: number }; library: Status | null
 }
 const p0 = newProject('Sans titre')
 export const useStore = create<UI>(() => ({
   project: p0, file: null, saved: p0, past: [], future: [], playhead: 0, playing: false, selection: [], inOut: null, hover: null, page: 'montage', tab: 'medias', tool: 'select', snap: true, zoom: 4, node: null, fx: null, view: 0, compare: null, overlay: 'none', loop: false, maskAt: 'clip', jobs: {}, turns: [],
-  agent: { id: '', state: 'off', options: [], list: [] }, asks: [], toast: null, settings: { keys: {}, recent: [] }, boot: null, dialog: null, mediaSel: [], voice: { state: 'off', level: 0 }, picks: [],
+  agent: { id: '', state: 'off', options: [], list: [] }, asks: [], toast: null, settings: { keys: {}, recent: [] }, boot: null, dialog: null, mediaSel: [], voice: { state: 'off', level: 0 }, picks: [], finder: { open: false, n: 0 }, library: null,
 }))
 export const get = useStore.getState, set = useStore.setState
 /** Chaque page retrouve l'onglet qu'on y avait laissé, sinon le sien. */
@@ -101,5 +103,12 @@ export async function importPaths(paths: string[]): Promise<{ media: Media[]; er
     if (empty && m.kind === 'video') adopt(m) }
   if (errors.length) toast(errors[0], true); return { media, errors }
 }
+/** Un résultat de recherche, avec le passage trouvé s'il y en a un. */
+export interface Pick { path: string; in?: number; duration?: number }
+/** Importe des résultats et les pose dans le montage. */
+export async function place(picks: Pick[], o: { at?: number; track?: string; mode?: 'insert' | 'overwrite' } = {}) {
+  const r = await importPaths([...new Set(picks.map(p => p.path))]), clips = picks.flatMap((p, i) => { const m = r.media.find(m => m.path === p.path); return m ? [{ media: m.id, ...(p.in !== undefined && m.kind !== 'image' ? { in: p.in, out: p.in + (p.duration ?? 4) } : {}), ...(i ? {} : { at: o.at }), ...(o.track ? { track: o.track } : {}) }] : [] }); if (clips.length) dispatch('add_clips', { clips, mode: o.mode ?? 'overwrite' }); return r.media
+}
+export const finder = (q?: string, like?: { path: string; t?: number }) => set(s => ({ finder: { open: true, q, like, n: s.finder.n + 1 } }))
 /** Le premier rush donne son format à une timeline vierge. */
 function adopt(m: Media) { const f = m.fps, r = [[24000, 1001], [30000, 1001], [60000, 1001]].find(([a, b]) => Math.abs(a / b - f) < 0.02) ?? [Math.min(60, Math.round(f)), 1], k = Math.min(1, 3840 / Math.max(m.width, m.height)); resource(p => { const t = active(p); t.width = Math.round(m.width * k / 2) * 2; t.height = Math.round(m.height * k / 2) * 2; if (t.height < 1080 && t.width < 1920) { const z = Math.min(1920 / Math.max(t.width, t.height)); t.width = Math.round(t.width * z / 2) * 2; t.height = Math.round(t.height * z / 2) * 2 } t.fps = r as [number, number] }) }

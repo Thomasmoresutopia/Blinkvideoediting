@@ -1,0 +1,36 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { expect, test } from 'vitest'
+import { distance, fold, terms, TextIndex, Top } from '../src/core/search'
+import { Library } from '../electron/library'
+import { header } from '../electron/meta'
+import { soundWord } from '../src/core/sounds'
+import { DIM, normal, packRow, vectorOf, Vectors } from '../src/core/vectors'
+const find = (x: TextIndex, q: string) => { const r: [number, number][] = []; x.scan(terms(q), (ref, s) => r.push([ref, s])); return r.sort((a, b) => b[1] - a[1]).map(a => a[0]) }
+const make = () => { const x = new TextIndex(); ['Été à la plage.mp4', 'plage_nord_01.mov', 'IMG_2041.jpg', 'interview marie.mp4', 'Cœur battant.wav', 'emplages.png'].forEach((n, i) => x.add(i, n, i === 2 ? 'Vacances Plage' : 'Tournage 2024')); return x }
+test('accents, ligatures et casse ne comptent pas', () => { const x = make(); expect(find(x, 'ETE')).toEqual([0]); expect(find(x, 'coeur')).toEqual([4]); expect(find(x, 'été PLAGE')).toEqual([0]) })
+test('un nom compte plus qu’un dossier, un début de mot plus qu’un milieu', () => expect(find(make(), 'plage')).toEqual([1, 0, 5, 2]))
+test('plusieurs mots, expression exacte, exclusion', () => { const x = make(); expect(find(x, 'marie tournage')).toEqual([3]); expect(find(x, '"la plage"')).toEqual([0]); expect(find(x, 'plage -nord -vacances').sort()).toEqual([0, 5]); expect(find(x, 'zzz')).toEqual([]) })
+test('une seule lettre, et la dernière ligne', () => { const x = make(); expect(find(x, 'w')).toEqual([4, 3]); expect(find(x, 'emplages')).toEqual([5]) })
+test('jamais de mot à cheval sur deux fichiers', () => { const x = new TextIndex(); x.add(0, 'abc', 'def'); x.add(1, 'ghi', 'jkl'); expect(find(x, 'cd')).toEqual([]); expect(find(x, 'fgh')).toEqual([]) })
+test('oublier puis compacter', () => { const x = make(); x.kill(1); expect(find(x, 'plage')).toEqual([0, 5, 2]); const at: number[] = []; x.pack((ref, row) => { at[ref] = row }); expect(find(x, 'plage')).toEqual([0, 5, 2]); expect(x.text(at[5])).toBe('emplages.png'); expect(x.rows).toBe(5) })
+test('faute de frappe', () => { const x = make(); expect(x.close('intreview')).toContain('interview'); expect(x.close('plaeg')).toContain('plage'); expect(distance('plage', 'plaeg', 2)).toBe(1); expect(x.close('xylophone')).toEqual([]) })
+test('balayage identique à une recherche naïve', () => { const S = 'abcdeé _-', rnd = (() => { let s = 7; return (n: number) => (s = s * 16807 % 2147483647) % n })(), N = Array.from({ length: 3000 }, () => Array.from({ length: 3 + rnd(12) }, () => S[rnd(S.length)]).join('')), x = new TextIndex(); N.forEach((n, i) => x.add(i, n)); for (const q of ['ab', 'a', 'dee', 'bc d', 'abcd', '-e'].map(s => s === '-e' ? '"-e"' : s)) { const t = terms(q); expect(find(x, q).sort((a, b) => a - b), q).toEqual(N.map((n, i) => t.all.every(w => fold(n).includes(w)) ? i : -1).filter(i => i >= 0)) } })
+test('les k meilleurs', () => { const v = Array.from({ length: 500 }, (_, i) => (i * 7919) % 1009), t = new Top(20); v.forEach((s, i) => t.add(i, s)); expect(t.list().map(x => x[1])).toEqual([...v].sort((a, b) => b - a).slice(0, 20)); expect(t.total).toBe(500) })
+test('vecteurs : même score que le calcul direct', () => {
+  let s = 3; const r = () => (s = s * 16807 % 2147483647) / 2147483647 - 0.5, mk = () => normal(Float32Array.from({ length: DIM }, r)), A = Array.from({ length: 700 }, mk), q = mk(), V = new Vectors(); A.forEach((a, i) => V.add(i, i, i + 1, packRow(a))); const got: number[] = []; V.search(q, (i, x) => { got[i] = x })
+  A.forEach((a, i) => expect(Math.abs(got[i] - a.reduce((z, x, k) => z + x * q[k], 0))).toBeLessThan(0.002)); expect(Math.abs(vectorOf(packRow(q)).reduce((z, x, k) => z + x * q[k], 0) - 1)).toBeLessThan(0.002)
+  V.forget(new Set([0, 5, 699])); expect(V.n).toBe(697); const g2: Record<number, number> = {}; V.search(q, (i, x) => { g2[V.ref[i]] = x }); expect(g2[6]).toBeCloseTo(got[6], 9); expect(g2[5]).toBeUndefined()
+})
+test('bruitages : articles, pluriels et accents', () => { expect(soundWord("des chants d'oiseaux")).toBe('birds chirping'); expect(soundWord('Klaxons')).toBe('car horn honking'); expect(soundWord('bruit de la pluie')).toBe('rain'); expect(soundWord('marteau-piqueur géant')).toBeUndefined() })
+test('index sur disque : relu à l’identique, analyses suivies ou oubliées', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-ix-')), f = path.join(dir, 'x.db'), at = Date.now() - 60e3, base = { duration: 5, width: 640, height: 360, fps: 25, date: 0, tags: '', audio: true, codec: 'h264' }, one = (k: number) => normal(Float32Array.from({ length: DIM }, (_, i) => i === k ? 1 : 0.001)); let L = new Library(f)
+  L.upsert('/r/a.mp4', 10, at); L.upsert('/r/b.mp4', 20, at); const a = () => L.entry(L.find('/r/a.mp4')!), b = () => L.entry(L.find('/r/b.mp4')!); L.describe(a(), base); L.describe(b(), base); L.learn('image', a(), [{ t: 0, to: 2, v: one(1) }, { t: 2, to: 5, v: one(2) }]); L.learn('image', b(), [{ t: 0, to: 5, v: one(3) }]); L.speech(a(), [{ t: 1, to: 2, s: 'Bonjour à tous' }])
+  const see = (k: number) => L.byVector('image', one(k), { q: '' }, 0.5, 0.3).hits.map(h => [h.name, h.moments![0].t]), say = () => L.bySpeech({ q: 'bonjour' }).hits.map(h => h.name); expect(see(2)).toEqual([['a.mp4', 2]]); expect(say()).toEqual(['a.mp4']); L.close(); L = new Library(f); expect(see(2)).toEqual([['a.mp4', 2]]); expect(say()).toEqual(['a.mp4'])
+  L.move(L.find('/r/a.mp4')!, '/r/z.mp4'); expect(see(2)).toEqual([['z.mp4', 2]]); expect(L.byName({ q: 'a.mp4' }).total).toBe(0)
+  // Le fichier change, puis il est réanalysé avant le rangement : la nouvelle analyse doit survivre.
+  const z = () => L.entry(L.find('/r/z.mp4')!); L.upsert('/r/z.mp4', 11, at + 5000); L.describe(z(), base); L.learn('image', z(), [{ t: 0, to: 5, v: one(7) }]); L.speech(z(), [{ t: 0, to: 1, s: 'Bonjour encore' }]); L.tidy(); expect(see(7)).toEqual([['z.mp4', 0]]); expect(see(2)).toEqual([]); expect(say()).toEqual(['z.mp4']); L.remove([L.find('/r/z.mp4')!]); expect(see(7)).toEqual([]); expect(say()).toEqual([]); expect(L.count).toBe(1); L.close(); L = new Library(f); expect(L.count).toBe(1); expect(see(7)).toEqual([]); L.close(); fs.rmSync(dir, { recursive: true })
+})
+test('en-têtes d’image et date de prise de vue', async () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-im-')), x = Buffer.alloc(64); x.write('II*\0', 0, 'latin1'); x.writeUInt32LE(8, 4); x.writeUInt16LE(2, 8); x.writeUInt16LE(0x112, 10); x.writeUInt16LE(3, 12); x.writeUInt32LE(1, 14); x.writeUInt16LE(6, 18); x.writeUInt16LE(0x132, 22); x.writeUInt16LE(2, 24); x.writeUInt32LE(20, 26); x.writeUInt32LE(38, 30); x.write('2024:07:14 18:30:02\0', 38, 'latin1')
+  const app1 = Buffer.concat([Buffer.from([0xff, 0xe1, 0, 72]), Buffer.from('Exif\0\0', 'latin1'), x]), sof = Buffer.from([0xff, 0xc0, 0, 17, 8, 0x0f, 0xa0, 0x17, 0x70, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]); fs.writeFileSync(path.join(d, 'a.jpg'), Buffer.concat([Buffer.from([0xff, 0xd8]), app1, sof, Buffer.alloc(40)])); const c = await header(path.join(d, 'a.jpg')); expect([c?.width, c?.height]).toEqual([4000, 6000]); expect(c?.date).toBe(new Date(2024, 6, 14, 18, 30, 2).getTime()); fs.rmSync(d, { recursive: true }) })

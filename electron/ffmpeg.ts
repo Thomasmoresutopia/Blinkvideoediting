@@ -97,7 +97,7 @@ export async function peaks(pcmFile: string): Promise<string> {
 }
 export async function strip(m: Media, src: string): Promise<string> {
   const n = Math.max(1, Math.min(120, Math.ceil(m.duration))), h = 80
-  return once(cached(m.path, 'strip3', '.jpg'), t => run(['-y', ...(m.kind === 'video' && m.duration > 600 ? ['-skip_frame', 'nokey'] : []), '-i', src, '-frames:v', '1', '-vf', `${m.kind === 'image' ? '' : `fps=${n}/${Math.max(0.04, m.duration).toFixed(3)}:round=down,`}${m.hasAlpha && src !== m.path ? 'crop=iw:ih/2:0:0,' : ''}scale=-2:${h},tile=${n}x1`, '-q:v', '4', t]))
+  return once(cached(m.path, 'strip4', '.jpg'), t => run(['-y', ...(m.kind === 'video' && m.duration > 600 ? ['-skip_frame', 'nokey'] : []), '-i', src, '-frames:v', '1', '-vf', `${m.kind === 'image' ? '' : `fps=${n}/${Math.max(0.04, m.duration).toFixed(3)}:round=down,tpad=stop=-1:stop_mode=clone,`}${m.hasAlpha && src !== m.path ? 'crop=iw:ih/2:0:0,' : ''}scale=-2:${h},tile=${n}x1`, '-q:v', '4', t]))
 }
 export const stripCount = (d: number) => Math.max(1, Math.min(120, Math.ceil(d)))
 

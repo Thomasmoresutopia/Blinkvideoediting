@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, net, powerSaveBlocker, protocol, safeStorage, session, shell, utilityProcess, type UtilityProcess } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, net, powerSaveBlocker, protocol, safeStorage, session, shell, powerMonitor, utilityProcess, type UtilityProcess } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -23,9 +23,9 @@ let win: BrowserWindow | null = null, openArg: string | undefined = process.argv
 const send = (ch: string, ...a: any[]) => { if (win && !win.isDestroyed()) win.webContents.send(ch, ...a) }
 
 // ——— Réglages. Les clés sont chiffrées par le trousseau du système et ne sont jamais renvoyées à l'interface.
-interface Settings { agent: string; customAgent?: string; agentOptions: Record<string, Record<string, string>>; speech: string; language: string; speak: boolean; voice?: string; handsFree: boolean; recent: string[]; keys: Record<string, string>; confirmSpend: boolean; seen?: boolean }
+interface Settings { agent: string; customAgent?: string; agentOptions: Record<string, Record<string, string>>; speech: string; language: string; speak: boolean; voice?: string; handsFree: boolean; recent: string[]; keys: Record<string, string>; confirmSpend: boolean; seen?: boolean; library: { on: boolean; roots: { path: string; auto: boolean }[]; content: Record<'image' | 'sound' | 'speech', boolean>; paused: boolean } }
 let settings: Settings; const SF = () => path.join(app.getPath('userData'), 'reglages.json')
-const loadSettings = () => { let s = {}; try { s = JSON.parse(fs.readFileSync(SF(), 'utf8')) } catch { /* premier lancement */ } settings = { agent: '', agentOptions: {}, speech: 'auto', language: 'fr', speak: true, handsFree: false, recent: [], keys: {}, confirmSpend: true, ...s } }
+const loadSettings = () => { let s = {}; try { s = JSON.parse(fs.readFileSync(SF(), 'utf8')) } catch { /* premier lancement */ } settings = { agent: '', agentOptions: {}, speech: 'auto', language: 'fr', speak: true, handsFree: false, recent: [], keys: {}, confirmSpend: true, library: { on: false, roots: [], content: { image: false, sound: false, speech: false }, paused: false }, ...s } }
 const saveSettings = () => { fs.writeFileSync(SF() + '.tmp', JSON.stringify(settings, null, 1)); fs.renameSync(SF() + '.tmp', SF()) }
 /** Sans trousseau système (certains Linux), une clé vit en mémoire le temps de la session et n'est jamais écrite. */
 const kept = new Map<string, string>()
@@ -39,7 +39,7 @@ const jobs = new Map<string, Job & { ctl: AbortController; promise: Promise<any>
 const pub = ({ ctl: _c, promise: _p, ...j }: any): Job => j
 function job<T>(label: string, fn: (p: (f: number, m?: string) => void, s: AbortSignal) => Promise<T>): { id: string; promise: Promise<T> } {
   const id = 'j' + ++jn, ctl = new AbortController(), j: any = { id, label, progress: 0, message: '', state: 'run', at: Date.now(), ctl }; jobs.set(id, j); send('job', pub(j)); let last = 0
-  j.promise = fn((f, m) => { j.progress = f; if (m) j.message = m; if (Date.now() - last > 100) { last = Date.now(); send('job', pub(j)) } }, ctl.signal).then(r => { j.state = 'done'; j.progress = 1; send('job', pub(j)); return r }, e => { j.state = 'error'; j.error = ctl.signal.aborted ? 'Annulé' : e.message; send('job', pub(j)); throw new Error(j.error) }); j.promise.catch(() => {}); return { id, promise: j.promise }
+  libBusy(); j.promise = fn((f, m) => { j.progress = f; if (m) j.message = m; if (Date.now() - last > 100) { last = Date.now(); send('job', pub(j)) } }, ctl.signal).then(r => { j.state = 'done'; j.progress = 1; send('job', pub(j)); return r }, e => { j.state = 'error'; j.error = ctl.signal.aborted ? 'Annulé' : e.message; send('job', pub(j)); throw new Error(j.error) }); j.promise.catch(() => {}).then(libBusy); return { id, promise: j.promise }
 }
 
 // ——— Processus de calcul
@@ -50,9 +50,24 @@ function compute<T = any>(fn: string, args: any, p?: (f: number, m?: string) => 
   const id = ++wn; return new Promise((ok, no) => { waits.set(id, { ok, no, p }); signal?.addEventListener('abort', () => worker?.postMessage({ id, abort: true }), { once: true }); worker!.postMessage({ id, fn, args }) })
 }
 
+// ——— Recherche de fichiers : son propre processus, pour que ni l'interface ni les calculs n'attendent
+let lib: UtilityProcess | null = null, ln = 0, playing = false, wasBusy = false, libStart: Promise<any> | null = null; const lwaits = new Map<number, { ok: (r: any) => void; no: (e: Error) => void }>()
+const post = <T = any>(fn: string, ...args: any[]): Promise<T> => new Promise((ok, no) => { if (!lib) { no(new Error('La recherche s’est arrêtée. Réessayez.')); return } const id = ++ln; lwaits.set(id, { ok, no }); lib.postMessage({ id, fn, args }) })
+function library(): Promise<any> {
+  if (libStart) return libStart; const c = settings.library; lib = utilityProcess.fork(path.join(HERE, 'library.cjs'), [], { serviceName: 'Contrechamp recherche', stdio: 'pipe', env: { ...process.env, NODE_USE_ENV_PROXY: '1' } }); lib.stdout?.on('data', () => {}); lib.stderr?.on('data', (d: any) => { if (process.env.CONTRECHAMP_DEBUG) process.stderr.write('Error recherche: ' + d) })
+  lib.on('message', (m: any) => { if (m.event) { send('library', m.data); return } const w = lwaits.get(m.id); if (!w) return; lwaits.delete(m.id); m.ok ? w.ok(m.result) : w.no(new Error(m.error)) }); lib.on('exit', () => { lib = null; libStart = null; for (const w of lwaits.values()) w.no(new Error('La recherche s’est arrêtée. Réessayez.')); lwaits.clear() })
+  return libStart = (async () => { const st = await post('init', { ffmpeg: F.ffmpegPath(), cache: F.cacheDir(), models: conf().models, home: D('recherche'), speech: await size(), language: settings.language || undefined, roots: c.roots, content: c.content, paused: c.paused }); wasBusy = false; libBusy(); post('battery', powerMonitor.isOnBatteryPower()).catch(() => {}); return st })()
+}
+/** L'analyse de fond s'efface devant la lecture, l'export et les autres calculs. */
+function libBusy() { const b = playing || [...jobs.values()].some(j => j.state === 'run'); if (b === wasBusy) return; wasBusy = b; if (lib) post('busy', b).catch(() => {}) }
+const ask = async <T = any>(fn: string, ...a: any[]): Promise<T> => { if (!settings.library.on) throw new Error('La recherche de fichiers n’est pas encore activée. Elle s’active dans l’onglet Recherche.'); await library(); return post<T>(fn, ...a) }
+/** Dossiers proposés au départ : ceux du système, sans doublon ni dossier personnel entier. */
+const usual = () => { const home = os.homedir(), l = (['videos', 'pictures', 'music', 'desktop', 'downloads', 'documents'] as const).map(k => { try { return path.resolve(app.getPath(k)) } catch { return home } }).filter(p => p !== home && fs.existsSync(p)); return [...new Set(l)].filter(p => !l.some(q => q !== p && p.startsWith(q + path.sep))) }
+const setLibrary = async (x: Partial<Settings['library']>) => { const c = settings.library = { ...settings.library, ...x }; saveSettings(); if (!c.on) { if (lib) { await post('close').catch(() => {}); lib?.kill() } return publicSettings() } if (!libStart) await library(); else { if (x.roots) await post('roots', c.roots); if (x.content || x.paused !== undefined) await post('set', { content: c.content, paused: c.paused }) } return publicSettings() }
+
 // ——— Accès aux fichiers : l'interface ne peut lire que les médias du projet et le cache
 const allowed = new Set<string>(); const allow = (p?: string) => { if (p) allowed.add(path.resolve(p)); return p }
-const mayRead = (p: string) => { const r = path.resolve(p); return allowed.has(r) || r.startsWith(path.resolve(F.cacheDir()) + path.sep) }
+const mayRead = (p: string) => { const r = path.resolve(p); return allowed.has(r) || r.startsWith(path.resolve(F.cacheDir()) + path.sep) || r.startsWith(path.join(app.getPath('userData'), 'recherche', 'vignettes') + path.sep) }
 const TYPES: Record<string, string> = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.avif': 'image/avif', '.bmp': 'image/bmp', '.mp3': 'audio/mpeg' }
 function serve(q: Request): Response {
   const f = decodeURIComponent(new URL(q.url).pathname.slice(1)); if (!mayRead(f)) return new Response('Accès refusé', { status: 403 })
@@ -67,7 +82,7 @@ function serve(q: Request): Response {
 const known = new Map<string, Media>(); const upd = (m: Media, x: Partial<Media>) => { Object.assign(m, x); known.set(m.id, m); for (const f of [m.path, m.proxy, m.pcm, m.peaks, m.strip]) allow(f); send('media', m.id, x) }
 let queue: Promise<any> = Promise.resolve()
 async function importFile(file: string, origin?: Media['origin']): Promise<Media> {
-  const m = await F.describe(path.resolve(file), 'm' + Date.now().toString(36).slice(-5) + Math.random().toString(36).slice(2, 5)); if (origin) m.origin = origin; known.set(m.id, m); allow(m.path)
+  const m = await F.describe(path.resolve(file), 'm' + Date.now().toString(36).slice(-5) + Math.random().toString(36).slice(2, 5)); if (origin) m.origin = origin; known.set(m.id, m); allow(m.path); if (lib) post('first', [...known.values()].map(x => x.path)).catch(() => {})
   const p = await F.probe(m.path); if (m.kind === 'video' && F.direct(m, p)) { m.proxy = m.path; m.status = 'ready' } if (m.kind === 'audio') m.status = 'ready'
   if (m.kind === 'image') { m.proxy = await F.still(m); allow(m.proxy); m.status = 'ready' }
   // Le reste se fait en arrière-plan : on peut déjà monter.
@@ -111,7 +126,7 @@ const callTool = (name: string, args: any, source: string, signal: AbortSignal) 
 
 const api: Record<string, (...a: any[]) => any> = {
   boot: async () => ({ settings: publicSettings(), platform: process.platform, version: app.getVersion(), open: openArg, mcp: { url: mcp.url(), port: mcp.port }, home: os.homedir(), videos: app.getPath('videos') }),
-  'settings.set': (x: Partial<Settings>) => { const { keys: _k, ...r } = x; Object.assign(settings, r); saveSettings(); return publicSettings() },
+  'settings.set': (x: Partial<Settings>) => { const { keys: _k, ...r } = x; delete (r as any).library; Object.assign(settings, r); saveSettings(); return publicSettings() },
   'settings.key': (k: string, v: string) => { kept.delete(k); if (v && !vault()) { delete settings.keys[k]; kept.set(k, v.trim()) } else if (v) settings.keys[k] = 'enc:' + safeStorage.encryptString(v.trim()).toString('base64'); else delete settings.keys[k]; saveSettings(); return publicSettings() },
   'dialog.import': async () => { const r = await dialog.showOpenDialog(win!, { title: 'Importer des médias', properties: ['openFile', 'multiSelections', ...(process.platform === 'darwin' ? ['openDirectory' as const] : [])] }); return r.filePaths },
   'dialog.open': async () => (await dialog.showOpenDialog(win!, { filters: [{ name: 'Projet Contrechamp', extensions: ['contrechamp'] }], properties: ['openFile'] })).filePaths[0],
@@ -135,7 +150,12 @@ const api: Record<string, (...a: any[]) => any> = {
   'ai.remove': (m: Media, matte: any, range: any, grow: number) => job('Effacement d’objet', async (p, s) => { const out = outFile('nettoye', '.mov'), r: any = await compute('remove', { media: m, matte, range, grow, out }, p, s), n = await importFile(out, { by: 'ai', from: m.id, at: r.from, model: 'LaMa + décor recomposé' }); n.space = m.space; return { ...r, media: n } }).promise,
   'ai.interpolate': (m: Media, range: any, factor: number) => job('Images intermédiaires', async (p, s) => { const out = outFile('ralenti', '.mov'), r: any = await compute('interpolate', { media: m, range, factor, out }, p, s), n = await importFile(out, { by: 'ai', from: m.id, at: r.from, model: 'RIFE' }); n.space = m.space; return { ...r, media: n } }).promise,
   'ai.upscale': (m: Media, range: any, factor: number) => job('Agrandissement', async (p, s) => { const out = outFile('agrandi', m.kind === 'image' ? '.png' : '.mov'), r: any = await compute('upscale', { media: m, range, factor, out }, p, s), n = await importFile(out, { by: 'ai', from: m.id, at: r.from, model: 'Real-ESRGAN' }); n.space = m.space; return { ...r, media: n } }).promise,
-  'ai.transcribe': (m: Media, language?: string) => job(`Transcription de ${m.name}`, async (p, s) => compute('transcribe', { pcm: m.pcm ?? await F.pcm(m.path), size: await size(), language }, p, s)).promise,
+  'ai.transcribe': (m: Media, language?: string) => job(`Transcription de ${m.name}`, async (p, s) => { const r: any = await compute('transcribe', { pcm: m.pcm ?? await F.pcm(m.path), size: await size(), language }, p, s); if (settings.library.on) ask('spoken', m.path, r.segments.map((x: any) => ({ t: x.t, to: x.t + x.d, s: x.text }))).catch(() => {}); return r }).promise,
+  'library.usual': usual, 'library.set': setLibrary, 'library.status': () => settings.library.on ? ask('status') : null, 'library.query': (q: any, where: string) => ask('query', q, where), 'library.warm': () => ask('warm'), 'library.rescan': () => ask('rescan'), 'library.thumb': (p: string, t: number) => ask('thumb', p, t),
+  'library.pick': async () => (await dialog.showOpenDialog(win!, { title: 'Dossier à inclure dans la recherche', properties: ['openDirectory', 'multiSelections'] })).filePaths,
+  /** Écoute ou lecture d'un résultat : seulement un fichier de l'index. */
+  'library.preview': async (p: string) => { const e = await ask('entry', p); if (!e) throw new Error('Fichier hors de la recherche.'); return allow(e.path) },
+  playing: (on: boolean) => { playing = on; libBusy() },
   'cloud.generate': (model: string, a: any, src: any, label: string) => job(label, async (p, s) => { const f: any = { images: src.images }; if (src.video) f.video = await extract(src.video, src.range, src.min); if (src.mask) f.mask = await extract(src.mask, src.maskRange, src.min); if (src.audio) f.audio = await wav(src.audio, src.audioRange); const files = await cloud.generate(key('fal'), model, a, f, D('creations'), p, s); return Promise.all(files.map(x => importFile(x, { by: 'ai', from: src.from, at: src.range?.from, prompt: a.prompt, model }))) }).promise,
   'frame.save': (png: Uint8Array) => { const f = outFile('image', '.png'); fs.writeFileSync(f, png); return f },
   dictate: async (pcm: Float32Array) => compute('dictate', { pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength), size: await size(), language: settings.language || undefined }), 'speech.warm': async () => { const s = await size(); return job('Reconnaissance vocale', p => compute('warm', { size: s }, p)).promise },
@@ -167,6 +187,6 @@ app.on('second-instance', (_, argv) => { win?.show(); win?.focus(); const f = ar
 app.whenReady().then(async () => {
   loadSettings(); let ff = process.env.CONTRECHAMP_FFMPEG; if (!ff) { const n = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'; ff = [path.join(process.resourcesPath, n), unpack(path.join(HERE, '../node_modules/ffmpeg-static', n))].find(f => fs.existsSync(f)) ?? 'ffmpeg' } F.configure(ff, D('cache'))
   protocol.handle('cut', serve); const okPerm = (p: string) => ['media', 'clipboard-sanitized-write', 'fullscreen'].includes(p); session.defaultSession.setPermissionRequestHandler((w, p, cb) => cb(w === win?.webContents && okPerm(p))); session.defaultSession.setPermissionCheckHandler((_, p) => okPerm(p))
-  mcp = new Mcp(callTool, () => GUIDE); await mcp.start(process.env.CONTRECHAMP_PORT ? +process.env.CONTRECHAMP_PORT : undefined); if (process.env.CONTRECHAMP_TOKEN_FILE) fs.writeFileSync(process.env.CONTRECHAMP_TOKEN_FILE, JSON.stringify({ url: mcp.url(), token: mcp.token }), { mode: 0o600 }); await createWindow(); app.on('activate', () => { if (!win) createWindow() })
+  mcp = new Mcp(callTool, () => GUIDE); await mcp.start(process.env.CONTRECHAMP_PORT ? +process.env.CONTRECHAMP_PORT : undefined); if (process.env.CONTRECHAMP_TOKEN_FILE) fs.writeFileSync(process.env.CONTRECHAMP_TOKEN_FILE, JSON.stringify({ url: mcp.url(), token: mcp.token }), { mode: 0o600 }); await createWindow(); if (settings.library.on) library().catch(() => {}); for (const [e, b] of [['on-battery', true], ['on-ac', false]] as const) powerMonitor.on(e as any, () => { if (lib) post('battery', b).catch(() => {}) }); app.on('activate', () => { if (!win) createWindow() })
 })
-app.on('window-all-closed', () => app.quit()); app.on('will-quit', () => { agent?.stop(); mcp?.stop(); worker?.kill(); F.killAll() }); void pathToFileURL
+app.on('window-all-closed', () => app.quit()); app.on('will-quit', () => { agent?.stop(); mcp?.stop(); worker?.kill(); lib?.kill(); F.killAll() }); void pathToFileURL
