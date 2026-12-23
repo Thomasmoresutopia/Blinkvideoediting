@@ -27,3 +27,12 @@ W.R = R; W.ready = true
 // Un titre animé crée une image par position : au-delà du cache, la dernière doit rester lisible.
 W.longTitle = () => { const w = 160, h = 90, [p, tl] = proj(w, h); tl.clips = { t: { id: 't', kind: 'title', name: 't', track: 'v1', start: 0, dur: 80, in: 0, title: { text: 'AB CD EF', size: 400, in: { type: 'rise', per: 'word', dur: 40 } } } } as any
   const shot = (r: Renderer, f: number) => { const b = r.read(r.output(tl, r.render(p, tl, f, new Map()), 'u8')!); r.gl.endFrame(); return b }; const bad: number[] = []; for (let f = 0; f < 60; f++) { const b = shot(R, f), k = new Renderer(document.createElement('canvas')); k.gl.depth = 'f32'; const c = f % 7 === 0 || f > 22 && f < 30 ? shot(k, f) : b; if (b.some((v, i) => Math.abs(v - c[i]) > 1)) bad.push(f); k.gl.gl.getExtension('WEBGL_lose_context')?.loseContext() } return { bad, err: gl.getError() } }
+
+// Un plan opaque qui remplit le cadre dispense de décoder et de dessiner ce qu'il recouvre ; dès qu'il laisse voir quelque chose, tout revient.
+W.hidden = () => {
+  const w = 64, h = 36, t = tex8(image(w, h), w, h), u = tex8(ramp(w, h), w, h), out: any = {}
+  const run = (top: any) => { const [p, tl] = proj(w, h); p.media.n = { ...p.media.m, id: 'n' }; const f = new Map([['media:m@0', { tex: t, w, h }], ['media:n@0', { tex: u, w, h }]]); const shot = (x: Timeline) => { const b = R.read(R.output(x, R.render(p, x, 0, f), 'u8')!); R.gl.endFrame(); return b }
+    const b = { id: 'b', kind: 'media', media: 'n', name: 'b', track: 'v2', start: 0, dur: 50, in: 0, ...top } as any, both = { ...tl, clips: { ...tl.clips, b } }, alone = { ...tl, clips: { b } }
+    const x = shot(both), y = shot(alone); return { rushes: R.needs(p, both, 0).length, ecart: x.reduce((m, v, i) => Math.max(m, Math.abs(v - y[i])), 0) } }
+  out.plein = run({}); out.agrandi = run({ tf: { scale: 1.4, x: 0.1 } }); out.reduit = run({ tf: { scale: 0.6 } }); out.translucide = run({ tf: { opacity: 0.5 } }); out.tourne = run({ tf: { rot: 30 } }); out.incruste = run({ blend: 'screen' }); return out
+}

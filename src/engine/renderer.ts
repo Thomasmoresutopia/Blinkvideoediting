@@ -14,6 +14,8 @@ export interface RenderOpts { scale?: number; /** Rend les plans bruts, sans ét
 export type LutLoader = (path: string) => Lut | undefined
 
 const I3 = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+/** Cadre de sortie entièrement à l'intérieur du plan (matrice sortie → plan). */
+const full = (inv: number[]) => [[0, 0], [1, 0], [0, 1], [1, 1]].every(([u, v]) => inv[6] * u + inv[7] * v + inv[8] > 1e-6 && app3(inv, u, v).every(q => q > -1e-6 && q < 1 + 1e-6))
 const BLENDS = ['normal', 'add', 'screen', 'multiply', 'overlay', 'softlight', 'hardlight', 'lighten', 'darken', 'difference', 'color', 'luminosity']
 const T = (x: number, y: number) => [1, 0, x, 0, 1, y, 0, 0, 1]
 const S = (x: number, y: number) => [x, 0, 0, 0, y, 0, 0, 0, 1]
@@ -32,6 +34,8 @@ function fix(src: string, v: Record<string, number | boolean>): string {
 }
 export const needKey = (kind: 'media' | 'matte', id: string, t: number, fps: number) => `${kind}:${id}@${Math.floor(t * fps + 1e-3)}`
 
+/** Timeline exportée à une autre taille : px vaut le rapport à la taille d'origine, pour les plans montrés pixel pour pixel. */
+export type Sized = Timeline & { px?: number }
 interface Ref { clip: Clip; t: number; M: number[] }
 
 export class Renderer {
@@ -62,6 +66,17 @@ export class Renderer {
     const m = p.media[c.media!], t = srcTime(tl, c, f - c.start)
     return Math.min(Math.max(0, t), Math.max(0, m.duration - 0.5 / (m.fps || 25)))
   }
+  /** Plan qui cache entièrement ce qui se trouve dessous : opaque, sans effet ni masque, et couvrant tout le cadre. */
+  private covers(p: Project, tl: Timeline, c: Clip, f: number) {
+    const m = c.media ? p.media[c.media] : undefined, x = c.tf
+    if (c.kind !== 'media' || !m || m.kind === 'audio' || m.hasAlpha || !m.width || c.mask || c.follow || (c.blend ?? 'normal') !== 'normal' || c.fx?.some(e => e.on) || x?.crop || x?.motionBlur || (x?.opacity ?? 1) !== 1) return false
+    return full(inv3(this.matrix(p, tl, c, f)))
+  }
+  /** Première piste utile à cette image : inutile de décoder et de dessiner ce qu'un plan opaque recouvre. */
+  private floor(p: Project, tl: Timeline, f: number, o: RenderOpts) {
+    if (!o.only && !o.hide) for (let i = tl.tracks.length - 1; i > 0; i--) { const t = tl.tracks[i]; if (t.kind !== 'video' || t.mute) continue; const h = this.at(tl, t.id, f); if (h.length === 1 && !h[0].type && this.covers(p, tl, h[0].c, f)) return i }
+    return 0
+  }
   needs(p: Project, tl: Timeline, f: number, o: RenderOpts = {}): Need[] {
     const out = new Map<string, Need>()
     const media = (c: Clip) => { const m = c.media && p.media[c.media]; if (!m || m.kind === 'audio') return; const t = m.kind === 'image' ? 0 : this.srcT(p, tl, c, f); const key = needKey('media', m.id, t, m.fps || 25); out.set(key, { key, kind: 'media', id: m.id, t }) }
@@ -71,7 +86,7 @@ export class Renderer {
       for (const mk of masks) if (mk?.matte) { const x = p.mattes[mk.matte], r = x && this.ref(p, tl, c, f, x.media); if (r) matte(mk.matte, r.t) }
       if ((c.fx ?? []).some(e => e.on && effectDef(e.type)?.needs?.includes('depth'))) { const r = this.depthOf(p, tl, c, f); if (r) matte(r.id, r.t) }
     }
-    for (const t of tl.tracks) { if (t.kind !== 'video' || t.mute) continue; for (const h of this.at(tl, t.id, f)) for (const c of [h.c, h.prev]) if (c && (!o.only || o.only === c.id)) { media(c); extras(c) } }
+    for (const t of tl.tracks.slice(this.floor(p, tl, f, o))) { if (t.kind !== 'video' || t.mute) continue; for (const h of this.at(tl, t.id, f)) for (const c of [h.c, h.prev]) if (c && (!o.only || o.only === c.id)) { media(c); extras(c) } }
     return [...out.values()]
   }
   private depthOf(p: Project, tl: Timeline, c: Clip, f: number) {
@@ -91,8 +106,13 @@ export class Renderer {
     if (!m || !m.width) return [1, 1]
     const rot = (m.rotation ?? 0) % 180 !== 0, a = (rot ? m.height / m.width : m.width / m.height), b = tl.width / tl.height, fit = c.tf?.fit ?? 'fit'
     if (fit === 'stretch') return [1, 1]
-    if (fit === 'none') return [(rot ? m.height : m.width) / tl.width, (rot ? m.width : m.height) / tl.height]
+    if (fit === 'none') { const px = (tl as Sized).px ?? 1; return [(rot ? m.height : m.width) * px / tl.width, (rot ? m.width : m.height) * px / tl.height] }
     return (fit === 'fit') === (a > b) ? [1, b / a] : [a / b, 1]
+  }
+  /** Taille à laquelle un plan est montré au plus grand, rapportée à celle de sa source. Un suivi ou un effet peut l'agrandir sans prévenir : la source reste alors entière. */
+  shown(p: Project, tl: Timeline, c: Clip): number {
+    const m = c.media ? p.media[c.media] : undefined, x = c.tf; if (!m?.width || c.follow || c.fx?.length || c.mask || c.grade?.nodes.some(n => n.mask)) return 1
+    const [fw, fh] = this.fitSize(p, tl, c), s = maxOf(x?.scale, 1); return Math.max(fw * tl.width * s * maxOf(x?.sx, 1) / m.width, fh * tl.height * s * maxOf(x?.sy, 1) / m.height)
   }
   /** Coordonnées normalisées du plan → coordonnées normalisées de sortie. */
   matrix(p: Project, tl: Timeline, c: Clip, f: number, sub = 0): number[] {
@@ -196,16 +216,14 @@ export class Renderer {
       if (!n.on) continue
       const mk = n.mask && c ? this.mask(p, tl, c, n.mask, src.w, src.h, f, frames) : undefined
       const lut = n.lut ? this.lut(n.lut.path) : null, A = <V,>(v: Anim<V> | undefined, d: V) => at(v, t, d), W4 = [0, 0, 0, 0] as any
-      g.use(SH.GRADE).s('uTex', cur).i('uLog', log && !display ? 1 : 0).i('uHasMask', mk ? 1 : 0).m('uWB', whiteBalance(A(n.temp, 0), A(n.tint, 0)))
+      const cu = n.curves, hue = !!(cu && (cu.hh?.length || cu.hs?.length || cu.hl?.length || cu.ls?.length || cu.ss?.length)), rgbc = !!(cu && (cu.m?.length || cu.r?.length || cu.g?.length || cu.b?.length)), ls = n.lut?.space ?? 'rec709'
+      g.use(fix(SH.GRADE, { uLog: log && !display, uHasMask: !!mk, uHasCurves: rgbc, uHasHue: hue, uKeyOn: !!n.key?.on, uKeyInv: !!n.key?.on && !!n.key.invert, uKeyShow: !!(n.key?.on && n.key.show), uHasLut: !!lut, uLutSpace: !lut || ls === 'rec709' ? 0 : ls === 'acescct' ? 1 : 2, uSrcSpace: lut && ls !== 'rec709' && ls !== 'acescct' ? sp.id : 0 })).s('uTex', cur).m('uWB', whiteBalance(A(n.temp, 0), A(n.tint, 0)))
         .f('uMix', A(n.mix, 1)).f('uExp', A(n.exposure, 0)).f('uCon', A(n.contrast, 1)).f('uPiv', A(n.pivot, 0.48)).f('uSat', A(n.sat, 1)).f('uVib', A(n.vib, 0)).f('uHue', A(n.hue, 0)).f('uSh', A(n.shadows, 0)).f('uHi', A(n.highlights, 0))
         .f('uLift', ...(A(n.lift, W4))).f('uGam', ...(A(n.gamma, W4))).f('uGain', ...(A(n.gain, W4))).f('uOff', ...(A(n.offset, W4)))
-        .i('uKeyOn', n.key?.on ? 1 : 0).i('uKeyInv', n.key?.invert ? 1 : 0).i('uKeyShow', n.key?.on && n.key.show ? 1 : 0)
       if (n.key) g.f('uKh', ...(n.key.h)).f('uKs', ...(n.key.s)).f('uKl', ...(n.key.l))
       if (mk) g.s('uMask', mk)
-      const cu = n.curves, hue = !!(cu && (cu.hh?.length || cu.hs?.length || cu.hl?.length || cu.ls?.length || cu.ss?.length)), rgbc = !!(cu && (cu.m?.length || cu.r?.length || cu.g?.length || cu.b?.length))
-      g.i('uHasCurves', rgbc ? 1 : 0).i('uHasHue', hue ? 1 : 0); if (rgbc || hue) g.s('uCurves', this.curveTex(n))
-      g.i('uHasLut', lut ? 1 : 0)
-      if (lut) { const k = n.lut!.space ?? 'rec709'; g.s('uLut', lut.tex, g.gl.TEXTURE_3D).f('uLutN', lut.n).f('uLutMix', n.lut!.mix ?? 1).f('uLutMin', ...(lut.lut.min)).f('uLutMax', ...(lut.lut.max)).i('uLutSpace', k === 'rec709' ? 0 : k === 'acescct' ? 1 : 2).i('uSrcSpace', sp.id).m('uSrcMi', gamutMatrix('ap1', sp.gamut)) }
+      if (rgbc || hue) g.s('uCurves', this.curveTex(n))
+      if (lut) g.s('uLut', lut.tex, g.gl.TEXTURE_3D).f('uLutN', lut.n).f('uLutMix', n.lut!.mix ?? 1).f('uLutMin', ...(lut.lut.min)).f('uLutMax', ...(lut.lut.max)).m('uSrcMi', gamutMatrix('ap1', sp.gamut))
       const out = g.tex(src.w, src.h); g.draw(out); g.free(mk); if (cur !== src) g.free(cur); cur = out
       if (lut && n.lut!.space === 'source') display = true
     }
@@ -265,8 +283,8 @@ export class Renderer {
       const t = m.kind === 'image' ? 0 : this.srcT(p, tl, c, f), fr = frames.get(needKey('media', m.id, t, m.fps || 25)); if (!fr) return
       const sp = SPACES[m.space], rot = m.rotation ?? 0, sw = rot % 180 ? fr.h : fr.w, sh = fr.h / (fr.stacked ? 2 : 1), rh = rot % 180 ? fr.w : sh, rw = rot % 180 ? sh : sw
       const [fw] = this.fitSize(p, tl, c), sc = Math.min(1, Math.max(0.05, fw * W * maxOf(c.tf?.scale, 1) * Math.max(maxOf(c.tf?.sx, 1), maxOf(c.tf?.sy, 1)) / rw))
-      const q = (v: number) => Math.max(2, Math.round(v * sc / 2) * 2); src = g.tex(q(rw), q(rh)); space = m.space; scene = sp.scene
-      g.use(fix(SH.DECODE, { uSpace: sp.id, uStack: !!fr.stacked, uPremul: !!fr.premul, uRot: rot })).s('uTex', fr.tex).m('uM', gamutMatrix(sp.gamut, 'ap1')).f('uRatio', rw / src.w, rh / src.h).f('uSrc', rw, rh).draw(src)
+      const q = (v: number) => Math.max(2, Math.round(v * sc / 2) * 2); src = g.tex(q(rw), q(rh)); space = m.space; scene = sp.scene; const one = rw / src.w < 1.01 && rh / src.h < 1.01, taps = (r: number) => one ? 1 : Math.min(6, Math.ceil(Math.max(1, r) * 1.5))
+      g.use(fix(SH.DECODE, { uSpace: sp.id, uStack: !!fr.stacked, uPremul: !!fr.premul, uRot: rot, uNx: taps(rw / src.w), uNy: taps(rh / src.h) })).s('uTex', fr.tex).m('uM', gamutMatrix(sp.gamut, 'ap1')).f('uRatio', rw / src.w, rh / src.h).f('uSrc', rw, rh).draw(src)
     } else if (c.kind === 'title') src = this.title(tl, c, c.title!, W, H, lf)
     else if (c.kind === 'generator') { const z = g.clear(g.tex(W, H)); src = this.effect(p, tl, c, { type: c.gen!.type, params: c.gen!.params }, z, f, frames); g.free(z) }
     else { src = g.tex(W, H); g.use(SH.MIX_MASK).s('uA', below).s('uB', below).f('uK', 1).i('uHas', 0).draw(src) }
@@ -282,19 +300,21 @@ export class Renderer {
     const mk = c.mask && this.mask(p, tl, c, c.mask, src.w, src.h, f, frames)
     if (mk) { const out = g.tex(src.w, src.h); g.use(SH.APPLY_MASK).s('uTex', src).s('uMask', mk).draw(out); g.free(mk); step(out) }
     // Transformation
-    const mb = c.tf?.motionBlur ?? 0, n = mb > 0 ? 17 : 1, out = g.tex(W, H)
-    const M0 = this.matrix(p, tl, c, f), shrink = src.w / (Math.hypot(M0[0] * W, M0[3] * H) || 1)
+    const mb = c.tf?.motionBlur ?? 0, n = mb > 0 ? 17 : 1, M0 = this.matrix(p, tl, c, f)
+    if (n === 1 && src.w === W && src.h === H && !c.tf?.crop && at(c.tf?.opacity, lf, 1) === 1 && M0.every((v, i) => Math.abs(v - I3[i]) < 1e-7)) return src // plan déjà à la bonne taille : rien à rééchantillonner
+    const inv = Array.from({ length: n }, (_, k) => inv3(n === 1 ? M0 : this.matrix(p, tl, c, f, (k / (n - 1) - 0.5) * mb)))
+    const out = g.tex(W, H), shrink = src.w / (Math.hypot(M0[0] * W, M0[3] * H) || 1)
     const near = (v: number, e = 0.02) => Math.abs(v - Math.round(v)) < e, sharp = Math.abs(M0[1]) + Math.abs(M0[3]) < 1e-6 && Math.abs(M0[0] * W - src.w) < 0.6 && Math.abs(M0[4] * H - src.h) < 0.6 && (near(M0[2] * W) || Math.abs(M0[2]) < 1e-6) && (near(M0[5] * H) || Math.abs(M0[5]) < 1e-6)
-    g.use(SH.TRANSFORM).s('uTex', src).i('uN', n).i('uSS', sharp ? 1 : Math.min(4, Math.max(1, Math.ceil(shrink - 0.05)))).i('uCubic', sharp ? 0 : 1).f('uRes', W, H).f('uIn', src.w, src.h).f('uOp', at(c.tf?.opacity, lf, 1)).f('uCrop', ...(at(c.tf?.crop, lf, [0, 0, 0, 0] as any)))
-    for (let k = 0; k < n; k++) g.m(`uInv[${k}]`, inv3(n === 1 ? M0 : this.matrix(p, tl, c, f, (k / (n - 1) - 0.5) * mb)))
+    g.use(fix(SH.TRANSFORM, { uN: n, uSS: sharp ? 1 : Math.min(4, Math.max(1, Math.ceil(shrink - 0.05))), uCubic: !sharp, uAff: inv.every(m => Math.abs(m[6]) + Math.abs(m[7]) + Math.abs(m[8] - 1) < 1e-9), uFull: !c.tf?.crop && n === 1 && full(inv[0]) })).s('uTex', src).f('uRes', W, H).f('uIn', src.w, src.h).f('uOp', at(c.tf?.opacity, lf, 1)).f('uCrop', ...(at(c.tf?.crop, lf, [0, 0, 0, 0] as any)))
+    inv.forEach((m, k) => g.m(`uInv[${k}]`, m).f(`uE[${k}]`, 1 / Math.hypot(m[0] / W, m[1] / H), 1 / Math.hypot(m[3] / W, m[4] / H)))
     g.draw(out); g.free(src); return out
   }
 
   render(p: Project, tl: Timeline, f: number, frames: Map<string, Frame>, o: RenderOpts = {}): Tex {
     const g = this.gl, W = Math.round(tl.width * (o.scale ?? 1)), H = Math.round(tl.height * (o.scale ?? 1))
-    let acc = g.clear(g.tex(W, H))
-    const blend = (l: Tex, mode: string) => { const n = g.tex(W, H); g.use(SH.BLEND).s('uA', acc).s('uB', l).i('uMode', Math.max(0, BLENDS.indexOf(mode))).draw(n); g.free(acc, l); acc = n }
-    for (const t of tl.tracks) {
+    let acc = g.clear(g.tex(W, H)), blank = true
+    const blend = (l: Tex, mode: string) => { if (blank && mode === 'normal') { g.free(acc); acc = l; blank = false; return } blank = false; const n = g.tex(W, H); g.use(SH.BLEND).s('uA', acc).s('uB', l).i('uMode', Math.max(0, BLENDS.indexOf(mode))).draw(n); g.free(acc, l); acc = n }
+    for (const t of tl.tracks.slice(this.floor(p, tl, f, o))) {
       if (t.kind !== 'video' || t.mute) continue
       for (const h of this.at(tl, t.id, f)) {
         if (o.only ? h.c.id !== o.only && h.prev?.id !== o.only : o.hide?.includes(h.c.id)) continue
@@ -307,15 +327,16 @@ export class Renderer {
     if (tl.grade && !o.noGrade && !o.only && !o.raw) { const r = this.grade(p, tl, null, tl.grade.nodes, acc, f, false, 'rec709', frames).tex; if (r !== acc) { g.free(acc); acc = r } }
     return acc
   }
-  /** Encode vers la cible. `present` : canevas (retourné) ; `u8` : texture lisible ; `u16` : 16 bits empaquetés. */
+  /** Encode vers la cible. `present` : canevas (retourné) ; `u8` : texture lisible ; `u16` : 16 bits par canal, dans une texture 16 bits ou empaquetés sur deux texels de 8 bits. */
   output(tl: Timeline, src: Tex, to: 'present' | 'u8' | 'u16', o: { preview?: boolean; alpha?: boolean; view?: number; cmp?: Tex; split?: number; frame?: number; bg?: [number, number, number] } = {}): Tex | null {
     const g = this.gl, out = OUTPUTS[tl.output], sdr = o.preview && out.hdr, sp = sdr ? OUTPUTS.rec709 : out
-    g.use(fix(SH.OUTPUT, { uSpace: sp.id, uPack: to === 'u16' ? 1 : 0, uAlpha: !!o.alpha, uTone: !!sdr, uDither: to === 'present', uView: o.view ?? 0, uHasCmp: !!o.cmp })).s('uTex', src).m('uM', gamutMatrix('ap1', sp.gamut)).f('uBg', ...(o.bg ?? [0, 0, 0])).f('uPeak', (tl.peak ?? 1000) / 203).i('uFlip', to === 'present' ? 1 : 0).f('uFrame', o.frame ?? 0).f('uSplit', o.split ?? 0)
+    g.use(fix(SH.OUTPUT, { uSpace: sp.id, uPack: to === 'u16' ? g.n16 ? 2 : 1 : 0, uAlpha: !!o.alpha, uTone: !!sdr, uDither: to === 'present', uView: o.view ?? 0, uHasCmp: !!o.cmp })).s('uTex', src).m('uM', gamutMatrix('ap1', sp.gamut)).f('uBg', ...(o.bg ?? [0, 0, 0])).f('uPeak', (tl.peak ?? 1000) / 203).i('uFlip', to === 'present' ? 1 : 0).f('uFrame', o.frame ?? 0).f('uSplit', o.split ?? 0)
     g.s('uCmp', o.cmp ?? src)
     if (to === 'present') { g.draw(null); return null }
-    const t = to === 'u16' ? g.tex(src.w * 2, src.h, 'u8') : g.tex(src.w, src.h, 'u8'); return g.draw(t)
+    const t = to === 'u16' ? g.n16 ? g.tex(src.w, src.h, 'u16') : g.tex(src.w * 2, src.h, 'u8') : g.tex(src.w, src.h, 'u8'); return g.draw(t)
   }
-  read(t: Tex): Uint8Array { const gl = this.gl.gl, b = new Uint8Array(t.w * t.h * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo!); gl.readPixels(0, 0, t.w, t.h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b }
+  /** Octets de la texture ; en 16 bits, deux par canal, le faible d'abord. */
+  read(t: Tex): Uint8Array { const gl = this.gl.gl, b = new Uint8Array(t.w * t.h * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo!); if (t.fmt === 'u16') { const d = new Uint16Array(b.length); gl.readPixels(0, 0, t.w, t.h, gl.RGBA, gl.UNSIGNED_SHORT, d); return new Uint8Array(d.buffer) } gl.readPixels(0, 0, t.w, t.h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b }
   /** Vérifie un shader sur mesure sans l'utiliser. Renvoie le journal d'erreurs, ou null. */
   check(kind: 'effect' | 'generator' | 'transition', params: ParamDef[], glsl: string): string | null { try { this.gl.compile(kind === 'transition' ? transitionSource(params, glsl) : effectSource(params, glsl)); return null } catch (e: any) { return String(e.message) } }
 }

@@ -23,6 +23,10 @@ describe('montage', () => {
     const v = clipsOn(tl(), tl().tracks[0].id); expect(v.map(c => [c.start, c.dur])).toEqual([[0, 50], [50, 25], [75, 125]]); expect(v[1].in).toBe(3)
     const mus = clipsOn(tl(), tl().tracks.find(t => t.name === 'A2')!.id); expect(mus).toHaveLength(1); expect(mus[0].dur).toBe(250); expect(invariants(p, tl())).toEqual([])
   })
+  it('retire un passage qui contient des plans entiers sans décaler le son', () => {
+    const { p, run, tl } = setup(); run('add_clips', { clips: [{ media: 'v', in: 0, out: 2 }, { media: 'v', in: 4, out: 6 }, { media: 'v', in: 8, out: 10 }, { media: 'v', in: 12, out: 14 }] }); run('delete_ranges', { ranges: [[40, 110]] })
+    for (const t of ['V1', 'A1']) expect(clipsOn(tl(), tl().tracks.find(x => x.name === t)!.id).map(c => [c.start, c.dur, c.in])).toEqual([[0, 40, 0], [40, 40, 8.4], [80, 50, 12]]); expect(invariants(p, tl())).toEqual([])
+  })
   it('coupe en J : le son précède l’image', () => {
     const { p, run, tl } = setup(); const r = run('add_clips', { clips: [{ media: 'v', in: 1, out: 3 }, { media: 'v', in: 5, out: 7 }] }); const s = run('split_edit', { clip: r.clips[2].id, type: 'J', frames: 10 })
     expect(s.applied).toBe(10); expect(tl().clips[r.clips[2].id].start).toBe(50); expect(tl().clips[s.sound].start).toBe(40); expect(invariants(p, tl())).toEqual([])

@@ -19,16 +19,16 @@ float gn(vec2 p,float s){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
 `
 /** Source → linéaire AP1 prémultiplié, avec réduction filtrée en lumière linéaire. */
 export const DECODE = HEAD + `
-uniform sampler2D uTex;uniform int uSpace;uniform mat3 uM;uniform vec2 uRatio;uniform bool uStack;uniform bool uPremul;uniform int uRot;uniform vec2 uSrc;
+uniform sampler2D uTex;uniform int uSpace;uniform mat3 uM;uniform vec2 uRatio;uniform bool uStack;uniform bool uPremul;uniform int uRot,uNx,uNy;uniform vec2 uSrc;
 vec4 one(vec2 uv){
   vec2 q=uRot==90?vec2(uv.y,1.-uv.x):uRot==180?1.-uv:uRot==270?vec2(1.-uv.y,uv.x):uv; float a=1.; vec4 v;
   if(uStack){float hp=.5/uSrc.y; v=texture(uTex,vec2(q.x,clamp(q.y*.5,hp,.5-hp))); a=texture(uTex,vec2(q.x,clamp(.5+q.y*.5,.5+hp,1.-hp))).g;}
   else {v=texture(uTex,q); a=v.a; if(uPremul&&a>0.)v.rgb/=a;}
   return vec4(uM*decodeRGB(uSpace,v.rgb)*a,a);}
 void main(){
-  vec2 r=max(uRatio,1.); ivec2 n=ivec2(min(ceil(r*1.5),vec2(6.))); if(r.x<1.01&&r.y<1.01){o=one(vUv);return;}
+  vec2 r=max(uRatio,1.); if(uNx==1&&uNy==1){o=one(vUv);return;}
   vec2 px=r/(uSrc*(uRot==90||uRot==270?vec2(1.):vec2(1.))); vec4 a=vec4(0.);float w=0.;
-  for(int y=0;y<n.y;y++)for(int x=0;x<n.x;x++){vec2 d=(vec2(float(x),float(y))+.5)/vec2(n)*2.-1.; float k=(1.-.8*abs(d.x))*(1.-.8*abs(d.y)); a+=one(vUv+d*px*.75)*k; w+=k;} o=a/w;}`
+  for(int y=0;y<uNy;y++)for(int x=0;x<uNx;x++){vec2 d=(vec2(float(x),float(y))+.5)/vec2(float(uNx),float(uNy))*2.-1.; float k=(1.-.8*abs(d.x))*(1.-.8*abs(d.y)); a+=one(vUv+d*px*.75)*k; w+=k;} o=a/w;}`
 
 export const TITLE_IN = HEAD + `uniform sampler2D uTex;void main(){vec4 v=texture(uTex,vUv);o=vec4(fromCode(v.rgb)*v.a,v.a);}`
 
@@ -101,10 +101,13 @@ export const BLUR = HEAD + `uniform sampler2D uTex;uniform vec2 uD;uniform float
 export const APPLY_MASK = HEAD + `uniform sampler2D uTex,uMask;void main(){o=texture(uTex,vUv)*texture(uMask,vUv).r;}`
 export const MIX_MASK = HEAD + `uniform sampler2D uA,uB,uMask;uniform bool uHas;uniform float uK;void main(){o=mix(texture(uA,vUv),texture(uB,vUv),uK*(uHas?texture(uMask,vUv).r:1.));}`
 
-export const TRANSFORM = HEAD + `uniform sampler2D uTex;uniform mat3 uInv[17];uniform int uN,uSS;uniform vec4 uCrop;uniform float uOp;uniform vec2 uRes,uIn;uniform bool uCubic;
+/** Place le plan dans le cadre. uE : pixels de sortie par unité de source, pour adoucir les bords ; uFull : le plan couvre tout le cadre, sans bord à dessiner ; uAff : ni perspective ni suivi en homographie. */
+export const TRANSFORM = HEAD + `uniform sampler2D uTex;uniform mat3 uInv[17];uniform int uN,uSS;uniform vec4 uCrop;uniform float uOp;uniform vec2 uRes,uIn,uE[17];uniform bool uCubic,uAff,uFull;
 vec4 cub(vec2 uv){vec2 p=uv*uIn-.5,i=floor(p),f=p-i;vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f),w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f);vec2 w12=w1+w2,t0=(i-.5)/uIn,t3=(i+2.5)/uIn,t12=(i+.5+w2/w12)/uIn;
  vec4 r=texture(uTex,vec2(t12.x,t0.y))*w12.x*w0.y+texture(uTex,vec2(t0.x,t12.y))*w0.x*w12.y+texture(uTex,t12)*w12.x*w12.y+texture(uTex,vec2(t3.x,t12.y))*w3.x*w12.y+texture(uTex,vec2(t12.x,t3.y))*w12.x*w3.y;float w=w12.x*w0.y+w0.x*w12.y+w12.x*w12.y+w3.x*w12.y+w12.x*w3.y;return max(r/w,vec4(0.));}
-void main(){vec4 a=vec4(0.);for(int k=0;k<uN;k++)for(int y=0;y<uSS;y++)for(int x=0;x<uSS;x++){vec2 u=vUv+((vec2(float(x),float(y))+.5)/float(uSS)-.5)/uRes;vec3 z=uInv[k]*vec3(u,1.);if(z.z<=0.)continue;vec2 q=z.xy/z.z;vec2 e=vec2(length(vec2(uInv[k][0][0],uInv[k][1][0])/uRes),length(vec2(uInv[k][0][1],uInv[k][1][1])/uRes));vec2 lo=uCrop.xy,hi=1.-uCrop.zw;vec2 c=clamp((q-lo)/e+.5,0.,1.)*clamp((hi-q)/e+.5,0.,1.);if(c.x*c.y<=0.)continue;a+=(uCubic?cub(q):texture(uTex,q))*c.x*c.y;}o=a/float(uN*uSS*uSS)*uOp;}`
+void main(){vec4 a=vec4(0.);for(int k=0;k<uN;k++)for(int y=0;y<uSS;y++)for(int x=0;x<uSS;x++){vec2 u=vUv;if(uSS>1)u+=((vec2(float(x),float(y))+.5)/float(uSS)-.5)/uRes;vec3 z=uInv[k]*vec3(u,1.);vec2 q=z.xy;if(!uAff){if(z.z<=0.)continue;q/=z.z;}
+ if(uFull){a+=uCubic?cub(q):texture(uTex,q);continue;}
+ vec2 c=clamp((q-uCrop.xy)*uE[k]+.5,0.,1.)*clamp((1.-uCrop.zw-q)*uE[k]+.5,0.,1.);if(c.x*c.y<=0.)continue;a+=(uCubic?cub(q):texture(uTex,q))*c.x*c.y;}o=a/float(uN*uSS*uSS)*uOp;}`
 
 export const BLEND = HEAD + `uniform sampler2D uA,uB;uniform int uMode;
 vec3 bl(vec3 b,vec3 s){if(uMode==2)return 1.-(1.-b)*(1.-s);if(uMode==3)return b*s;if(uMode==4)return mix(2.*b*s,1.-2.*(1.-b)*(1.-s),step(.5,b));if(uMode==5)return mix(b-(1.-2.*s)*b*(1.-b),b+(2.*s-1.)*(mix(((16.*b-12.)*b+4.)*b,sqrt(max(b,0.)),step(.25,b))-b),step(.5,s));if(uMode==6)return mix(2.*b*s,1.-2.*(1.-b)*(1.-s),step(.5,s));if(uMode==7)return max(b,s);if(uMode==8)return min(b,s);if(uMode==9)return abs(b-s);const vec3 W=vec3(.2126,.7152,.0722);if(uMode==10)return s+(dot(b,W)-dot(s,W));if(uMode==11)return b+(dot(s,W)-dot(b,W));return s;}
@@ -115,6 +118,7 @@ export const OUTPUT = HEAD + `uniform sampler2D uTex,uCmp;uniform int uSpace,uPa
 vec3 enc(vec2 uv,sampler2D t,out float al){vec4 s=texture(t,uv);al=s.a;vec3 v=uAlpha?(s.a>0.?s.rgb/s.a:vec3(0.)):s.rgb+uBg*(1.-s.a);v=uM*v;if(uTone){float m=max(v.r,max(v.g,v.b));if(m>.75){float t=(min(m,uPeak)-.75)/(uPeak-.75);v*=(.75+.25*(1.-pow(1.-t,(uPeak-.75)/.25)))/m;}}return clamp(encodeRGB(uSpace,max(v,0.)),0.,1.);}
 void main(){vec2 uv=uFlip?vec2(vUv.x,1.-vUv.y):vUv;float al;
  if(uPack==1){vec2 sz=vec2(textureSize(uTex,0));ivec2 p=ivec2(gl_FragCoord.xy);vec2 u=(vec2(float(p.x/2),float(p.y))+.5)/sz;vec3 c=enc(u,uTex,al);uvec4 q=uvec4(vec4(c,uAlpha?al:1.)*65535.+.5);uvec2 r=(p.x&1)==0?q.rg:q.ba;o=vec4(float(r.x&255u),float(r.x>>8),float(r.y&255u),float(r.y>>8))/255.;return;}
+ if(uPack==2){vec3 c=enc(vUv,uTex,al);o=vec4(c,uAlpha?al:1.);return;}
  vec3 c=(uHasCmp&&uv.x<uSplit)?enc(uv,uCmp,al):enc(uv,uTex,al);
  if(uHasCmp&&abs(uv.x-uSplit)<1./float(textureSize(uTex,0).x))c=vec3(1.);
  if(uView==1){float y=dot(c,vec3(.2126,.7152,.0722));c=y<.02?vec3(.35,0.,.6):y<.1?vec3(0.,.2,.9):y>.985?vec3(1.,0.,0.):y>.92?vec3(1.,.9,0.):abs(y-.48)<.03?vec3(0.,.75,.2):abs(y-.62)<.03?vec3(1.,.55,.65):vec3(y);}

@@ -73,7 +73,7 @@ export class Player {
   private stream(path: string, fps: number, stacked?: boolean) {
     let s = this.streams.get(path); if (!s) {
       s = new Stream(path, fps, (i, v) => { const f = v.toVideoFrame(); try { this.store(`${path}#${i}`, f.displayWidth, f.displayHeight, gl => { gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, f) }, stacked) } finally { f.close() } }, i => this.cache.has(`${path}#${i}`))
-      s.alias = (w, k) => { const a = this.cache.get(`${path}#${k}`); if (a) this.cache.set(`${path}#${w}`, { ...a, bytes: 0 }) }; this.streams.set(path, s); if (this.streams.size > 12) { const v = [...this.streams.values()].sort((a, b) => a.used - b.used)[0]; if (v !== s) { v.close(); this.streams.delete(v.path) } }
+      s.alias = (w, k) => { const a = this.cache.get(`${path}#${k}`); if (a) this.cache.set(`${path}#${w}`, { ...a, bytes: 0 }) }; this.streams.set(path, s); while (this.streams.size > 12) { const v = [...this.streams.values()].filter(x => x !== s).sort((a, b) => a.used - b.used)[0]; v.close(); this.streams.delete(v.path) }
     } s.used = ++this.tick; return s
   }
   private images = new Map<string, Promise<boolean>>()

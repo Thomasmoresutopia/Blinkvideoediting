@@ -15,9 +15,12 @@ const live = new Set<ChildProcess>()
 export const killAll = () => { for (const c of live) c.kill('SIGKILL') }
 export interface RunOpts { onProgress?: (sec: number) => void; onStdout?: (b: Buffer) => void; signal?: AbortSignal; input?: Buffer; /** Priorité basse (0 à 19) : la préparation de fond ne doit pas gêner le montage. */ nice?: number }
 /** Lance FFmpeg et renvoie sa sortie d'erreur ; rejette avec un message court et lisible. */
+const slow = new Set<ChildProcess>(), UNIX = process.platform !== 'win32'; let held = false
+/** Suspend les copies de fond pendant un export : toute la machine va au film. Windows ne sait pas suspendre un programme, la priorité basse y suffit. */
+export function hold(on: boolean) { held = on; if (UNIX) for (const c of slow) c.kill(on ? 'SIGSTOP' : 'SIGCONT') }
 export function run(args: string[], o: RunOpts = {}): Promise<string> {
   return new Promise((ok, no) => {
-    const c = spawn(FF, ['-hide_banner', '-nostdin', ...(o.onProgress ? ['-progress', 'pipe:2', '-nostats'] : []), ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); live.add(c); if (o.nice && c.pid) try { os.setPriority(c.pid, o.nice) } catch { /* déjà terminé, ou interdit */ }
+    const c = spawn(FF, ['-hide_banner', '-nostdin', ...(o.onProgress ? ['-progress', 'pipe:2', '-nostats'] : []), ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); live.add(c); if ((o.nice ?? 0) >= 12) { slow.add(c); c.on('close', () => slow.delete(c)); if (held && UNIX) c.kill('SIGSTOP') } if (o.nice && c.pid) try { os.setPriority(c.pid, o.nice) } catch { /* déjà terminé, ou interdit */ }
     let err = ''; const stop = () => c.kill('SIGKILL'); o.signal?.addEventListener('abort', stop, { once: true })
     c.stdout!.on('data', d => o.onStdout?.(d))
     c.stderr!.on('data', d => { const s = d.toString(); err = (err + s).slice(-400000); if (o.onProgress) for (const m of s.matchAll(/out_time_us=(\d+)/g)) o.onProgress(+m[1] / 1e6) })

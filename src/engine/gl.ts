@@ -1,5 +1,5 @@
 // Fine couche WebGL2 : programmes mis en cache, textures flottantes recyclées, passes plein écran.
-export interface Tex { t: WebGLTexture; w: number; h: number; fbo?: WebGLFramebuffer; fmt: 'f16' | 'u8' | 'f32' }
+export interface Tex { t: WebGLTexture; w: number; h: number; fbo?: WebGLFramebuffer; fmt: 'f16' | 'u8' | 'f32' | 'u16' }
 
 export class ShaderError extends Error {}
 const VERT = `#version 300 es
@@ -13,6 +13,8 @@ export class GL {
   private cur!: { p: WebGLProgram; u: Map<string, WebGLUniformLocation | null> }
   private unit = 0
   maxTex: number
+  /** Textures entières normalisées sur 16 bits, quand la carte sait y dessiner. */
+  n16: EXT_texture_norm16 | null = null
   /** f16 pour la visionneuse, f32 pour l'export et les mesures. */
   depth: 'f16' | 'f32' = 'f16'
   constructor(public canvas: HTMLCanvasElement | OffscreenCanvas) {
@@ -25,6 +27,8 @@ export class GL {
     const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b)
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+    const x = this.n16 = gl.getExtension('EXT_texture_norm16')
+    if (x) { const t = this.tex(4, 4, 'u16'), ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE && gl.getError() === 0; this.live.delete(t); this.drop(t); gl.bindFramebuffer(gl.FRAMEBUFFER, null); if (!ok) this.n16 = null }
     gl.disable(gl.DITHER); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.pixelStorei(gl.PACK_ALIGNMENT, 1)
   }
   compile(frag: string) {
@@ -45,7 +49,7 @@ export class GL {
     w = Math.max(1, Math.min(this.maxTex, Math.round(w))); h = Math.max(1, Math.min(this.maxTex, Math.round(h)))
     const l = this.pool.get(`${w}x${h}${fmt}`), hit = l?.pop(); if (hit) { this.live.add(hit); return hit }
     const gl = this.gl, t = this.scratch()
-    const [i] = fmt === 'f16' ? [gl.RGBA16F] : fmt === 'f32' ? [gl.RGBA32F] : [gl.RGBA8]
+    const [i] = fmt === 'f16' ? [gl.RGBA16F] : fmt === 'f32' ? [gl.RGBA32F] : fmt === 'u16' ? [this.n16!.RGBA16_EXT] : [gl.RGBA8]
     gl.texStorage2D(gl.TEXTURE_2D, 1, i, w, h); this.params()
     const fbo = gl.createFramebuffer()!; gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0)
     const r = { t, w, h, fbo, fmt }; this.live.add(r); return r
