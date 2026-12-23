@@ -27,8 +27,11 @@ interface Settings { agent: string; customAgent?: string; agentOptions: Record<s
 let settings: Settings; const SF = () => path.join(app.getPath('userData'), 'reglages.json')
 const loadSettings = () => { let s = {}; try { s = JSON.parse(fs.readFileSync(SF(), 'utf8')) } catch { /* premier lancement */ } settings = { agent: '', agentOptions: {}, speech: 'auto', language: 'fr', speak: true, handsFree: false, recent: [], keys: {}, confirmSpend: true, ...s } }
 const saveSettings = () => { fs.writeFileSync(SF() + '.tmp', JSON.stringify(settings, null, 1)); fs.renameSync(SF() + '.tmp', SF()) }
-const publicSettings = () => ({ ...settings, keys: Object.fromEntries(Object.keys(settings.keys).map(k => [k, true])) })
-const key = (k: string) => { const v = settings.keys[k]; if (!v) return ''; try { return v.startsWith('enc:') ? safeStorage.decryptString(Buffer.from(v.slice(4), 'base64')) : '' } catch { return '' } }
+/** Sans trousseau système (certains Linux), une clé vit en mémoire le temps de la session et n'est jamais écrite. */
+const kept = new Map<string, string>()
+const vault = () => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')
+const publicSettings = () => ({ ...settings, keys: Object.fromEntries([...Object.keys(settings.keys).map(k => [k, 'trousseau']), ...[...kept.keys()].map(k => [k, 'session'])]) })
+const key = (k: string) => { const v = settings.keys[k]; if (!v) return kept.get(k) ?? ''; try { return v.startsWith('enc:') ? safeStorage.decryptString(Buffer.from(v.slice(4), 'base64')) : '' } catch { return '' } }
 
 // ——— Tâches longues
 export interface Job { id: string; label: string; progress: number; message: string; state: 'run' | 'done' | 'error'; error?: string; at: number }
@@ -109,7 +112,7 @@ const callTool = (name: string, args: any, source: string, signal: AbortSignal) 
 const api: Record<string, (...a: any[]) => any> = {
   boot: async () => ({ settings: publicSettings(), platform: process.platform, version: app.getVersion(), open: openArg, mcp: { url: mcp.url(), port: mcp.port }, home: os.homedir(), videos: app.getPath('videos') }),
   'settings.set': (x: Partial<Settings>) => { const { keys: _k, ...r } = x; Object.assign(settings, r); saveSettings(); return publicSettings() },
-  'settings.key': (k: string, v: string) => { if (v && !safeStorage.isEncryptionAvailable()) throw new Error('Le trousseau du système est indisponible : la clé ne peut pas être enregistrée en sécurité.'); if (v) settings.keys[k] = 'enc:' + safeStorage.encryptString(v.trim()).toString('base64'); else delete settings.keys[k]; saveSettings(); return publicSettings() },
+  'settings.key': (k: string, v: string) => { kept.delete(k); if (v && !vault()) { delete settings.keys[k]; kept.set(k, v.trim()) } else if (v) settings.keys[k] = 'enc:' + safeStorage.encryptString(v.trim()).toString('base64'); else delete settings.keys[k]; saveSettings(); return publicSettings() },
   'dialog.import': async () => { const r = await dialog.showOpenDialog(win!, { title: 'Importer des médias', properties: ['openFile', 'multiSelections', ...(process.platform === 'darwin' ? ['openDirectory' as const] : [])] }); return r.filePaths },
   'dialog.open': async () => (await dialog.showOpenDialog(win!, { filters: [{ name: 'Projet Contrechamp', extensions: ['contrechamp'] }], properties: ['openFile'] })).filePaths[0],
   'dialog.save': async (name: string, ext: string, label: string) => (await dialog.showSaveDialog(win!, { defaultPath: path.isAbsolute(name) ? name : path.join(app.getPath('videos'), name), filters: [{ name: label, extensions: [ext] }] })).filePath,

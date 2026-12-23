@@ -68,15 +68,16 @@ export class AgentLink {
     const open = () => ctx.request(acp.methods.agent.session.new, { cwd: this.o.cwd, mcpServers: [mcp as any] }); let s: any
     try { s = await Promise.race([died, open()]) } catch (e: any) {
       if (e?.code !== -32000 && !/auth/i.test(String(e?.message))) throw new Error(this.explain(e))
-      const m = init.authMethods?.find((m: any) => !m.type || m.type === 'agent'); if (!m) throw new Error(`${def?.label ?? 'L’agent'} n'est pas connecté à un compte. Ouvrez-le une fois dans un terminal pour vous identifier, puis réessayez.`)
+      const m = init.authMethods?.find((m: any) => !m.type || m.type === 'agent'); if (!m) throw new Error(this.login())
       await Promise.race([died, ctx.request(acp.methods.agent.authenticate, { methodId: m.id })]); s = await Promise.race([died, open()])
     }
     this.session = s.sessionId; this.options = this.normalize(s); this.o.onEvent({ type: 'mode', options: this.options }); return { options: this.options, images: !!init.agentCapabilities?.promptCapabilities?.image }
   }
   private ctx(): acp.ClientContext { return this.conn.agent ?? this.conn.context ?? this.conn }
   private normalize(s: any) { return (s.configOptions ?? []).filter((o: any) => o.type === 'select' || o.options).map((o: any) => ({ id: o.id, name: o.name, category: o.category, value: o.currentValue, options: (o.options ?? []).flatMap((x: any) => x.options ?? [x]).map((x: any) => ({ value: x.value, name: x.name })) })) }
+  private login() { const a = AGENTS.find(a => a.id === this.o.id); return `${a?.label ?? 'L’agent'} n’est pas connecté à un compte. Ouvrez un terminal, lancez ${a ? `« ${a.bin[0]} »` : 'sa commande'} une fois pour vous identifier, puis renvoyez votre demande.` }
   private tail() { return this.err.trim().split('\n').slice(-2).join(' ').slice(0, 300) }
-  private explain(e: any) { return [e?.message, typeof e?.data === 'string' ? e.data : e?.data?.details, this.tail()].filter(Boolean).join(' · ') }
+  private explain(e: any) { if (e?.code === -32000 || /authenticat|not signed in|unauthori[sz]ed|\b401\b/i.test(String(e?.message))) return this.login(); return [e?.message, typeof e?.data === 'string' ? e.data : e?.data?.details, this.tail()].filter(Boolean).join(' · ') }
   private update(u: any) {
     const E = this.o.onEvent, txt = (c: any) => c?.type === 'text' ? c.text : ''
     if (u.sessionUpdate === 'agent_message_chunk') E({ type: 'text', text: txt(u.content) }); else if (u.sessionUpdate === 'agent_thought_chunk') E({ type: 'thought', text: txt(u.content) })

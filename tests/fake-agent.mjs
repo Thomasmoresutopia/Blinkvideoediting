@@ -1,0 +1,26 @@
+#!/usr/bin/env node
+// Agent factice : parle ACP à la main (sans la bibliothèque de l'application) et utilise les outils MCP qu'on lui donne.
+import readline from 'node:readline'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+const HTTP = process.argv.includes('--http'), out = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n'), wait = t => new Promise(r => setTimeout(r, t)); let mcp, n = 0, stop = false; const waits = new Map()
+const up = update => out({ method: 'session/update', params: { sessionId: 's1', update } }), say = async t => { for (const w of t.match(/\S+\s*/g)) { up({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: w } }); await wait(15) } }, req = (method, params) => new Promise(r => { const id = 'a' + ++n; waits.set(id, r); out({ id, method, params }) })
+const T = async (name, a = {}) => { const id = 't' + ++n; up({ sessionUpdate: 'tool_call', toolCallId: id, title: `mcp__contrechamp__${name}`, status: 'in_progress', rawInput: a }); const r = await mcp.callTool({ name, arguments: a }); up({ sessionUpdate: 'tool_call_update', toolCallId: id, status: r.isError ? 'failed' : 'completed' }); const t = r.content.find(c => c.type === 'text')?.text ?? ''; if (r.isError) throw new Error(t); try { return JSON.parse(t) } catch { return t } }
+const steps = {
+  async montage(ctx) {
+    up({ sessionUpdate: 'plan', entries: [{ content: 'Regarder les rushes', status: 'in_progress', priority: 'high' }, { content: 'Monter et raccorder', status: 'pending', priority: 'high' }] }); await say('Je regarde les rushes. ')
+    const g = await T('get_timeline'); for (const m of g.media) await T('contact_sheet', { media: m.id, count: 4 }); const r = await T('add_clips', { clips: g.media.map(m => ({ media: m.id, in: 1, out: 3 })) }), v = r.result.clips.filter(c => c.track === 'V1').map(c => c.id)
+    await T('match_color', { clips: v.slice(1), reference: v[0] }); await T('look', { at: '3s' }); up({ sessionUpdate: 'plan', entries: [{ content: 'Regarder les rushes', status: 'completed', priority: 'high' }, { content: 'Monter et raccorder', status: 'completed', priority: 'high' }] }); await say(`Trois plans montés et raccordés sur le premier. ${/tête de lecture/.test(ctx) ? '' : 'CONTEXTE ABSENT'}`)
+  },
+  async permission() { const r = await req('session/request_permission', { sessionId: 's1', toolCall: { toolCallId: 'p1', title: 'rm -rf /tmp/essai', kind: 'execute', rawInput: { command: 'rm -rf /tmp/essai' } }, options: [{ optionId: 'oui', name: 'Autoriser une fois', kind: 'allow_once' }, { optionId: 'non', name: 'Refuser', kind: 'reject_once' }] }); await say('Réponse reçue : ' + JSON.stringify(r.outcome)) },
+  async long() { for (let i = 0; i < 200 && !stop; i++) { await say('Je travaille. '); await wait(100) } },
+}
+readline.createInterface({ input: process.stdin }).on('line', async l => {
+  const m = JSON.parse(l); if (!m.method) { waits.get(m.id)?.(m.result); return } const ok = result => out({ id: m.id, result })
+  if (m.method === 'initialize') ok({ protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: true }, mcpCapabilities: { http: HTTP } }, authMethods: [] })
+  else if (m.method === 'session/new') { const s = m.params.mcpServers[0]; mcp = new Client({ name: 'factice', version: '1' }); await mcp.connect(s.type === 'http' ? new StreamableHTTPClientTransport(new URL(s.url), { requestInit: { headers: Object.fromEntries(s.headers.map(h => [h.name, h.value])) } }) : new StdioClientTransport({ command: s.command, args: s.args, env: { ...process.env, ...Object.fromEntries(s.env.map(e => [e.name, e.value])) } })); ok({ sessionId: 's1' }) }
+  else if (m.method === 'session/prompt') { stop = false; const t = m.params.prompt.map(p => p.text ?? '').join('\n'), ask = t.split('</contexte>').pop().trim(); try { if (/compte/.test(ask)) return out({ id: m.id, error: { code: -32000, message: 'Authentication required' } }); await (steps[ask] ?? (() => say('Entendu : ' + ask)))(t); ok({ stopReason: stop ? 'cancelled' : 'end_turn' }) } catch (e) { await say('Échec : ' + e.message); ok({ stopReason: 'end_turn' }) } }
+  else if (m.method === 'session/cancel') stop = true
+  else if (m.id !== undefined) out({ id: m.id, error: { code: -32601, message: 'inconnu' } })
+})
