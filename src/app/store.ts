@@ -21,7 +21,7 @@ export interface UI {
   page: Page; tab: string; tool: 'select' | 'blade'; snap: boolean; zoom: number; node: string | null; fx: string | null; view: number; compare: Compare | null; overlay: 'none' | 'transform' | 'mask' | 'pick' | 'qualify'; loop: boolean
   /** Masque en cours d'édition : clip, fx:<id> ou grade:<id>. */ maskAt: string
   jobs: Record<string, Job>; turns: Turn[]; agent: { id: string; state: 'off' | 'starting' | 'ready' | 'busy' | 'error'; error?: string; options: any[]; list: { id: string; label: string; path?: string; install: string; url: string }[] }
-  asks: Ask[]; toast: { text: string; bad?: boolean; at: number } | null; settings: any; boot: any; dialog: 'settings' | 'agent' | 'keys' | 'recover' | null; mediaSel: string[]; voice: { state: 'off' | 'listen' | 'hear' | 'think'; level: number; partial?: string; error?: string }; picks: { x: number; y: number; add: boolean }[]
+  asks: Ask[]; toast: { text: string; bad?: boolean; at: number } | null; settings: any; boot: any; dialog: 'settings' | 'agent' | 'keys' | 'recover' | 'versions' | null; mediaSel: string[]; voice: { state: 'off' | 'listen' | 'hear' | 'think'; level: number; partial?: string; error?: string }; picks: { x: number; y: number; add: boolean }[]
   /** Recherche de fichiers ouverte par-dessus la visionneuse ; `q` est la demande à lancer. */ finder: { open: boolean; q?: string; like?: { path: string; t?: number }; n: number }; library: Status | null
 }
 const p0 = newProject('Sans titre')
@@ -73,10 +73,10 @@ export function updateMedia(id: string, x: Partial<Media>) {
 /** Dit à la préparation quels médias sont montés : eux seuls reçoivent le son complet et une copie fluide. */
 let usedKey = ''; const sayUsed = () => { const tl = tlOf(), ids = [...new Set(Object.values(tl.clips).filter(c => c.media).sort((a, b) => a.start - b.start).map(c => c.media!))], k = get().project.id + ids.join(); if (k !== usedKey) { usedKey = k; call('media.use', ids).catch(() => {}) } }
 let useT: any; useStore.subscribe((s, o) => { if (tlOf(s).clips !== tlOf(o).clips) { clearTimeout(useT); useT = setTimeout(sayUsed, 300) } })
-const RT = ['path', 'proxy', 'pcm', 'peaks', 'strip', 'status', 'error', 'transcript', 'analysis', 'duration'] as const
+const RT = ['path', 'proxy', 'pcm', 'peaks', 'strip', 'status', 'error', 'transcript', 'analysis', 'duration', 'rendered', 'remarks', 'hasAudio', 'hasAlpha', 'size'] as const
 function carry(target: Project, dropped: Record<string, any>): Project {
   const cur = get().project; return produce(target, d => {
-    for (const [i, m] of Object.entries(cur.media)) { if (d.media[i]) for (const k of RT) (d.media[i] as any)[k] = (m as any)[k]; else if (!(i in dropped)) d.media[i] = m }
+    for (const [i, m] of Object.entries(cur.media)) { if (d.media[i]) { for (const k of RT) (d.media[i] as any)[k] = (m as any)[k]; const c = d.media[i].comp; if (c) d.media[i].duration = c.duration } else if (!(i in dropped)) d.media[i] = m }
     for (const k of ['mattes', 'trackers'] as const) for (const [i, m] of Object.entries(cur[k])) if (!d[k][i]) (d[k] as any)[i] = m
   }) as Project
 }

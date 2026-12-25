@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fr" data-nom="Conversation" data-genre="Repères" data-doc="Des messages qui arrivent l’un après l’autre. Une ligne qui commence par > part de la droite." data-transparent data-composition-variables='[{"id":"messages","type":"text","label":"Messages, un par ligne","default":"Tu es où ?\n> Sur la jetée, il y a une lumière folle\nNe bouge pas\n> Prends la caméra"},{"id":"fond","type":"color","label":"Bulle reçue","default":"#e8e4da"},{"id":"encre","type":"color","label":"Texte","default":"#191816","marque":"texte"},{"id":"accent","type":"color","label":"Accent","default":"#2f6f5e","marque":"accent"},{"id":"police","type":"font","label":"Police","default":"Inter","marque":"titre","options":[{"value":"Archivo","label":"Archivo"},{"value":"Inter","label":"Inter"},{"value":"Bricolage Grotesque","label":"Bricolage Grotesque"},{"value":"Space Grotesk","label":"Space Grotesk"},{"value":"Fraunces","label":"Fraunces"},{"value":"Instrument Serif","label":"Instrument Serif"},{"value":"Anton","label":"Anton"},{"value":"JetBrains Mono","label":"JetBrains Mono"}]}]'>
+<head>
+<meta charset="utf-8"><title>Conversation</title>
+<link rel="stylesheet" href="/lib/base.css">
+<style>
+main{font-family:var(--police),sans-serif;display:grid;place-items:center;color:var(--encre)}#f{width:min(92vw,96vmin);display:flex;flex-direction:column;gap:1.8vmin}
+.m{align-self:flex-start;max-width:78%;background:var(--fond);padding:2.2vmin 3.2vmin;border-radius:4.2vmin 4.2vmin 4.2vmin 1vmin;font-size:4.3vmin;line-height:1.28;font-weight:470;letter-spacing:-.01em;transform-origin:0 100%}
+.m.moi{align-self:flex-end;background:var(--accent);color:var(--sur);border-radius:4.2vmin 4.2vmin 1vmin 4.2vmin;transform-origin:100% 100%}
+</style>
+<script src="/lib/mouvement.js"></script>
+</head>
+<body>
+<main data-composition-id="main" data-start="0" data-duration="7">
+<div id="f"></div>
+</main>
+<script>
+const l = mv.lignes(mv.v.messages), f = document.getElementById('f'), d = (mv.fin - 1.4) / l.length; f.style.setProperty('--sur', mv.lisible(mv.v.accent))
+const e = l.map(x => { const m = document.createElement('div'); m.className = 'm' + (/^>/.test(x) ? ' moi' : ''); m.textContent = x.replace(/^>\s*/, ''); f.append(m); return m }), h = e.map(m => m.offsetHeight), gap = parseFloat(getComputedStyle(f).gap), tot = h.reduce((a, b) => a + b, 0) + gap * (l.length - 1)
+e.forEach((m, i) => mv.anime(m, { scale: [.6, 1], opacity: [0, 1] }, { at: .2 + i * d, pour: .55, courbe: 'elan' }))
+mv.image(t => { let y = 0; h.forEach((x, i) => { y += (x + (i ? gap : 0)) * mv.adouci(mv.part(t, .1 + i * d, .5)) }); f.style.translate = `0 ${(tot - y) / 2}px` })
+mv.sort('#f', { opacity: [1, 0] }, { at: mv.fin - .4, pour: .35, courbe: 'doux' })
+</script>
+</body>
+</html>

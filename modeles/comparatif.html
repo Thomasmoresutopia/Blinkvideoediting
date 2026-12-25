@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fr" data-nom="Comparatif" data-genre="Données" data-doc="Deux colonnes face à face : avant et après, l’un et l’autre." data-composition-variables='[{"id":"gauche","type":"string","label":"Titre de gauche","default":"Avant"},{"id":"a","type":"text","label":"Points de gauche","default":"Trois logiciels\nDes allers-retours\nUne nuit de rendu"},{"id":"droite","type":"string","label":"Titre de droite","default":"Maintenant"},{"id":"b","type":"text","label":"Points de droite","default":"Un seul projet\nUne phrase suffit\nLe film ce soir"},{"id":"fond","type":"color","label":"Fond","default":"#e9e3d6","marque":"fond"},{"id":"encre","type":"color","label":"Texte","default":"#23201b","marque":"texte"},{"id":"accent","type":"color","label":"Accent","default":"#24493f","marque":"accent"},{"id":"police","type":"font","label":"Police","default":"Bricolage Grotesque","marque":"titre","options":[{"value":"Archivo","label":"Archivo"},{"value":"Inter","label":"Inter"},{"value":"Bricolage Grotesque","label":"Bricolage Grotesque"},{"value":"Space Grotesk","label":"Space Grotesk"},{"value":"Fraunces","label":"Fraunces"},{"value":"Instrument Serif","label":"Instrument Serif"},{"value":"Anton","label":"Anton"},{"value":"JetBrains Mono","label":"JetBrains Mono"}]}]'>
+<head>
+<meta charset="utf-8"><title>Comparatif</title>
+<link rel="stylesheet" href="/lib/base.css">
+<style>
+main{background:var(--fond);color:var(--encre);font-family:var(--police),sans-serif}
+main{display:grid;grid-template-columns:1fr 1fr}section{padding:10vmin 7vmin;display:flex;flex-direction:column;justify-content:center;gap:4.5vmin}
+section+section{background:var(--accent);color:var(--sur)}
+h2{font-size:10vmin;font-weight:720;letter-spacing:-.04em;line-height:1}p{font-size:4.6vmin;line-height:1.2;font-weight:480;margin-top:2.4vmin}
+@media (max-aspect-ratio:1/1){main{grid-template-columns:none;grid-template-rows:1fr 1fr}}
+</style>
+<script src="/lib/mouvement.js"></script>
+</head>
+<body>
+<main data-composition-id="main" data-start="0" data-duration="6">
+<section><h2 data-var-text="gauche"></h2><div id="A"></div></section><section><h2 data-var-text="droite"></h2><div id="B"></div></section>
+</main>
+<script>
+const v = mv.v, S = document.querySelectorAll('section'); document.querySelector('main').style.setProperty('--sur', mv.lisible(v.accent)); for (const [e, l] of [[A, v.a], [B, v.b]]) for (const x of mv.lignes(l)) { const p = document.createElement('p'); p.textContent = x; e.append(p) }
+const haut = innerHeight > innerWidth; mv.anime(S[1], { clipPath: [haut ? 'inset(100% 0 0 0)' : 'inset(0 0 0 100%)', 'inset(0 0 0 0)'] }, { at: mv.fin * .3, pour: .9, courbe: 'doux' })
+;[[0, .1], [1, mv.fin * .3 + .45]].forEach(([i, at]) => { mv.anime(mv.decoupe(S[i].querySelectorAll('h2')), { transform: ['translateY(110%)', 'none'] }, { at, pour: .8, pas: .05 }); [...S[i].querySelectorAll('p')].forEach((p, k) => mv.anime(mv.decoupe(p), { transform: ['translateY(110%)', 'none'] }, { at: at + .25 + k * .16, pour: .7, pas: .03 })) })
+</script>
+</body>
+</html>

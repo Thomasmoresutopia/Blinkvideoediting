@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="fr" data-nom="Typographie cinétique" data-genre="Titres" data-doc="Des phrases courtes en plein cadre, une par temps fort. À caler sur une musique." data-composition-variables='[{"id":"phrases","type":"text","label":"Phrases, une par ligne","default":"On filme\nOn écoute\nOn coupe\nOn recommence"},{"id":"fond","type":"color","label":"Fond","default":"#111111","marque":"fond"},{"id":"encre","type":"color","label":"Texte","default":"#f6f3ec","marque":"texte"},{"id":"accent","type":"color","label":"Accent","default":"#ff5a36","marque":"accent"},{"id":"police","type":"font","label":"Police","default":"Anton","marque":"titre","options":[{"value":"Archivo","label":"Archivo"},{"value":"Inter","label":"Inter"},{"value":"Bricolage Grotesque","label":"Bricolage Grotesque"},{"value":"Space Grotesk","label":"Space Grotesk"},{"value":"Fraunces","label":"Fraunces"},{"value":"Instrument Serif","label":"Instrument Serif"},{"value":"Anton","label":"Anton"},{"value":"JetBrains Mono","label":"JetBrains Mono"}]}]'>
+<head>
+<meta charset="utf-8"><title>Typographie cinétique</title>
+<link rel="stylesheet" href="/lib/base.css">
+<style>
+main{background:var(--fond);color:var(--encre);font-family:var(--police),sans-serif}
+.p{position:absolute;inset:0;display:grid;place-items:center;padding:4vmin;text-align:center;background:var(--fond)}
+.p b{font-weight:400;font-size:46vmin;line-height:1;text-transform:uppercase;letter-spacing:-.01em}
+.p:nth-child(even){background:var(--accent);color:var(--fond)}
+</style>
+<script src="/lib/mouvement.js"></script>
+</head>
+<body>
+<main data-composition-id="main" data-start="0" data-duration="6">
+
+</main>
+<script>
+const l = mv.lignes(mv.v.phrases), main = document.querySelector('main'), d = mv.fin / l.length
+l.forEach((x, i) => {
+  const p = document.createElement('div'); p.className = 'p'; p.innerHTML = '<b></b>'; p.firstChild.textContent = x; main.append(p); mv.ajuste(p.firstChild, { l: innerWidth * .93, h: innerHeight * .9 })
+  const dir = [['inset(100% 0 0 0)', '0 30%'], ['inset(0 0 0 100%)', '18% 0'], ['inset(0 0 100% 0)', '0 -30%'], ['inset(0 100% 0 0)', '-18% 0']][i % 4]
+  if (i) mv.anime(p, { clipPath: [dir[0], 'inset(0 0 0 0)'] }, { at: i * d - .12, pour: .42, courbe: 'vif' })
+  mv.anime(p.firstChild, { translate: [dir[1], '0 0'] }, { at: i * d - .12, pour: .6 }); mv.anime(p.firstChild, { scale: [1, 1.07] }, { at: i * d, pour: d, courbe: 'lin' })
+})
+</script>
+</body>
+</html>

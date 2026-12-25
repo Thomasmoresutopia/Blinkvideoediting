@@ -1,6 +1,7 @@
 // Outils de l'agent. Les commandes de montage sont celles de l'interface ; s'y ajoutent la vue, l'écoute, les mesures et l'IA image.
 import { z } from 'zod'
 import { balance, matchTo, pickColour } from '../app/color-match'
+import { settled } from '../app/comps'
 import { call, url } from '../app/native'
 import { loadPeaks, player } from '../app/player'
 import { drawScope, stats, type Img } from '../app/scopes'
@@ -16,6 +17,7 @@ import type { Found, Status, Where } from '../core/search'
 import type { Clip, Media, Project, Timeline } from '../core/types'
 import { active, app3, at as valAt, clipEnd, clipsOn, duration, fpsOf, group, inv3, isAnim, lane, laneBetween, parseTime, prevClip, speedOf, srcSpan, srcTime, tc, toFrame, toSec, uid, wordsIn } from '../core/util'
 import { EFFECTS, TRANSITIONS } from '../engine/effects'
+import { motionTools } from './motion-tools'
 
 export interface RunCtx { turn?: string; signal?: AbortSignal; see: (label: string, img: string) => void; file: (path: string, label: string) => void; ask: (title: string, detail: string, price: string) => Promise<boolean> }
 export interface Tool { name: string; doc: string; args: z.ZodType; ro?: boolean; run: (a: any, c: RunCtx) => Promise<any> }
@@ -200,6 +202,7 @@ function regroup(l: Issue[]) {
 }
 tool('qc_check', 'Contrôle avant livraison : trous, son décalé de son image, images flash, plans noirs ou écrêtés, sources manquantes, vitesse de lecture des textes, écarts de lumière, sonie.', {}, async (_, c) => { const r = await qc(true, c.signal); return { ...r, issues: regroup(r.issues) } }, true)
 export async function exportFile(o: { format: string; path?: string; from?: number; to?: number; scale?: number; quality?: string; loudness?: number | null; alpha?: boolean }) {
+  await settled([...new Set(Object.values(tlOf().clips).flatMap(c => c.media && c.on !== false ? [c.media] : []))])
   const s = get(), f = FORMATS.find(x => x.id === o.format) ?? bad(`Format inconnu : ${o.format}. Formats : ${FORMATS.map(x => x.id).join(', ')}.`), tl = tlOf(s), hdr = tl.output === 'pq' || tl.output === 'hlg'; if (hdr && f.audio !== 'only' && !f.hdr) bad(`${f.label} ne porte pas le HDR : choisis h265, prores422hq ou dnxhr.`)
   const base = `${s.project.name === 'Sans titre' ? 'Contrechamp' : s.project.name}${Object.keys(s.project.timelines).length > 1 ? ' ' + tl.name : ''}`.replace(/[\\/:*?"<>|]/g, '-'), d = new Date(), stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}h${String(d.getMinutes()).padStart(2, '0')}`; let out = o.path ?? `${s.boot.videos}/${base} ${stamp}.${f.ext}`; if (!new RegExp(`\\.${f.ext}$`, 'i').test(out)) out += '.' + f.ext
   const luts: Record<string, string> = {}; for (const g of [tl.grade, ...Object.values(tl.clips).map(c => c.grade)]) for (const n of g?.nodes ?? []) if (n.lut) luts[n.lut.path] = await call('lut.read', n.lut.path); return call('export.start', s.project, { timeline: tl.id, format: f.id, out, from: o.from, to: o.to, scale: o.scale, quality: o.quality, loudness: o.loudness === undefined ? -14 : o.loudness, alpha: o.alpha }, luts)
@@ -216,7 +219,10 @@ tool('redo', 'Rétablit des étapes annulées.', { steps: z.number().int().min(1
 tool('batch', 'Exécute plusieurs commandes de montage en une seule étape : tout réussit, ou rien ne change. Chaque entrée : {command, args}. Pour les gestes répétitifs.', { label: z.string(), commands: z.array(z.object({ command: z.string(), args: z.record(z.string(), z.any()) })).min(1).max(400) }, async (a, c) => { for (const x of a.commands) if (x.command === 'create_shader') checkShader(x.args); return commit(a.commands.map((x: any) => [x.command, x.args]), { by: 'agent', turn: c.turn, label: a.label }) })
 const checkShader = (a: any) => { const e = player.R.check(a.kind, a.params ?? [], a.glsl); if (e) bad(`Le shader ne compile pas :\n${e.slice(0, 1500)}`) }
 
-for (const c of COMMANDS.values()) T.push({ name: c.name, doc: c.doc, args: c.args, run: async (a, x) => {
+motionTools({ tool, media, ready, transcribe, sheet, image, solo, Time })
+/** Commandes internes : l'agent passe par un outil plus complet du même geste. */
+const INNER = new Set(['add_composition', 'update_composition', 'restore_project'])
+for (const c of COMMANDS.values()) if (!INNER.has(c.name)) T.push({ name: c.name, doc: c.doc, args: c.args, run: async (a, x) => {
   if (c.name === 'create_shader') checkShader(a); if (c.name === 'add_effect' && a.type === 'chroma-key' && !a.params?.color) a = await keyed(a)
   const before = tlOf(), r = dispatch(c.name, a, { by: 'agent', turn: x.turn }), tl = tlOf(), lost = /^(add|move|slip|trim)_?/.test(c.name) && before.id === tl.id ? Object.values(before.clips).filter(q => !tl.clips[q.id]).map(q => q.name) : []
   return { ok: true, result: compact(r), ...(lost.length ? { replaced: lost, note: 'Ces plans étaient au même endroit sur la même piste et ont été recouverts.' } : {}), timeline: { duration: duration(tl), tc: tc(tl, duration(tl)) } } } })

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="fr" data-nom="Points clés" data-genre="Textes" data-doc="Une liste courte qui se construit point par point." data-composition-variables='[{"id":"titre","type":"string","label":"Titre","default":"Avant de tourner"},{"id":"points","type":"text","label":"Points, un par ligne","default":"Repérer la lumière du matin\nÉcouter le lieu les yeux fermés\nÉcrire la dernière image"},{"id":"fond","type":"color","label":"Fond","default":"#f5f2ea","marque":"fond"},{"id":"encre","type":"color","label":"Texte","default":"#191816","marque":"texte"},{"id":"accent","type":"color","label":"Accent","default":"#2f5d50","marque":"accent"},{"id":"police","type":"font","label":"Police","default":"Bricolage Grotesque","marque":"titre","options":[{"value":"Archivo","label":"Archivo"},{"value":"Inter","label":"Inter"},{"value":"Bricolage Grotesque","label":"Bricolage Grotesque"},{"value":"Space Grotesk","label":"Space Grotesk"},{"value":"Fraunces","label":"Fraunces"},{"value":"Instrument Serif","label":"Instrument Serif"},{"value":"Anton","label":"Anton"},{"value":"JetBrains Mono","label":"JetBrains Mono"}]}]'>
+<head>
+<meta charset="utf-8"><title>Points clés</title>
+<link rel="stylesheet" href="/lib/base.css">
+<style>
+main{background:var(--fond);color:var(--encre);font-family:var(--police),sans-serif}
+main{padding:9vmin 10vmin;display:flex;flex-direction:column;justify-content:center;gap:5.5vmin}
+h1{font-size:9.5vmin;font-weight:700;letter-spacing:-.035em;line-height:1}
+ul{list-style:none}li{display:flex;align-items:center;font-size:5.4vmin;line-height:1.15;font-weight:500;letter-spacing:-.015em;padding:2.7vmin 0;position:relative}
+li::before{content:"";position:absolute;left:0;top:0;width:100%;height:.35vmin;background:var(--encre);transform-origin:0 50%;scale:var(--t,0) 1}
+</style>
+<script src="/lib/mouvement.js"></script>
+</head>
+<body>
+<main data-composition-id="main" data-start="0" data-duration="7">
+<h1 data-var-text="titre"></h1><ul></ul>
+</main>
+<script>
+const l = mv.lignes(mv.v.points), u = document.querySelector('ul'), d = Math.min(1.3, (mv.fin - 2.2) / l.length)
+for (const x of l) { const e = document.createElement('li'), s = document.createElement('span'); s.textContent = x; e.append(s); u.append(e) }
+mv.anime(mv.decoupe('h1'), { transform: ['translateY(110%)', 'none'] }, { at: .1, pour: .9, pas: .06 })
+;[...u.children].forEach((e, i) => { const a = .7 + i * d; mv.image(t => e.style.setProperty('--t', mv.adouci(mv.part(t, a, .8)))); mv.anime(mv.decoupe(e.firstChild), { transform: ['translateY(110%)', 'none'] }, { at: a + .15, pour: .8, pas: .035 }) })
+</script>
+</body>
+</html>

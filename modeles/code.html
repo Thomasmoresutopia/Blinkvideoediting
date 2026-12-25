@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="fr" data-nom="Code à l’écran" data-genre="Repères" data-doc="Un extrait de code ou une commande qui s’écrit dans une fenêtre." data-composition-variables='[{"id":"fichier","type":"string","label":"Nom du fichier","default":"montage.js"},{"id":"code","type":"text","label":"Code","default":"const film = rushes\n  .filter(plan => plan.juste)\n  .sort(parEmotion)\n\nfilm.exporter(\"master.mov\")"},{"id":"fond","type":"color","label":"Fond","default":"#d9d3c6","marque":"fond"},{"id":"fenetre","type":"color","label":"Fenêtre","default":"#1d1c1a"},{"id":"encre","type":"color","label":"Texte","default":"#ece7dc"},{"id":"accent","type":"color","label":"Accent","default":"#f0a868","marque":"accent"}]'>
+<head>
+<meta charset="utf-8"><title>Code à l’écran</title>
+<link rel="stylesheet" href="/lib/base.css">
+<style>
+main{background:var(--fond);display:grid;place-items:center}
+#w{width:min(88vw,150vmin);background:var(--fenetre);color:var(--encre);border-radius:2vmin;overflow:hidden;box-shadow:0 4vmin 9vmin #0004}
+header{font:500 2.5vmin "Archivo";padding:2.2vmin 3vmin;opacity:.65}pre{font:450 4vmin/1.6 "JetBrains Mono",monospace;padding:1vmin 4vmin 5vmin;white-space:pre-wrap;overflow-wrap:anywhere;font-variant-ligatures:none}
+.c{opacity:0}.c.on{opacity:1}.k{color:var(--accent)}.q{color:#9fc4a5}.h{opacity:.5}#cur{display:inline-block;width:.5em;height:1.15em;margin-right:-.5em;vertical-align:-.2em;background:var(--accent)}
+</style>
+<script src="/lib/mouvement.js"></script>
+</head>
+<body>
+<main data-composition-id="main" data-start="0" data-duration="7">
+<div id="w"><header data-var-text="fichier"></header><pre></pre></div>
+</main>
+<script>
+const v = mv.v, pre = document.querySelector('pre'), src = String(v.code), re = /(\/\/.*|#.*)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`)|\b(const|let|var|function|return|if|else|for|while|import|from|export|class|new|await|async|def|print|in|of|true|false|null|npm|git|cd)\b/g
+const C = Array(src.length).fill(''); for (const m of src.matchAll(re)) for (let i = 0; i < m[0].length; i++) C[m.index + i] = m[1] ? 'h' : m[2] ? 'q' : 'k'
+const L = [...src].map((ch, i) => { const s = document.createElement('span'); s.className = 'c ' + (C[i] ?? ''); s.textContent = ch; pre.append(s); return s }), cur = document.createElement('span'); cur.id = 'cur'
+const T = Math.min(mv.fin - 2, L.length * .055); mv.image(t => { const n = Math.floor(mv.part(t, .7, T) * L.length); L.forEach((s, i) => s.classList.toggle('on', i < n)); L[n] ? pre.insertBefore(cur, L[n]) : pre.append(cur); cur.style.opacity = t > .7 + T && t % 1 > .55 ? 0 : 1 })
+mv.anime('#w', { translate: ['0 10vmin', '0 0'], opacity: [0, 1] }, { pour: .9 })
+</script>
+</body>
+</html>

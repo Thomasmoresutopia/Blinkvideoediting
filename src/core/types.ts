@@ -1,4 +1,5 @@
 // Modèle de projet : la seule source de vérité, partagée par l'interface, l'agent et le rendu.
+import type { Brand, Comp } from '../comp/types'
 
 export type Ease = 'linear' | 'in' | 'out' | 'inout' | 'hold' | [number, number, number, number]
 export interface Key<T> { t: number; v: T; e?: Ease }
@@ -53,6 +54,12 @@ export interface Media {
   analysis?: MediaAnalysis
   /** Origine d'un média produit par l'IA ou dérivé d'un autre. */
   origin?: { by: 'ai' | 'derived'; from?: string; at?: number; prompt?: string; model?: string }
+  /** Composition animée : le fichier de `path` en est le rendu, refait dès que ses pages changent. */
+  comp?: Comp & { duration: number }
+  /** Clé de la composition que montre `path`. */
+  rendered?: string
+  /** Remarques du dernier rendu : fichiers absents, erreurs de script. */
+  remarks?: string[]
 }
 
 export interface Shape {
@@ -195,6 +202,7 @@ export interface Project {
   trackers: Record<string, Tracker>
   shaders: Record<string, CustomShader>
   looks: Look[]
+  brand?: Brand
 }
 
 export type Author = 'user' | 'agent' | 'voice'

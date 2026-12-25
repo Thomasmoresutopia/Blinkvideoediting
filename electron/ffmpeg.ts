@@ -88,7 +88,7 @@ export async function proxy(m: Media, onP: (f: number) => void, signal?: AbortSi
   const p = await probe(m.path), v = p.video!, k = Math.min(1, 1920 / m.width, 1088 / m.height), w = Math.round(m.width * k / 2) * 2, h = Math.round(m.height * k / 2) * 2
   const sc = `scale=${w}:${h}:flags=bicubic+accurate_rnd+full_chroma_int:${/^(rgb|bgr|gbr|argb|abgr|pal|gray)/.test(v.pix) ? '' : scaleArgs(m, v.pix) + ':'}out_color_matrix=bt709:out_range=tv,setsar=1`
   const base = `${v.interlaced ? 'bwdif=mode=send_frame,' : ''}fps=${rat(m.fps)}:start_time=0`
-  const vf = v.alpha ? `[0:v:0]${base},format=${v.bits > 8 ? 'gbrap16le' : 'gbrap'},split[a][b];[b]alphaextract,scale=${w}:${h},format=yuv420p[al];[a]${sc.replace(scaleArgs(m, v.pix) + ':', '')},format=yuv420p[c];[c][al]vstack[o]` : `[0:v:0]${base},${sc},format=yuv420p[o]`
+  const vf = (m.hasAlpha ?? v.alpha) ? `[0:v:0]${base},format=${v.bits > 8 ? 'gbrap16le' : 'gbrap'},split[a][b];[b]alphaextract,scale=${w}:${h},format=yuv420p[al];[a]${sc.replace(scaleArgs(m, v.pix) + ':', '')},format=yuv420p[c];[c][al]vstack[o]` : `[0:v:0]${base},${sc},format=yuv420p[o]`
   return once(cached(m.path, 'proxy4', '.mp4'), t => run(['-y', '-i', m.path, '-filter_complex', vf, '-map', '[o]', '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-g', '12', '-bf', '0', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv', '-movflags', '+faststart', t], { onProgress: s => onP(Math.min(1, s / m.duration)), signal, nice: 12 }))
 }
 export const rat = (f: number) => { for (const [a, b] of [[24000, 1001], [30000, 1001], [60000, 1001], [120000, 1001]]) if (Math.abs(f - a / b) < 0.005) return `${a}/${b}`; return String(+f.toFixed(4)) }

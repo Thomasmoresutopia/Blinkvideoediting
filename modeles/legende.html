@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fr" data-nom="Légende pointée" data-genre="Repères" data-doc="Un point, un trait et une étiquette sur un détail de l’image. Fond transparent." data-transparent data-composition-variables='[{"id":"texte","type":"string","label":"Texte","default":"Lentille de 1932"},{"id":"detail","type":"string","label":"Détail","default":"Trouvée au grenier"},{"id":"x","type":"number","label":"Position horizontale","default":0.42,"min":0,"max":1,"step":0.01},{"id":"y","type":"number","label":"Position verticale","default":0.56,"min":0,"max":1,"step":0.01},{"id":"sens","type":"enum","label":"Étiquette","default":"droite","options":[{"value":"droite","label":"À droite"},{"value":"gauche","label":"À gauche"}]},{"id":"encre","type":"color","label":"Texte","default":"#ffffff","marque":"texte"},{"id":"accent","type":"color","label":"Accent","default":"#f2a65a","marque":"accent"},{"id":"police","type":"font","label":"Police","default":"Archivo","marque":"titre","options":[{"value":"Archivo","label":"Archivo"},{"value":"Inter","label":"Inter"},{"value":"Bricolage Grotesque","label":"Bricolage Grotesque"},{"value":"Space Grotesk","label":"Space Grotesk"},{"value":"Fraunces","label":"Fraunces"},{"value":"Instrument Serif","label":"Instrument Serif"},{"value":"Anton","label":"Anton"},{"value":"JetBrains Mono","label":"JetBrains Mono"}]}]'>
+<head>
+<meta charset="utf-8"><title>Légende pointée</title>
+<link rel="stylesheet" href="/lib/base.css">
+<style>
+main{color:var(--encre);font-family:var(--police),sans-serif}#p{position:absolute;width:0;height:0}
+.r{position:absolute;width:5.4vmin;height:5.4vmin;margin:-2.7vmin;border:.4vmin solid var(--accent);border-radius:50%}.d{position:absolute;width:1.6vmin;height:1.6vmin;margin:-.8vmin;border-radius:50%;background:var(--accent)}
+svg{position:absolute;overflow:visible;width:1px;height:1px}path{fill:none;stroke:var(--encre);stroke-width:.35vmin}
+.t{position:absolute;bottom:10.6vmin;left:12vmin;white-space:nowrap;text-shadow:0 0 2vmin #0009}.g .t{left:auto;right:12vmin;text-align:right}h2{font-size:4.4vmin;font-weight:700;letter-spacing:-.02em;line-height:1.15}p{font-size:2.7vmin;opacity:.9}
+</style>
+<script src="/lib/mouvement.js"></script>
+</head>
+<body>
+<main data-composition-id="main" data-start="0" data-duration="4">
+<div id="p"><svg><path/></svg><div class="r"></div><div class="d"></div><div class="t"><h2 data-var-text="texte"></h2><p data-var-text="detail"></p></div></div>
+</main>
+<script>
+const v = mv.v, u = Math.min(innerWidth, innerHeight) / 100, s = v.sens === 'gauche' ? -1 : 1, P = document.getElementById('p'); P.style.left = v.x * 100 + '%'; P.style.top = v.y * 100 + '%'; if (s < 0) P.className = 'g'
+const w = document.querySelector('.t').offsetWidth, path = document.querySelector('path'); path.setAttribute('d', `M${s * 2 * u} ${-2 * u}L${s * 10 * u} ${-9.6 * u}H${s * (12 * u + w)}`); const L = path.getTotalLength(); path.style.strokeDasharray = L
+mv.anime('.d', { scale: [0, 1] }, { pour: .5, courbe: 'elan' }); mv.anime('.r', { scale: [0, 1], opacity: [0, 1] }, { at: .1, pour: .7 }); mv.anime(path, { strokeDashoffset: [L, 0] }, { at: .25, pour: .7, courbe: 'doux' })
+const k = mv.decoupe('h2,p'); mv.anime(k, { transform: ['translateY(110%)', 'none'] }, { at: .6, pour: .7, pas: .04 }); mv.sort('#p', { opacity: [1, 0] }, { at: mv.fin - .4, pour: .35, courbe: 'doux' })
+</script>
+</body>
+</html>

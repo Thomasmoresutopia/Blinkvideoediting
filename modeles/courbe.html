@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="fr" data-nom="Courbe" data-genre="Données" data-doc="Une évolution dans le temps, tracée de gauche à droite." data-composition-variables='[{"id":"titre","type":"string","label":"Titre","default":"Spectateurs en salle, en milliers"},{"id":"donnees","type":"text","label":"Données, « nom = valeur » par ligne","default":"2019 = 84\n2020 = 22\n2021 = 41\n2022 = 63\n2023 = 79\n2024 = 97"},{"id":"unite","type":"string","label":"Unité","default":""},{"id":"fond","type":"color","label":"Fond","default":"#10201d","marque":"fond"},{"id":"encre","type":"color","label":"Texte","default":"#eef2ea","marque":"texte"},{"id":"accent","type":"color","label":"Accent","default":"#f0b54a","marque":"accent"},{"id":"police","type":"font","label":"Police","default":"Archivo","marque":"titre","options":[{"value":"Archivo","label":"Archivo"},{"value":"Inter","label":"Inter"},{"value":"Bricolage Grotesque","label":"Bricolage Grotesque"},{"value":"Space Grotesk","label":"Space Grotesk"},{"value":"Fraunces","label":"Fraunces"},{"value":"Instrument Serif","label":"Instrument Serif"},{"value":"Anton","label":"Anton"},{"value":"JetBrains Mono","label":"JetBrains Mono"}]}]'>
+<head>
+<meta charset="utf-8"><title>Courbe</title>
+<link rel="stylesheet" href="/lib/base.css">
+<style>
+main{background:var(--fond);color:var(--encre);font-family:var(--police),sans-serif}
+main{padding:7vmin 8vmin}h1{font-size:6.2vmin;line-height:1.05;font-weight:700;letter-spacing:-.025em}
+svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+path{fill:none;stroke:var(--accent);stroke-width:.85vmin;stroke-linecap:round;stroke-linejoin:round}
+.x{position:absolute;font-size:2.8vmin;opacity:.75;transform:translate(-50%,0);font-variant-numeric:tabular-nums}
+.l{position:absolute;height:.2vmin;background:currentColor;opacity:.16;left:8vmin;right:8vmin;transform-origin:0 0}
+#t{position:absolute;font-size:5.4vmin;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums;white-space:nowrap}
+</style>
+<script src="/lib/mouvement.js"></script>
+</head>
+<body>
+<main data-composition-id="main" data-start="0" data-duration="7">
+<h1 data-var-text="titre"></h1><svg><path/><circle r="0" fill="var(--accent)"/></svg><div id="t"></div>
+</main>
+<script>
+const v = mv.v, D = mv.lignes(v.donnees).map(l => { const i = Math.max(l.lastIndexOf('='), l.lastIndexOf(':')); return { n: l.slice(0, i).trim(), v: parseFloat(l.slice(i + 1).replace(/\s/g, '').replace(',', '.')) || 0, d: (l.slice(i + 1).match(/[.,](\d+)/)?.[1] ?? '').length } })
+const W = innerWidth, H = innerHeight, u = Math.min(W, H) / 100, x0 = 13 * u, x1 = W - 18 * u, y0 = H - 17 * u, y1 = 27 * u, hi = Math.max(...D.map(d => d.v)), lo = Math.min(0, ...D.map(d => d.v)), X = i => x0 + (x1 - x0) * i / Math.max(1, D.length - 1), Y = q => y0 - (q - lo) / ((hi - lo) || 1) * (y0 - y1), main = document.querySelector('main')
+for (let i = 0; i < 4; i++) { const l = document.createElement('div'); l.className = 'l'; l.style.top = y0 - (y0 - y1) * i / 3 + 'px'; main.prepend(l); mv.anime(l, { scale: ['0 1', '1 1'] }, { at: .1 + i * .08, pour: 1 }) }
+const path = document.querySelector('path'), dot = document.querySelector('circle'); path.setAttribute('d', D.map((d, i) => `${i ? 'L' : 'M'}${X(i)} ${Y(d.v)}`).join(' ')); const L = path.getTotalLength(), A = .7, T = Math.min(3.4, mv.fin * .55); path.style.strokeDasharray = `${L} ${L * 2}`
+D.forEach((d, i) => { const e = document.createElement('div'); e.className = 'x'; e.textContent = d.n; e.style.cssText = `left:${X(i)}px;top:${y0 + 3 * u}px`; main.append(e); mv.anime(e, { opacity: [0, .75] }, { at: A + T * i / D.length, pour: .4 }) })
+mv.image(q => { const k = mv.part(q, A, T), s = k * k * (3 - 2 * k), p = path.getPointAtLength(L * s), f = (p.x - x0) / (x1 - x0) * (D.length - 1), i = Math.min(D.length - 2, Math.max(0, Math.floor(f))), val = D.length > 1 ? D[i].v + (D[i + 1].v - D[i].v) * (f - i) : D[0].v; path.style.strokeDashoffset = L * (1 - s); path.style.opacity = q > A ? 1 : 0; dot.setAttribute('cx', p.x); dot.setAttribute('cy', p.y); dot.setAttribute('r', 1.5 * u * mv.part(q, A - .2, .3)); t.textContent = mv.nombre(val, Math.max(...D.map(d => d.d))) + v.unite; t.style.left = p.x + 2.6 * u + 'px'; t.style.top = p.y - 7 * u + 'px'; t.style.opacity = mv.part(q, A - .1, .3) })
+mv.anime(mv.decoupe('h1'), { transform: ['translateY(110%)', 'none'] }, { at: .05, pour: .9, pas: .05 })
+</script>
+</body>
+</html>

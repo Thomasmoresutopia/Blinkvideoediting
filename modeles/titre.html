@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="fr" data-nom="Titre animé" data-genre="Titres" data-doc="Titre en grand, mot après mot, avec un surtitre. Se pose sur des images ou sur un fond." data-transparent data-composition-variables='[{"id":"surtitre","type":"string","label":"Surtitre","default":"Un film de Contrechamp"},{"id":"titre","type":"text","label":"Titre","default":"Tout commence\npar une image"},{"id":"encre","type":"color","label":"Texte","default":"#ffffff","marque":"texte"},{"id":"accent","type":"color","label":"Accent","default":"#f2a65a","marque":"accent"},{"id":"police","type":"font","label":"Police","default":"Archivo","marque":"titre","options":[{"value":"Archivo","label":"Archivo"},{"value":"Inter","label":"Inter"},{"value":"Bricolage Grotesque","label":"Bricolage Grotesque"},{"value":"Space Grotesk","label":"Space Grotesk"},{"value":"Fraunces","label":"Fraunces"},{"value":"Instrument Serif","label":"Instrument Serif"},{"value":"Anton","label":"Anton"},{"value":"JetBrains Mono","label":"JetBrains Mono"}]},{"id":"place","type":"enum","label":"Position","default":"centre","options":[{"value":"centre","label":"Centre"},{"value":"bas","label":"En bas à gauche"}]}]'>
+<head>
+<meta charset="utf-8"><title>Titre animé</title>
+<link rel="stylesheet" href="/lib/base.css">
+<style>
+main{color:var(--encre);font-family:var(--police),sans-serif;display:grid;place-items:center;text-align:center;padding:8vmin}
+main.bas{place-items:end start;text-align:left}
+p{font-size:2.9vmin;font-weight:600;letter-spacing:.02em;margin-bottom:2.6vmin;color:var(--accent)}
+h1{font-size:14vmin;line-height:.98;font-weight:750;letter-spacing:-.035em;text-wrap:balance}
+</style>
+<script src="/lib/mouvement.js"></script>
+</head>
+<body>
+<main data-composition-id="main" data-start="0" data-duration="5">
+<div class="bloc"><p data-var-text="surtitre"></p><h1 data-var-text="titre"></h1></div>
+</main>
+<script>
+const v = mv.v; document.querySelector('main').className = v.place
+mv.ajuste('h1', { l: innerWidth * .86, h: innerHeight * .66 })
+const mots = mv.decoupe('h1'), petit = mv.decoupe('p')
+mv.anime(petit, { transform: ['translateY(110%)', 'none'] }, { at: .1, pour: .7, pas: .03 })
+mv.anime(mots, { transform: ['translateY(112%) rotate(5deg)', 'none'] }, { at: .25, pour: 1, pas: .09 })
+mv.anime('.bloc', { scale: [1, 1.035] }, { pour: mv.fin, courbe: 'lin' })
+mv.sort([...petit, ...mots], { transform: ['none', 'translateY(-112%)'] }, { at: mv.fin - .75, pour: .5, pas: .02 })
+</script>
+</body>
+</html>

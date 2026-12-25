@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fr" data-nom="Étapes" data-genre="Données" data-doc="Un parcours en trois à six étapes, relié par un trait qui avance." data-composition-variables='[{"id":"titre","type":"string","label":"Titre","default":"Du scénario à la salle"},{"id":"etapes","type":"text","label":"Étapes, une par ligne","default":"Écriture\nRepérages\nTournage\nMontage\nSortie"},{"id":"fond","type":"color","label":"Fond","default":"#fbf8f1","marque":"fond"},{"id":"encre","type":"color","label":"Texte","default":"#1b1a18","marque":"texte"},{"id":"accent","type":"color","label":"Accent","default":"#d2622a","marque":"accent"},{"id":"police","type":"font","label":"Police","default":"Archivo","marque":"titre","options":[{"value":"Archivo","label":"Archivo"},{"value":"Inter","label":"Inter"},{"value":"Bricolage Grotesque","label":"Bricolage Grotesque"},{"value":"Space Grotesk","label":"Space Grotesk"},{"value":"Fraunces","label":"Fraunces"},{"value":"Instrument Serif","label":"Instrument Serif"},{"value":"Anton","label":"Anton"},{"value":"JetBrains Mono","label":"JetBrains Mono"}]}]'>
+<head>
+<meta charset="utf-8"><title>Étapes</title>
+<link rel="stylesheet" href="/lib/base.css">
+<style>
+main{background:var(--fond);color:var(--encre);font-family:var(--police),sans-serif}
+main{display:flex;flex-direction:column;justify-content:center;gap:12vmin;padding:8vmin 9vmin}h1{font-size:8vmin;line-height:1.02;font-weight:720;letter-spacing:-.035em}
+#l{position:relative;display:flex;justify-content:space-between}#l::before,#l i{content:"";position:absolute;left:0;right:0;top:3.5vmin;height:.5vmin;margin-top:-.25vmin;background:var(--encre);opacity:.15}#l i{opacity:1;background:var(--accent);transform-origin:0 50%}
+.e{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:2.6vmin;font-size:3.7vmin;font-weight:600;letter-spacing:-.01em}.e b{width:7vmin;height:7vmin;border-radius:50%;background:var(--fond);border:.6vmin solid var(--encre);display:grid;place-items:center}.e b::after{content:"";width:3.4vmin;height:3.4vmin;border-radius:50%;background:var(--accent);scale:var(--k,0)}
+.e:last-child{align-items:flex-end}.e:not(:first-child):not(:last-child){align-items:center}
+</style>
+<script src="/lib/mouvement.js"></script>
+</head>
+<body>
+<main data-composition-id="main" data-start="0" data-duration="8">
+<h1 data-var-text="titre"></h1><div id="l"><i></i></div>
+</main>
+<script>
+const E = mv.lignes(mv.v.etapes), l = document.getElementById('l'), n = E.length, T = mv.fin - 2.2
+E.forEach((x, i) => { const e = document.createElement('div'); e.className = 'e'; e.innerHTML = '<b></b><span></span>'; e.lastChild.textContent = x; l.append(e); const at = .6 + T * i / Math.max(1, n - 1); mv.anime(e, { opacity: [0, 1], translate: ['0 3vmin', '0 0'] }, { at: .3 + i * .07, pour: .7 }); mv.image(t => e.firstChild.style.setProperty('--k', mv.adouci(mv.part(t, at, .45)))); mv.anime(e.lastChild, { opacity: [.45, 1] }, { at, pour: .3 }) })
+mv.anime(l.firstElementChild, { scale: ['0 1', '1 1'] }, { at: .6, pour: T, courbe: 'lin' }); mv.anime(mv.decoupe('h1'), { transform: ['translateY(110%)', 'none'] }, { at: .05, pour: .9, pas: .05 })
+</script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="fr" data-nom="Signature" data-genre="Fin" data-doc="Le logo ou le nom de la marque se révèle, puis sa phrase." data-composition-variables='[{"id":"logo","type":"image","label":"Logo","default":"","marque":"logo"},{"id":"nom","type":"string","label":"Nom, sans logo","default":"Contrechamp","marque":"nom"},{"id":"phrase","type":"string","label":"Phrase","default":"Le film est dans la tête de quelqu’un."},{"id":"fond","type":"color","label":"Fond","default":"#14130f","marque":"fond"},{"id":"encre","type":"color","label":"Texte","default":"#f5f1e8","marque":"texte"},{"id":"accent","type":"color","label":"Accent","default":"#f2a65a","marque":"accent"},{"id":"police","type":"font","label":"Police","default":"Archivo","marque":"titre","options":[{"value":"Archivo","label":"Archivo"},{"value":"Inter","label":"Inter"},{"value":"Bricolage Grotesque","label":"Bricolage Grotesque"},{"value":"Space Grotesk","label":"Space Grotesk"},{"value":"Fraunces","label":"Fraunces"},{"value":"Instrument Serif","label":"Instrument Serif"},{"value":"Anton","label":"Anton"},{"value":"JetBrains Mono","label":"JetBrains Mono"}]}]'>
+<head>
+<meta charset="utf-8"><title>Signature</title>
+<link rel="stylesheet" href="/lib/base.css">
+<style>
+main{background:var(--fond);color:var(--encre);font-family:var(--police),sans-serif}
+main{display:grid;place-content:center;justify-items:center;gap:4vmin;text-align:center}
+#r{position:absolute;inset:0;background:var(--accent)}#z{position:relative}img{max-width:56vw;max-height:34vh;display:block}h1{font-size:15vmin;line-height:1;font-weight:780;letter-spacing:-.05em}p{position:relative;font-size:3.6vmin;font-weight:450}
+</style>
+<script src="/lib/mouvement.js"></script>
+</head>
+<body>
+<main data-composition-id="main" data-start="0" data-duration="4">
+<div id="r"></div><div id="z"></div><p data-var-text="phrase"></p>
+</main>
+<script>
+const v = mv.v, z = document.getElementById('z'), src = typeof v.logo === 'string' ? v.logo : v.logo?.url; let k
+if (src) { const i = new Image(); z.append(i); contrechamp.attendre(new Promise(r => { i.onload = i.onerror = r; i.src = src })); mv.anime(z, { clipPath: ['inset(100% 0 0 0)', 'inset(0 0 0 0)'], translate: ['0 6vmin', '0 0'] }, { at: .5, pour: 1 }) }
+else { const h = document.createElement('h1'); h.textContent = v.nom; z.append(h); mv.ajuste(h, { l: innerWidth * .88 }); mv.anime(mv.decoupe(h, 'lettres'), { transform: ['translateY(112%)', 'none'] }, { at: .45, pour: .9, pas: .03 }) }
+mv.anime('#r', { clipPath: ['inset(0 0 0 0)', 'inset(0 0 100% 0)'] }, { at: .15, pour: .8, courbe: 'doux' }); mv.anime(mv.decoupe('p'), { transform: ['translateY(110%)', 'none'] }, { at: 1.15, pour: .8, pas: .035 }); mv.anime('#z', { scale: [1, 1.03] }, { pour: mv.fin, courbe: 'lin' })
+</script>
+</body>
+</html>

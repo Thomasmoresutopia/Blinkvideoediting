@@ -8,6 +8,9 @@ import type { ExportOpts } from '../src/core/formats'
 import { pcmFilter } from '../src/audio/graph'
 import { AgentLink, detect } from './agents'
 import * as cloud from './cloud'
+import * as Comps from './comp'
+import * as Motion from './motion'
+import type { CompSpec } from '../src/comp/types'
 import * as Relink from './relink'
 import * as F from './ffmpeg'
 import { GUIDE } from './guide'
@@ -16,7 +19,7 @@ import { Mcp, type ToolResult } from './mcp'
 const DEV = process.env.CONTRECHAMP_DEV, unpack = (p: string) => p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1'), HERE = __dirname
 if (process.env.CONTRECHAMP_HOME) app.setPath('userData', process.env.CONTRECHAMP_HOME)
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
-protocol.registerSchemesAsPrivileged([{ scheme: 'cut', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }])
+protocol.registerSchemesAsPrivileged([{ scheme: 'cut', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }, Comps.scheme])
 if (!app.requestSingleInstanceLock()) app.quit()
 
 const D = (s: string) => { const p = path.join(app.getPath('userData'), s); fs.mkdirSync(p, { recursive: true }); return p }
@@ -69,11 +72,12 @@ const setLibrary = async (x: Partial<Settings['library']>) => { const c = settin
 // ——— Accès aux fichiers : l'interface ne peut lire que les médias du projet et le cache
 const allowed = new Set<string>(); const allow = (p?: string) => { if (p) allowed.add(path.resolve(p)); return p }
 const mayRead = (p: string) => { const r = path.resolve(p); return allowed.has(r) || r.startsWith(path.resolve(F.cacheDir()) + path.sep) || r.startsWith(path.join(app.getPath('userData'), 'recherche', 'vignettes') + path.sep) }
-const TYPES: Record<string, string> = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.avif': 'image/avif', '.bmp': 'image/bmp', '.mp3': 'audio/mpeg' }
-function serve(q: Request): Response {
-  const f = decodeURIComponent(new URL(q.url).pathname.slice(1)); if (!mayRead(f)) return new Response('Accès refusé', { status: 403 })
+const TYPES: Record<string, string> = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.avif': 'image/avif', '.bmp': 'image/bmp', '.mp3': 'audio/mpeg' }
+function serve(q: Request): Response { const f = decodeURIComponent(new URL(q.url).pathname.slice(1)); return mayRead(f) ? pieces(f, q, TYPES[path.extname(f).toLowerCase()] ?? 'application/octet-stream') : new Response('Accès refusé', { status: 403 }) }
+/** Un fichier du disque, en entier ou par morceaux. */
+function pieces(f: string, q: Request, type: string): Response {
   let st; try { st = fs.statSync(f) } catch { return new Response('Absent', { status: 404 }) }
-  const r = q.headers.get('range')?.match(/bytes=(\d*)-(\d*)/), a = r ? (r[1] ? +r[1] : Math.max(0, st.size - +r[2])) : 0, b = r && r[1] && r[2] ? Math.min(+r[2], st.size - 1) : st.size - 1, h: Record<string, string> = { 'content-type': TYPES[path.extname(f).toLowerCase()] ?? 'application/octet-stream', 'accept-ranges': 'bytes', 'access-control-allow-origin': '*', 'access-control-expose-headers': 'content-range,content-length', 'content-length': String(Math.max(0, b - a + 1)) }
+  const r = q.headers.get('range')?.match(/bytes=(\d*)-(\d*)/), a = r ? (r[1] ? +r[1] : Math.max(0, st.size - +r[2])) : 0, b = r && r[1] && r[2] ? Math.min(+r[2], st.size - 1) : st.size - 1, h: Record<string, string> = { 'content-type': type, 'accept-ranges': 'bytes', 'access-control-allow-origin': '*', 'access-control-expose-headers': 'content-range,content-length', 'content-length': String(Math.max(0, b - a + 1)) }
   if (r) h['content-range'] = `bytes ${a}-${b}/${st.size}`; if (a > b) return new Response(null, { status: r ? 416 : 200, headers: { 'content-range': `bytes */${st.size}` } })
   if (b - a < 1 << 22) { const fd = fs.openSync(f, 'r'), d = Buffer.alloc(b - a + 1); fs.readSync(fd, d, 0, d.length, a); fs.closeSync(fd); return new Response(d as any, { status: r ? 206 : 200, headers: h }) }
   const s = fs.createReadStream(f, { start: a, end: b, highWaterMark: 1 << 18 }), body = new ReadableStream({ start(c) { s.on('data', d => { try { c.enqueue(d); if ((c.desiredSize ?? 1) <= 0) s.pause() } catch { s.destroy() } }); s.on('end', () => { try { c.close() } catch { /* déjà fermé */ } }); s.on('error', e => c.error(e)) }, pull() { s.resume() }, cancel() { s.destroy() } }); return new Response(body, { status: r ? 206 : 200, headers: h })
@@ -120,6 +124,20 @@ async function importFile(file: string, origin?: Media['origin']): Promise<Media
 }
 /** Les médias posés dans le montage, dans l'ordre : eux seuls reçoivent le son complet et une copie fluide. */
 function use(ids: string[]) { used = ids; for (const i of ids) { const m = known.get(i); if (m && !['son', 'copie'].some(k => (tried.get(i + k) ?? 0) > 1)) plan(m) } const on = new Set(ids); for (const i of todo.copie) if (!on.has(i) && known.get(i)?.proxy) todo.copie.delete(i); for (const i of todo.son) if (!on.has(i)) todo.son.delete(i); pump() }
+// ——— Compositions animées
+const filming = new Map<string, AbortController>()
+/** Refait le rendu d'une composition puis l'échange d'un coup contre l'ancien, avec sa copie fluide et son son : le montage ne montre jamais un état intermédiaire. */
+function film(id: string, name: string, spec: CompSpec, key: string) {
+  filming.get(id)?.abort(); return job(`Composition ${name}`, async (p, s) => {
+    const ctl = new AbortController(), stop = () => ctl.abort(); s.addEventListener('abort', stop); filming.set(id, ctl)
+    try {
+      const r = await Comps.render(spec, key, (f, m) => p(f * 0.85, m), ctl.signal), m = await F.describe(r.path, id); m.hasAlpha = r.alpha; m.space = 'rec709'
+      m.proxy = await F.proxy(m, f => p(0.85 + f * 0.12, 'Copie fluide'), ctl.signal); m.strip = await F.strip(m, m.proxy); if (m.hasAudio) { m.peaks = await F.peaks(m.path); m.pcm = await F.pcm(m.path) } if (ctl.signal.aborted) throw new Error('Annulé')
+      upd(known.get(id) ?? m, { path: m.path, duration: m.duration, hasAudio: m.hasAudio, hasAlpha: m.hasAlpha, audioCodec: m.audioCodec, bitDepth: m.bitDepth, colorTags: m.colorTags, size: m.size, proxy: m.proxy, strip: m.strip, peaks: m.peaks, pcm: m.pcm, status: 'ready', error: undefined, rendered: key, remarks: [...r.report.errors, ...r.report.blocked.map(u => `Adresse en ligne refusée : ${u}`)] }); return r.report
+    } finally { s.removeEventListener('abort', stop); if (filming.get(id) === ctl) filming.delete(id) }
+  }).promise
+}
+const inProject = (id: string) => { const m = known.get(id) ?? [...known.values()].find(x => x.name === id); return m && (m.kind === 'video' && !m.hasAlpha ? m.proxy ?? m.path : m.path) }
 async function pool<T, R>(l: T[], n: number, f: (x: T) => Promise<R>): Promise<R[]> { const out: R[] = new Array(l.length); let i = 0; await Promise.all(Array.from({ length: Math.min(n, l.length) }, async () => { while (i < l.length) { const k = i++; out[k] = await f(l[k]) } })); return out }
 const EXT = /\.(mp4|mov|m4v|mkv|avi|webm|mxf|mts|m2ts|ts|wmv|flv|mpe?g|3gp|gif|r3d|braw|wav|mp3|m4a|aac|flac|ogg|opus|aiff?|wma|png|jpe?g|webp|bmp|tiff?|heic|heif|avif|exr|dpx|tga|psd|jxl|hdr)$/i
 const expand = (ps: string[]) => ps.flatMap(p => { try { return fs.statSync(p).isDirectory() ? (fs.readdirSync(p, { recursive: true }) as string[]).filter(f => EXT.test(f) && !path.basename(f).startsWith('.')).sort().map(f => path.join(p, f)).slice(0, 20000) : [p] } catch { throw new Error(`Introuvable : ${p}`) } })
@@ -130,10 +148,11 @@ const SAVE = (p: Project, f: string) => { const t = f + '.tmp'; fs.writeFileSync
 const recent = (f: string) => { settings.recent = [f, ...settings.recent.filter(x => x !== f)].slice(0, 12); saveSettings(); app.addRecentDocument(f) }
 async function openProject(f: string) {
   const p: Project = JSON.parse(fs.readFileSync(f, 'utf8')); if (p.v !== 1 || !p.timelines) throw new Error('Ce fichier n’est pas un projet Contrechamp.')
-  const dir = path.dirname(f), lost = Object.values(p.media).filter(m => !fs.existsSync(m.path)), back = Relink.near(lost, [dir, path.dirname(dir)]), missing: string[] = []
+  for (const m of Object.values(p.media)) if (m.comp && !fs.existsSync(m.path)) { m.path = ''; m.status = 'pending'; delete m.rendered; delete m.error; for (const k of ['proxy', 'pcm', 'peaks', 'strip'] as const) delete m[k] }
+  const dir = path.dirname(f), lost = Object.values(p.media).filter(m => m.path && !fs.existsSync(m.path)), back = Relink.near(lost, [dir, path.dirname(dir)]), missing: string[] = []
   for (const m of lost) { const x = back.get(m.id); if (x) moved(m, x); else { missing.push(m.path); m.error = Relink.GONE } }
-  used = []; await revive(Object.values(p.media))
-  for (const x of Object.values(p.mattes)) allow(x.path); return { project: p, file: f, missing }
+  used = []; await revive(Object.values(p.media).filter(m => m.path))
+  for (const x of Object.values(p.mattes)) allow(x.path); allow(p.brand?.logo); return { project: p, file: f, missing }
 }
 const moved = (m: Media, to: string) => { if (m.proxy === m.path) m.proxy = to; m.path = to; delete m.error }
 /** Remet des médias en service. Un rush absent dont la copie fluide existe encore reste montable ; seul l'export le réclame. */
@@ -169,10 +188,22 @@ const api: Record<string, (...a: any[]) => any> = {
   'dialog.lut': async () => (await dialog.showOpenDialog(win!, { filters: [{ name: 'LUT', extensions: ['cube'] }], properties: ['openFile'] })).filePaths[0],
   'media.expand': (paths: string[]) => expand(paths), 'media.import': (paths: string[]) => pool(paths, 4, async f => { try { return await importFile(f) } catch (e: any) { return { error: e.message, path: f } } }), 'media.use': use, 'media.strip': async (m: Media, page: number) => allow(await F.stripPage(m, page)),
   'media.url': async (url: string) => { const u = new URL(url); if (!/^https?:$/.test(u.protocol)) throw new Error('Adresse http(s) attendue.'); const r = await net.fetch(url); if (!r.ok) throw new Error(`Téléchargement refusé (${r.status}).`); const ct = r.headers.get('content-type') ?? '', ext = path.extname(u.pathname) || (ct.includes('png') ? '.png' : ct.includes('jpeg') ? '.jpg' : ct.includes('webp') ? '.webp' : ct.includes('mpeg') && ct.includes('audio') ? '.mp3' : ct.includes('wav') ? '.wav' : ct.includes('quicktime') ? '.mov' : '.mp4'), f = path.join(D('telechargements'), (path.basename(u.pathname, ext).replace(/[^\w.-]/g, '_').slice(0, 60) || 'media') + '-' + Date.now().toString(36) + ext); fs.writeFileSync(f, Buffer.from(await r.arrayBuffer())); return importFile(f) },
+  /** Médias d'une version gardée qui ne sont plus dans le projet : remis en service. */
+  'media.adopt': async (ms: Media[]) => { for (const m of ms) { if (m.comp && !fs.existsSync(m.path)) { m.path = ''; m.status = 'pending'; delete m.rendered; for (const k of ['proxy', 'pcm', 'peaks', 'strip'] as const) delete m[k] } else if (!fs.existsSync(m.path)) m.error = Relink.GONE } await revive(ms.filter(m => m.path)); return ms },
   'media.analyze': (m: Media) => job(`Analyse de ${m.name}`, (p, s) => F.analyze(m, m.proxy ?? m.path, p, s)).promise,
   'media.reveal': (p: string) => { if (fs.existsSync(p)) shell.showItemInFolder(p) },
   'audio.prepare': async (m: Media, speed: number, denoise: number) => allow(await F.pcm(m.path, pcmFilter(speed, denoise))),
   'lut.read': (p: string) => { if (!/\.cube$/i.test(p) || fs.statSync(p).size > 6e7) throw new Error('Fichier .cube attendu.'); return fs.readFileSync(p, 'utf8') },
+  'comp.inspect': (spec: CompSpec) => Comps.inspect(spec), 'comp.render': film, 'comp.frames': async (spec: CompSpec, times: number[], width?: number) => { const r = await Comps.frames(spec, times, width); return { report: r.report, frames: r.frames.map(f => ({ t: f.t, jpeg: new Uint8Array(f.jpeg) })) } },
+  'comp.templates': () => Motion.templates(HERE), 'comp.styles': () => Motion.styles(HERE), 'comp.catalogue': () => Motion.catalogue(HERE).guides, 'comp.guide': (id: string) => Motion.guide(HERE, id), 'comp.fromCatalogue': (id: string) => Motion.fromCatalogue(HERE, id, D('compositions')),
+  /** Dossier, page HTML ou archive ZIP d'OpenMotion ou de HyperFrames. */
+  'comp.import': async (f: string) => { const x = path.resolve(f); if (/\.zip$/i.test(x)) { const t = fs.mkdtempSync(path.join(D('compositions'), 'zip-')); try { await Motion.unzip(x, t); return await Motion.fromFolder(t, D('compositions')) } finally { fs.rmSync(t, { recursive: true, force: true }) } } return Motion.fromFolder(fs.statSync(x).isDirectory() ? x : path.dirname(x), D('compositions')) },
+  'dialog.comp': async () => (await dialog.showOpenDialog(win!, { title: 'Projet OpenMotion, HyperFrames ou page HTML', filters: [{ name: 'Archive ou page', extensions: ['zip', 'html'] }], properties: ['openFile'] })).filePaths[0],
+  'dialog.zip': async () => (await dialog.showOpenDialog(win!, { title: 'Projet complet', filters: [{ name: 'Projet complet', extensions: ['zip'] }], properties: ['openFile'] })).filePaths[0], 'dialog.image': async () => { const f = (await dialog.showOpenDialog(win!, { filters: [{ name: 'Image', extensions: ['svg', 'png', 'webp', 'jpg', 'jpeg'] }], properties: ['openFile'] })).filePaths[0]; return allow(f) },
+  'project.pack': (p: Project, out: string, used: string[] | null) => job('Projet complet', (pr, s) => Motion.pack(p, path.resolve(out.replace(/^~(?=$|[\\/])/, os.homedir())), used && new Set(used), pr, s)).promise,
+  'project.unpack': (zip: string, into?: string) => job('Ouverture du projet complet', () => Motion.unpack(zip, into ?? path.dirname(zip))).promise,
+  'versions.list': (id: string) => Motion.versions(D('versions'), id), 'versions.keep': (p: Project, v: any) => Motion.keep(D('versions'), p, v), 'versions.get': (pid: string, id: string) => Motion.version(D('versions'), pid, id), 'versions.forget': (pid: string, id: string) => Motion.forget(D('versions'), pid, id),
+  'brand.site': (u: string) => job(`Charte de ${u.replace(/^https?:\/\//, '').slice(0, 40)}`, async () => { const r = await Motion.brandOf(u, D('marques')); allow(r.brand.logo); return r }).promise, 'brand.list': () => { try { return JSON.parse(fs.readFileSync(path.join(D('marques'), 'chartes.json'), 'utf8')) } catch { return [] } }, 'brand.keep': (l: any[]) => { fs.writeFileSync(path.join(D('marques'), 'chartes.json'), JSON.stringify(l)); for (const b of l) allow(b.logo); return l },
   'project.save': (p: Project, f: string) => { const x = /\.contrechamp$/i.test(f) ? f : f + '.contrechamp'; SAVE(p, x); recent(x); return x },
   'project.autosave': (p: Project, f?: string) => { SAVE(p, path.join(D('sauvegardes'), `${p.id}.contrechamp`)); fs.writeFileSync(path.join(D('sauvegardes'), 'dernier.json'), JSON.stringify({ id: p.id, file: f ?? null, at: Date.now() })) },
   'project.open': openProject, 'project.relink': relink, 'dialog.folder': async (title: string) => (await dialog.showOpenDialog(win!, { title, properties: ['openDirectory'] })).filePaths[0],
@@ -221,7 +252,7 @@ async function createWindow() {
 app.on('second-instance', (_, argv) => { win?.show(); win?.focus(); const f = argv.find(a => /\.contrechamp$/i.test(a)); if (f) send('open', f) }); app.on('open-file', (e, f) => { e.preventDefault(); win ? send('open', f) : openArg = f })
 app.whenReady().then(async () => {
   loadSettings(); let ff = process.env.CONTRECHAMP_FFMPEG; if (!ff) { const n = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'; ff = [path.join(process.resourcesPath, n), unpack(path.join(HERE, '../node_modules/ffmpeg-static', n))].find(f => fs.existsSync(f)) ?? 'ffmpeg' } F.configure(ff, D('cache'))
-  protocol.handle('cut', serve); const okPerm = (p: string) => ['media', 'clipboard-sanitized-write', 'fullscreen'].includes(p); session.defaultSession.setPermissionRequestHandler((w, p, cb) => cb(w === win?.webContents && okPerm(p))); session.defaultSession.setPermissionCheckHandler((_, p) => okPerm(p))
+  protocol.handle('cut', serve); Comps.setup(HERE, inProject, pieces); const okPerm = (p: string) => ['media', 'clipboard-sanitized-write', 'fullscreen'].includes(p); session.defaultSession.setPermissionRequestHandler((w, p, cb) => cb(w === win?.webContents && okPerm(p))); session.defaultSession.setPermissionCheckHandler((_, p) => okPerm(p))
   mcp = new Mcp(callTool, () => GUIDE); await mcp.start(process.env.CONTRECHAMP_PORT ? +process.env.CONTRECHAMP_PORT : undefined); if (process.env.CONTRECHAMP_TOKEN_FILE) fs.writeFileSync(process.env.CONTRECHAMP_TOKEN_FILE, JSON.stringify({ url: mcp.url(), token: mcp.token }), { mode: 0o600 }); await createWindow(); if (settings.library.on) library().catch(() => {}); for (const [e, b] of [['on-battery', true], ['on-ac', false]] as const) powerMonitor.on(e as any, () => { if (lib) post('battery', b).catch(() => {}) }); app.on('activate', () => { if (!win) createWindow() })
 })
 app.on('window-all-closed', () => app.quit()); app.on('will-quit', () => { agent?.stop(); mcp?.stop(); worker?.kill(); lib?.kill(); F.killAll() }); void pathToFileURL

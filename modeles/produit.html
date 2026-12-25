@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="fr" data-nom="Fiche produit" data-genre="Fin" data-doc="Une image, un nom, un prix ou une promesse. Déposez votre visuel dans « Image »." data-composition-variables='[{"id":"image","type":"image","label":"Image","default":""},{"id":"nom","type":"string","label":"Nom","default":"Lampe Brume"},{"id":"texte","type":"text","label":"Texte","default":"Verre soufflé, pied en laiton.\nFabriquée à Biot."},{"id":"prix","type":"string","label":"Prix ou mention","default":"189 €"},{"id":"fond","type":"color","label":"Fond","default":"#e6ddcd","marque":"fond"},{"id":"encre","type":"color","label":"Texte","default":"#201d18","marque":"texte"},{"id":"accent","type":"color","label":"Accent","default":"#8d3f24","marque":"accent"},{"id":"police","type":"font","label":"Police","default":"Fraunces","marque":"titre","options":[{"value":"Archivo","label":"Archivo"},{"value":"Inter","label":"Inter"},{"value":"Bricolage Grotesque","label":"Bricolage Grotesque"},{"value":"Space Grotesk","label":"Space Grotesk"},{"value":"Fraunces","label":"Fraunces"},{"value":"Instrument Serif","label":"Instrument Serif"},{"value":"Anton","label":"Anton"},{"value":"JetBrains Mono","label":"JetBrains Mono"}]}]'>
+<head>
+<meta charset="utf-8"><title>Fiche produit</title>
+<link rel="stylesheet" href="/lib/base.css">
+<style>
+main{background:var(--fond);color:var(--encre);font-family:var(--police),sans-serif}
+main{display:grid;grid-template-columns:1.08fr 1fr}#i{position:relative;overflow:hidden;background:var(--accent)}img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+section{padding:8vmin;display:flex;flex-direction:column;justify-content:center;gap:3.5vmin}h1{font-size:12.5vmin;line-height:.98;font-weight:400;letter-spacing:-.035em}p{font:450 3.7vmin/1.4 "Archivo",sans-serif;white-space:pre-line}b{font-size:7vmin;font-weight:420;color:var(--accent);letter-spacing:-.02em}
+@media (max-aspect-ratio:1/1){main{grid-template-columns:none;grid-template-rows:1.2fr 1fr}}
+</style>
+<script src="/lib/mouvement.js"></script>
+</head>
+<body>
+<main data-composition-id="main" data-start="0" data-duration="6">
+<div id="i"></div><section><h1 data-var-text="nom"></h1><p data-var-text="texte"></p><b data-var-text="prix"></b></section>
+</main>
+<script>
+const v = mv.v, src = typeof v.image === 'string' ? v.image : v.image?.url, B = document.getElementById('i'); if (src) { const m = new Image(); B.append(m); contrechamp.attendre(new Promise(r => { m.onload = m.onerror = r; m.src = src })); mv.anime(m, { scale: [1.22, 1.04] }, { pour: mv.fin, courbe: 'vif' }) }
+mv.anime(B, { clipPath: [innerHeight > innerWidth ? 'inset(0 0 100% 0)' : 'inset(0 100% 0 0)', 'inset(0 0 0 0)'] }, { pour: 1, courbe: 'doux' }); mv.anime(mv.decoupe('h1'), { transform: ['translateY(110%)', 'none'] }, { at: .5, pour: .9, pas: .07 }); mv.anime('p', { opacity: [0, 1], translate: ['0 2.5vmin', '0 0'] }, { at: .85 }); mv.anime('b', { opacity: [0, 1], translate: ['0 2.5vmin', '0 0'] }, { at: 1.1 })
+</script>
+</body>
+</html>

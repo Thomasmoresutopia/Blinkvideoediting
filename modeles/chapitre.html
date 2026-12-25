@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="fr" data-nom="Carton de chapitre" data-genre="Titres" data-doc="Grand numéro et nom de partie, sur un aplat de couleur." data-transparent data-composition-variables='[{"id":"numero","type":"string","label":"Numéro","default":"2"},{"id":"titre","type":"string","label":"Titre","default":"Le retour au port"},{"id":"fond","type":"color","label":"Fond","default":"#1f3a34","marque":"fond"},{"id":"encre","type":"color","label":"Texte","default":"#f3eee2","marque":"texte"},{"id":"accent","type":"color","label":"Accent","default":"#e9a23b","marque":"accent"},{"id":"police","type":"font","label":"Police","default":"Fraunces","marque":"titre","options":[{"value":"Archivo","label":"Archivo"},{"value":"Inter","label":"Inter"},{"value":"Bricolage Grotesque","label":"Bricolage Grotesque"},{"value":"Space Grotesk","label":"Space Grotesk"},{"value":"Fraunces","label":"Fraunces"},{"value":"Instrument Serif","label":"Instrument Serif"},{"value":"Anton","label":"Anton"},{"value":"JetBrains Mono","label":"JetBrains Mono"}]}]'>
+<head>
+<meta charset="utf-8"><title>Carton de chapitre</title>
+<link rel="stylesheet" href="/lib/base.css">
+<style>
+main{background:var(--fond);color:var(--encre);font-family:var(--police),sans-serif}
+.n{position:absolute;right:4vw;bottom:-9vh;font-size:92vh;line-height:.8;font-weight:300;color:var(--accent);letter-spacing:-.06em}
+h1{position:absolute;left:8vmin;top:8vmin;max-width:56vw;font-size:10.5vmin;line-height:1.02;font-weight:420;letter-spacing:-.03em;text-wrap:balance}
+</style>
+<script src="/lib/mouvement.js"></script>
+</head>
+<body>
+<main data-composition-id="main" data-start="0" data-duration="4">
+<div class="n" data-var-text="numero"></div><h1 data-var-text="titre"></h1>
+</main>
+<script>
+mv.anime('main', { clipPath: ['inset(0 0 100% 0)', 'inset(0 0 0 0)'] }, { pour: .8, courbe: 'doux' })
+mv.anime('.n', { transform: ['translateY(40%)', 'translateY(0)'] }, { at: .15, pour: 1.6 }); mv.anime('.n', { translate: ['0 0', '0 -2.5vh'] }, { pour: mv.fin, courbe: 'lin' })
+mv.anime(mv.decoupe('h1'), { transform: ['translateY(110%)', 'none'] }, { at: .55, pour: .9, pas: .07 })
+mv.sort('main', { clipPath: ['inset(0 0 0 0)', 'inset(100% 0 0 0)'] }, { at: mv.fin - .6, pour: .55, courbe: 'doux' })
+</script>
+</body>
+</html>

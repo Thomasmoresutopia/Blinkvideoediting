@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="fr" data-nom="Appel final" data-genre="Fin" data-doc="La dernière carte : une promesse, un bouton, une adresse." data-composition-variables='[{"id":"titre","type":"text","label":"Titre","default":"Voir le film\nen salle le 12 mars"},{"id":"bouton","type":"string","label":"Bouton","default":"Réserver"},{"id":"adresse","type":"string","label":"Adresse","default":"contrechamp.studio"},{"id":"fond","type":"color","label":"Fond","default":"#f0b43c","marque":"fond"},{"id":"encre","type":"color","label":"Texte","default":"#1a1712","marque":"texte"},{"id":"accent","type":"color","label":"Bouton","default":"#1a1712","marque":"primaire"},{"id":"police","type":"font","label":"Police","default":"Bricolage Grotesque","marque":"titre","options":[{"value":"Archivo","label":"Archivo"},{"value":"Inter","label":"Inter"},{"value":"Bricolage Grotesque","label":"Bricolage Grotesque"},{"value":"Space Grotesk","label":"Space Grotesk"},{"value":"Fraunces","label":"Fraunces"},{"value":"Instrument Serif","label":"Instrument Serif"},{"value":"Anton","label":"Anton"},{"value":"JetBrains Mono","label":"JetBrains Mono"}]},{"id":"rayon","type":"number","label":"Arrondi","default":12,"min":0,"max":100,"step":1,"marque":"rayon"}]'>
+<head>
+<meta charset="utf-8"><title>Appel final</title>
+<link rel="stylesheet" href="/lib/base.css">
+<style>
+main{background:var(--fond);color:var(--encre);font-family:var(--police),sans-serif}
+main{display:flex;flex-direction:column;justify-content:space-between;padding:8vmin}h1{font-size:15vmin;line-height:.96;font-weight:760;letter-spacing:-.045em;text-wrap:balance}
+footer{display:flex;align-items:center;gap:4vmin;font-size:4.4vmin;font-weight:600;letter-spacing:-.01em}#b{background:var(--accent);padding:2.4vmin 5vmin 2.6vmin;border-radius:calc(var(--rayon)*.1vmin)}
+</style>
+<script src="/lib/mouvement.js"></script>
+</head>
+<body>
+<main data-composition-id="main" data-start="0" data-duration="5">
+<h1 data-var-text="titre"></h1><footer><span id="b" data-var-text="bouton"></span><span id="u" data-var-text="adresse"></span></footer>
+</main>
+<script>
+b.style.color = mv.lisible(mv.v.accent); mv.ajuste('h1', { l: innerWidth * .86, h: innerHeight * .62 })
+mv.anime(mv.decoupe('h1'), { transform: ['translateY(112%)', 'none'] }, { at: .1, pour: .9, pas: .06 }); mv.anime('#b', { scale: [0, 1] }, { at: .8, pour: .7, courbe: 'elan' }); mv.anime(mv.decoupe('#u', 'lettres'), { transform: ['translateY(110%)', 'none'] }, { at: 1.05, pour: .6, pas: .015 })
+mv.anime('#b', { translate: ['0 0', '0 -1.2vmin', '0 0'] }, { at: mv.fin * .6, pour: .6, courbe: 'doux' })
+</script>
+</body>
+</html>

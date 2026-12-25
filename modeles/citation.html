@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="fr" data-nom="Citation" data-genre="Textes" data-doc="Une phrase lue mot à mot, avec sa source." data-composition-variables='[{"id":"texte","type":"text","label":"Citation","default":"On ne monte pas des images, on monte du temps."},{"id":"auteur","type":"string","label":"Source","default":"Carnet de montage"},{"id":"fond","type":"color","label":"Fond","default":"#efe8db","marque":"fond"},{"id":"encre","type":"color","label":"Texte","default":"#1c1a17","marque":"texte"},{"id":"accent","type":"color","label":"Accent","default":"#b5462f","marque":"accent"},{"id":"police","type":"font","label":"Police","default":"Instrument Serif","marque":"titre","options":[{"value":"Archivo","label":"Archivo"},{"value":"Inter","label":"Inter"},{"value":"Bricolage Grotesque","label":"Bricolage Grotesque"},{"value":"Space Grotesk","label":"Space Grotesk"},{"value":"Fraunces","label":"Fraunces"},{"value":"Instrument Serif","label":"Instrument Serif"},{"value":"Anton","label":"Anton"},{"value":"JetBrains Mono","label":"JetBrains Mono"}]}]'>
+<head>
+<meta charset="utf-8"><title>Citation</title>
+<link rel="stylesheet" href="/lib/base.css">
+<style>
+main{background:var(--fond);color:var(--encre);font-family:var(--police),sans-serif}
+main{display:grid;align-content:center;padding:0 11vw}
+q{quotes:none;font-size:11vmin;line-height:1.08;letter-spacing:-.02em;text-wrap:balance}
+p{margin-top:5vmin;font:500 2.8vmin "Archivo",sans-serif;color:var(--accent)}
+</style>
+<script src="/lib/mouvement.js"></script>
+</head>
+<body>
+<main data-composition-id="main" data-start="0" data-duration="7">
+<q data-var-text="texte"></q><p data-var-text="auteur"></p>
+</main>
+<script>
+mv.ajuste('q', { h: innerHeight * .7 }); const m = mv.decoupe('q'), d = Math.min(.3, (mv.fin - 2.4) / m.length)
+mv.anime('q', { opacity: [0, 1] }, { pour: .6 }); mv.anime(m, { opacity: [.16, 1] }, { at: .5, pour: .45, pas: d, courbe: 'doux' })
+mv.anime(mv.decoupe('p'), { transform: ['translateY(110%)', 'none'] }, { at: .7 + m.length * d, pour: .7, pas: .05 }); mv.anime('main > *', { translate: ['0 1.2vmin', '0 -1.2vmin'] }, { pour: mv.fin, courbe: 'lin' })
+</script>
+</body>
+</html>

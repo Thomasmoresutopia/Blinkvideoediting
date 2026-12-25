@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="fr" data-nom="Compteur" data-genre="Données" data-doc="Un nombre qui monte, avec sa légende. Se pose sur des images." data-transparent data-composition-variables='[{"id":"valeur","type":"number","label":"Valeur","default":1248,"min":-1000000,"max":1000000,"step":1},{"id":"depart","type":"number","label":"Départ","default":0,"min":-1000000,"max":1000000,"step":1},{"id":"decimales","type":"number","label":"Décimales","default":0,"min":0,"max":3,"step":1},{"id":"avant","type":"string","label":"Avant","default":""},{"id":"apres","type":"string","label":"Après","default":" km"},{"id":"legende","type":"string","label":"Légende","default":"parcourus à pied pendant le tournage"},{"id":"encre","type":"color","label":"Texte","default":"#ffffff","marque":"texte"},{"id":"accent","type":"color","label":"Accent","default":"#f2a65a","marque":"accent"},{"id":"police","type":"font","label":"Police","default":"Archivo","marque":"titre","options":[{"value":"Archivo","label":"Archivo"},{"value":"Inter","label":"Inter"},{"value":"Bricolage Grotesque","label":"Bricolage Grotesque"},{"value":"Space Grotesk","label":"Space Grotesk"},{"value":"Fraunces","label":"Fraunces"},{"value":"Instrument Serif","label":"Instrument Serif"},{"value":"Anton","label":"Anton"},{"value":"JetBrains Mono","label":"JetBrains Mono"}]}]'>
+<head>
+<meta charset="utf-8"><title>Compteur</title>
+<link rel="stylesheet" href="/lib/base.css">
+<style>
+main{color:var(--encre);font-family:var(--police),sans-serif;display:grid;place-content:center;justify-items:center;text-align:center}
+b{font-size:27vmin;line-height:1;font-weight:760;letter-spacing:-.05em;font-variant-numeric:tabular-nums;white-space:pre}
+i{font-style:normal;color:var(--accent)}p{font-size:4.2vmin;font-weight:500;margin-top:1.5vmin;max-width:70vw;text-wrap:balance}
+</style>
+<script src="/lib/mouvement.js"></script>
+</head>
+<body>
+<main data-composition-id="main" data-start="0" data-duration="4">
+<b><i id="a"></i><span id="n"></span><i id="z"></i></b><p data-var-text="legende"></p>
+</main>
+<script>
+const v = mv.v, n = document.getElementById('n'), D = +v.decimales || 0; a.textContent = v.avant; z.textContent = v.apres; n.textContent = mv.nombre(+v.valeur, D); mv.ajuste('b', { l: innerWidth * .9 })
+mv.image(t => { n.textContent = mv.nombre(+v.depart + (v.valeur - v.depart) * mv.adouci(mv.part(t, .15, Math.min(2.2, mv.fin * .6))), D) })
+mv.anime('b', { opacity: [0, 1], translate: ['0 6vmin', '0 0'] }, { pour: .7 }); mv.anime(mv.decoupe('p'), { transform: ['translateY(110%)', 'none'] }, { at: .6, pour: .8, pas: .04 })
+mv.sort('b,p', { opacity: [1, 0], translate: ['0 0', '0 -3vmin'] }, { at: mv.fin - .45, pour: .4 })
+</script>
+</body>
+</html>
