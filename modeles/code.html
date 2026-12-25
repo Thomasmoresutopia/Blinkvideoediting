@@ -17,6 +17,7 @@ header{font:500 2.5vmin "Archivo";padding:2.2vmin 3vmin;opacity:.65}pre{font:450
 </main>
 <script>
 const v = mv.v, pre = document.querySelector('pre'), src = String(v.code), re = /(\/\/.*|#.*)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`)|\b(const|let|var|function|return|if|else|for|while|import|from|export|class|new|await|async|def|print|in|of|true|false|null|npm|git|cd)\b/g
+const lg = src.split('\n'); pre.style.fontSize = Math.max(3, Math.min(5.8, 62 / lg.length / 1.6, 138 / Math.max(...lg.map(x => x.length)) / .61)) + 'vmin'
 const C = Array(src.length).fill(''); for (const m of src.matchAll(re)) for (let i = 0; i < m[0].length; i++) C[m.index + i] = m[1] ? 'h' : m[2] ? 'q' : 'k'
 const L = [...src].map((ch, i) => { const s = document.createElement('span'); s.className = 'c ' + (C[i] ?? ''); s.textContent = ch; pre.append(s); return s }), cur = document.createElement('span'); cur.id = 'cur'
 const T = Math.min(mv.fin - 2, L.length * .055); mv.image(t => { const n = Math.floor(mv.part(t, .7, T) * L.length); L.forEach((s, i) => s.classList.toggle('on', i < n)); L[n] ? pre.insertBefore(cur, L[n]) : pre.append(cur); cur.style.opacity = t > .7 + T && t % 1 > .55 ? 0 : 1 })
