@@ -1,3 +1,4 @@
+import path from 'node:path'
 import esbuild from 'esbuild'; import fs from 'node:fs'
 const base = { bundle: true, platform: 'node', target: 'node22', logLevel: 'error', sourcemap: false, minify: false }
 const ext = ['electron', 'onnxruntime-node']
@@ -18,5 +19,6 @@ for (const [family, pack, italic] of [['Archivo', '@fontsource-variable/archivo'
   const w = pack.includes('variable') ? 'wght' : '400', f = `${pack.split('/')[1]}-${set}-${w}-${style}.woff2`; fs.copyFileSync(`node_modules/${pack}/files/${f}`, `dist-electron/lib/${f}`)
   faces.push(`@font-face{font-family:"${family}";src:url(/lib/${f}) format("woff2");font-weight:${w === '400' ? '400' : '100 900'};font-style:${style};font-display:block${set === 'latin-ext' ? `;unicode-range:${RANGE}` : ''}}`)
 }
+fs.writeFileSync('dist-electron/lib/LICENCES.txt', ['animejs/LICENSE.md', ...['archivo', 'inter', 'bricolage-grotesque', 'space-grotesk', 'fraunces', 'jetbrains-mono'].map(f => `@fontsource-variable/${f}/LICENSE`), '@fontsource/instrument-serif/LICENSE', '@fontsource/anton/LICENSE'].map(f => `===== ${path.dirname(f)}\n${fs.readFileSync('node_modules/' + f, 'utf8')}`).join('\n\n'))
 // L'ordre compte : la police latine complète passe après, et l'emporte sur les caractères communs.
 fs.writeFileSync('dist-electron/lib/polices.css', faces.join('\n'))

@@ -2,10 +2,10 @@
 import { Code2, FileDown, Globe, Image as Img, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { create, keepVersion, lay, missing, openPack, packProject, restoreVersion, templates, type Template } from '../agent/motion-tools'
-import { retry } from '../app/comps'
+import { retry, specOf } from '../app/comps'
 import { call, url } from '../app/native'
-import { attempt, commit, dispatch, get, seek, set, toast, useStore } from '../app/store'
-import { valueOf, varsOf, type Brand, type CompVar } from '../comp/types'
+import { attempt, commit, current, dispatch, get, seek, set, toast, useStore } from '../app/store'
+import { compKey, valueOf, varsOf, type Brand, type CompVar } from '../comp/types'
 import type { Media } from '../core/types'
 import { clamp } from '../core/util'
 import { Dialog, fmt, IconBtn, Num, Section, Select, Slide, Toggle } from './kit'
@@ -14,14 +14,16 @@ const me = { by: 'user' as const }, ROLES = [['fond', 'Fond'], ['texte', 'Texte'
 const FONTS = ['Archivo', 'Inter', 'Bricolage Grotesque', 'Space Grotesk', 'Fraunces', 'Instrument Serif', 'Anton', 'JetBrains Mono'], opts = (l: string[]) => [...new Set(l)].filter(Boolean).map(value => ({ value, label: value }))
 const stop = (e: React.KeyboardEvent) => e.stopPropagation()
 
+/** Importe un projet OpenMotion ou HyperFrames et le pose dans le montage. */
+export async function bring(f: string) { for (const x of await call<any[]>('comp.import', f)) { const { media, report } = await create({ name: x.name, files: x.files, dir: x.dir }, me); lay(media, undefined, undefined, me); toast(report.errors.length ? `${x.name} : ${report.errors[0]}` : `${x.name} importé`, !!report.errors.length) } }
 export function Motion() {
-  const [l, setL] = useState<Template[]>([]), [busy, setBusy] = useState(''); useEffect(() => { templates().then(setL) }, []); const groups = useMemo(() => [...new Set(l.map(t => t.genre))].map(g => ({ g, l: l.filter(t => t.genre === g) })), [l])
+  const [l, setL] = useState<Template[]>([]), [busy, setBusy] = useState(''); useEffect(() => { templates().then(setL) }, []); const groups = useMemo(() => [...new Set(l.map(t => t.genre))].sort((a, b) => rank(a) - rank(b)).map(g => ({ g, l: l.filter(t => t.genre === g) })), [l])
   const pose = (t: Template) => attempt(async () => { setBusy(t.id); try { const { media } = await create({ name: t.name, files: t.files, template: t.id, overlay: t.overlay }, me), p = lay(media, undefined, undefined, me), c = p.result?.clips?.[0]?.id ?? p.result?.[0]?.id; if (get().playhead < p.start) seek(p.start); if (c) set({ selection: [c] }); set({ tab: 'reglages' }) } finally { setBusy('') } })
-  const imp = () => attempt(async () => { const f = await call<string | undefined>('dialog.comp'); if (!f) return; setBusy('import'); try { for (const x of await call<any[]>('comp.import', f)) { const { media, report } = await create({ name: x.name, files: x.files, dir: x.dir }, me); lay(media, undefined, undefined, me); toast(report.errors.length ? `${x.name} : ${report.errors[0]}` : `${x.name} importé`, !!report.errors.length) } } finally { setBusy('') } })
+  const imp = () => attempt(async () => { const f = await call<string | undefined>('dialog.comp'); if (!f) return; setBusy('import'); try { await bring(f) } finally { setBusy('') } })
   return <><BrandEd />{groups.map(({ g, l }) => <Section key={g} title={g}><div className="grid tpl">{l.map(t => <button type="button" key={t.id} className="med" title={t.doc} disabled={!!busy} onClick={() => pose(t)}><Strip src={t.picture} /><span className="nm">{busy === t.id ? 'Préparation' : t.name}</span></button>)}</div></Section>)}
     <Section title="Depuis un autre outil"><p className="hint">Un projet OpenMotion ou HyperFrames, en ZIP ou par sa page index.html, devient une composition modifiable.</p><button type="button" className="btn" disabled={!!busy} onClick={imp}><FileDown size={14} />{busy === 'import' ? 'Import en cours' : 'Importer un projet'}</button></Section></>
 }
-const N = 8
+const N = 8, ORDER = ['Titres', 'Textes', 'Repères', 'Données'], rank = (g: string) => g === 'Fin' ? 99 : (ORDER.indexOf(g) + 1 || 50)
 function Strip({ src }: { src?: string }) { const [k, setK] = useState(5); return <span className="th" onPointerMove={e => { const r = e.currentTarget.getBoundingClientRect(); setK(Math.min(N - 1, Math.floor(clamp((e.clientX - r.left) / r.width) * N))) }} onPointerLeave={() => setK(5)}>{src && <span style={{ width: '100%', height: '100%', backgroundImage: `url("${src}")`, backgroundSize: `${N * 100}% 100%`, backgroundPosition: `${k / (N - 1) * 100}% 0` }} />}</span> }
 
 function BrandEd() {
@@ -43,9 +45,15 @@ function BrandEd() {
 export function CompEd({ m }: { m: Media }) {
   const brand = useStore(s => s.project.brand), k = m.comp!, vs = useMemo(() => varsOf(k.files), [k.files]), [code, setCode] = useState(false), u = (x: any, key: string) => attempt(() => commit([['update_composition', { media: m.id, ...x }]], { key: 'cp' + m.id + key, select: false }))
   return <><Section title="Composition">{m.error && <div className="call"><p>{m.error}</p><button type="button" className="btn" onClick={() => retry(m.id)}>Réessayer</button></div>}{!m.error && !!m.remarks?.length && <p className="hint bad">{m.remarks[0]}</p>}
-    {vs.map(v => <Var key={v.id} v={v} value={valueOf(v, k, brand)} own={k.vars?.[v.id] !== undefined} set={x => u({ vars: { [v.id]: x } }, v.id)} />)}
+    <Draft m={m} />{vs.map(v => <Var key={v.id} v={v} value={valueOf(v, k, brand)} own={k.vars?.[v.id] !== undefined} set={x => u({ vars: { [v.id]: x } }, v.id)} />)}
     <Slide label="Durée" value={k.duration} min={0.5} max={Math.max(20, k.duration * 1.5)} def={k.duration} step={0.1} digits={1} unit="s" onChange={x => u({ duration: Math.max(0.2, Math.round(x * 10) / 10) }, 'dur')} />
     <div className="rowf"><button type="button" className="btn" onClick={() => setCode(true)}><Code2 size={14} />Code</button>{Object.keys(k.vars ?? {}).length > 0 && <button type="button" className="txt" onClick={() => u({ vars: Object.fromEntries(Object.keys(k.vars!).map(i => [i, null])) }, 'reset')}>Valeurs d’origine</button>}</div></Section>{code && <CodeDlg m={m} close={() => setCode(false)} />}</>
+}
+/** L'image en cours, tout de suite, le temps que le rendu complet arrive. */
+function Draft({ m }: { m: Media }) {
+  const p = useStore(s => s.project), key = compKey(specOf(p, m)), old = key !== m.rendered && !m.error, [src, setSrc] = useState('')
+  useEffect(() => { if (!old) { setSrc(''); return } let on = true; const t = setTimeout(() => { const c = current(get()), f = p.timelines[p.active].fps, at = c?.media === m.id ? c.in + (get().playhead - c.start) * f[1] / f[0] : m.comp!.duration / 2; call<any>('comp.frames', specOf(p, m), [clamp(at, 0, m.comp!.duration - 0.05)], 560).then(r => { if (on) setSrc(URL.createObjectURL(new Blob([r.frames[0].jpeg], { type: 'image/jpeg' }))) }, () => {}) }, 180); return () => { on = false; clearTimeout(t) } }, [key, old])
+  useEffect(() => () => { if (src) URL.revokeObjectURL(src) }, [src]); return old && src ? <figure className="draft"><img src={src} alt="Aperçu immédiat" /><figcaption>Aperçu immédiat, le rendu arrive</figcaption></figure> : null
 }
 function Var({ v, value, own, set: put }: { v: CompVar; value: any; own: boolean; set: (x: any) => void }) {
   const media = useStore(s => s.project.media)

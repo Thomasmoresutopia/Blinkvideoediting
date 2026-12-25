@@ -108,7 +108,7 @@ export async function peaks(file: string): Promise<string> {
 }
 export async function strip(m: Media, src: string): Promise<string> {
   const n = Math.max(1, Math.min(120, Math.ceil(m.duration))), h = 80
-  return once(cached(m.path, 'strip4', '.jpg'), t => run(['-y', ...(m.kind === 'video' ? ['-skip_frame', m.duration > 150 ? 'nokey' : 'noref'] : []), '-i', src, '-frames:v', '1', '-vf', `${m.kind === 'image' ? '' : `fps=${n}/${Math.max(0.04, m.duration).toFixed(3)}:round=down,tpad=stop=-1:stop_mode=clone,`}${m.hasAlpha && src !== m.path ? 'crop=iw:ih/2:0:0,' : ''}scale=-2:${h},tile=${n}x1`, '-q:v', '4', t], { nice: 5 }))
+  return once(cached(m.path, 'strip5', '.jpg'), t => run(['-y', ...(m.kind === 'video' ? ['-skip_frame', m.duration > 150 ? 'nokey' : 'noref'] : []), '-i', src, '-frames:v', '1', '-vf', `${m.kind === 'image' ? '' : `fps=${n}/${Math.max(0.04, m.duration).toFixed(3)}:round=down,tpad=stop=-1:stop_mode=clone,`}${m.hasAlpha && src !== m.path ? `split[a][b];[a]crop=iw:ih/2:0:0,scale=-2:${h},format=gbrp[c];[b]crop=iw:ih/2:0:ih/2,scale=-2:${h},format=gbrp[d];[c][d]blend=all_expr='A+(255-B)*0.27',` : `scale=-2:${h},`}tile=${n}x1`, '-q:v', '4', t], { nice: 5 }))
 }
 /** Une minute de rush, une vignette par seconde. */
 export const stripPage = (m: Media, page: number) => once(cached(m.path, `page${page}`, '.jpg'), t => run(['-y', '-skip_frame', 'noref', '-ss', String(page * 60), '-t', '60', '-i', m.proxy ?? m.path, '-frames:v', '1', '-vf', `fps=1:round=down,tpad=stop=-1:stop_mode=clone,${m.hasAlpha ? 'format=rgb24,' : ''}scale=-2:64,tile=60x1`, '-q:v', '4', t], { nice: 10 }))

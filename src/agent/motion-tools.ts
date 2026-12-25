@@ -22,8 +22,8 @@ const Page = { html: z.string().optional().describe('Page unique, équivaut à f
 export function lay(m: Media, at: number | undefined, track: string | undefined, o: { by: 'agent' | 'user'; turn?: string }) {
   const tl = tlOf(), n = Math.max(1, Math.round((m.comp?.duration ?? m.duration) * fpsOf(tl))), over = m.comp?.overlay ?? false, vs = tl.tracks.filter(t => t.kind === 'video'), start = at ?? (over ? get().playhead : duration(tl)); let id = track ? tl.tracks.find(t => t.id === track || t.name === track)?.id ?? bad(`Piste introuvable : ${track}`) : undefined
   if (!id) { const free = (over && Object.keys(tl.clips).length ? vs.slice(1) : vs).find(t => !t.lock && t.name !== 'Sous-titres' && !clipsOn(tl, t.id).some(x => x.start < start + n && clipEnd(x) > start)); id = free?.id }
-  const out = commit([...(id ? [] : [['add_track', { kind: 'video' }]] as [string, any][])], { ...o, key: 'lay' + m.id, label: `Monter ${m.name}` }); id ??= out[0]?.track ?? tlOf().tracks.filter(t => t.kind === 'video').pop()!.id
-  const r = commit([['add_clips', { clips: [{ media: m.id, at: start, track: id }], mode: 'overwrite' }]], { ...o, key: 'lay' + m.id, label: `Monter ${m.name}` })[0]; return { start, track: id, result: r }
+  const fresh = id ? [] : [['add_track', { kind: 'video', id: id = uid('t') }] as [string, any]]
+  const r = commit([...fresh, ['add_clips', { clips: [{ media: m.id, at: start, track: id }], mode: 'overwrite' }]], { ...o, key: 'comp' + m.id, label: `Monter ${m.name}` }).pop(); return { start, track: id, result: r }
 }
 /** Crée une composition contrôlée et la rend disponible dans les médias. */
 export async function create(a: { name: string; files: Record<string, string>; dir?: string; template?: string; vars?: any; duration?: number; width?: number; height?: number; fps?: number; overlay?: boolean; scale?: number }, o: { by: 'agent' | 'user'; turn?: string }) {

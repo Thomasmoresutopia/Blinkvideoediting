@@ -13,12 +13,14 @@ Montage, étalonnage et effets visuels pilotés à la voix par l'agent IA de vot
 
 | Dossier | Rôle |
 |---|---|
-| `src/core` | Modèle de projet, 43 commandes, opérations de montage, échanges FCPXML / EDL / OTIO / SRT |
+| `src/core` | Modèle de projet, 47 commandes, opérations de montage, échanges FCPXML / EDL / OTIO / SRT |
 | `src/engine` | Rendu WebGL2 en flottants, ACEScg linéaire : couleur, effets, transitions, titres |
 | `src/audio` | Graphe de mixage et mesure de sonie BS.1770 |
 | `src/agent` | Outils donnés à l'agent, tours de dialogue |
 | `src/voice` | Micro, ordres instantanés, réponse parlée |
+| `src/comp` | Compositions animées : réglages, charte, empreinte |
 | `src/ui` | Interface |
+| `modeles` | Modèles animés, aides d'animation, guides de style d'OpenMotion |
 | `electron` | Fichiers, FFmpeg, modèles locaux (worker séparé), serveur MCP, liaison ACP, export |
 
 Une règle tient l'ensemble : tout changement du projet passe par une commande de `src/core/commands.ts`. L'interface, la voix et l'agent appellent les mêmes, chaque commande s'annule, et une valeur mal formée est refusée avant d'atteindre le rendu. L'aperçu et l'export partagent le même moteur de rendu.
@@ -31,6 +33,10 @@ ACP pour les agents intégrés (Claude Code, Codex, OpenCode, Gemini CLI, Hermes
 
 `electron/library.ts` tient l'index (SQLite sur disque, colonnes typées en mémoire) et `electron/library-worker.ts` le fait vivre dans son propre processus : parcours, surveillance, analyse de fond. Le texte se balaie dans un seul tampon (`src/core/search.ts`), les vecteurs d'image et de son en WebAssembly SIMD (`src/core/vectors.ts`, module fabriqué par `node build/dot.mjs`). Rien n'est parcouru avant l'accord de l'utilisateur, et rien ne quitte la machine.
 
+## Compositions animées
+
+Une composition est une page HTML filmée image par image. `electron/comp-page.ts` remplace l'horloge de la page (dates, minuteries, animations CSS, WAAPI, GSAP, anime.js, vidéos), `electron/comp.ts` la fait avancer et écrit un fichier avec transparence, que le reste de l'application monte comme un rush. La page n'a pas accès au réseau. `src/app/comps.ts` refait le rendu quand le code, un réglage ou la charte change. Les projets OpenMotion et HyperFrames s'importent en ZIP, en dossier ou par leur page (`electron/motion.ts`). Un nouveau modèle est un fichier de plus dans `modeles/`, avec sa planche `.webp` de huit images.
+
 ## Essais
 
     npm test                                    # commandes, couleurs, invariants de timeline
@@ -38,9 +44,10 @@ ACP pour les agents intégrés (Claude Code, Codex, OpenCode, Gemini CLI, Hermes
     CONTRECHAMP_GL=systeme node tests/engine.mjs  # idem avec le pilote OpenGL de la machine, en textures 16 bits
     node tests/export.mjs                       # le fichier exporté est-il exactement l’aperçu ?
     node tests/search.mjs                       # recherche de fichiers ; CONTRECHAMP_MODELS=<dossier> ajoute le contenu
+    OPENMOTION=<dossier d'un projet> node tests/compositions.mjs  # compositions, charte, versions, archive
     CONTRECHAMP_CLIPS=a.mp4,b.mp4 node tests/agent.mjs [--http]   # chaîne complète avec un agent factice
     CONTRECHAMP_CLIPS=a.mp4 node tests/cloud.mjs                  # modèles en ligne contre un faux serveur
 
 ## Licences
 
-Contrechamp : GPL-3.0-or-later. FFmpeg 6.1.1 (GPL, binaire de `ffmpeg-static`), police Archivo (OFL). Modèles téléchargés à la première utilisation : SAM 2.1, Depth Anything V2 Small, LaMa, Whisper (Apache-2.0 / MIT), RIFE et Silero VAD (MIT), SigLIP 2, CLAP et Opus-MT fr-en (Apache-2.0), Real-ESRGAN (BSD-3).
+Contrechamp : GPL-3.0-or-later. FFmpeg 6.1.1 (GPL, binaire de `ffmpeg-static`), polices Archivo, Inter, Bricolage Grotesque, Space Grotesk, Fraunces, Instrument Serif, Anton et JetBrains Mono (OFL), anime.js (MIT). Guides de style et catalogue tirés d'OpenMotion (Apache-2.0, voir `modeles/openmotion/NOTICE.md`). Modèles téléchargés à la première utilisation : SAM 2.1, Depth Anything V2 Small, LaMa, Whisper (Apache-2.0 / MIT), RIFE et Silero VAD (MIT), SigLIP 2, CLAP et Opus-MT fr-en (Apache-2.0), Real-ESRGAN (BSD-3).
