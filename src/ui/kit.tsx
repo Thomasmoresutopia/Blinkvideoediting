@@ -31,7 +31,13 @@ export function Menu({ at, items, onClose }: { at: { x: number; y: number }; ite
 export function useMenu() { const [m, setM] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null), close = useCallback(() => setM(null), []); return { open: (e: { clientX: number; clientY: number }, items: MenuItem[]) => setM({ x: e.clientX, y: e.clientY, items }), node: m && <Menu at={m} items={m.items} onClose={close} /> } }
 export function Dialog({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) { const r = useRef<HTMLDialogElement>(null); useEffect(() => { r.current?.showModal() }, []); return <dialog ref={r} className={`dlg ${wide ? 'wide' : ''}`} onCancel={e => { e.preventDefault(); onClose() }} onClick={e => { if (e.target === r.current) onClose() }} aria-label={title}><div className="in"><header><h2>{title}</h2><button type="button" className="txt" onClick={onClose}>Fermer</button></header>{children}</div></dialog> }
 /** Taille réelle d'un élément. */
-export function useSize<E extends HTMLElement>() { const ref = useRef<E>(null), [s, setS] = useState({ w: 0, h: 0 }); useLayoutEffect(() => { const e = ref.current!, o = new ResizeObserver(() => setS({ w: e.clientWidth, h: e.clientHeight })); o.observe(e); setS({ w: e.clientWidth, h: e.clientHeight }); return () => o.disconnect() }, []); return [ref, s] as const }
+export function useSize<E extends HTMLElement>() {
+  const ref = useRef<E>(null), on = useRef<{ e: E | null; o?: ResizeObserver }>({ e: null }), [s, setS] = useState({ w: 0, h: 0 })
+  // L'élément peut n'exister que dans certains états du composant : l'observateur le suit.
+  useLayoutEffect(() => { const e = ref.current; if (e === on.current.e) return; on.current.o?.disconnect(); if (!e) { on.current = { e }; return } const put = () => setS({ w: e.clientWidth, h: e.clientHeight }), o = new ResizeObserver(put); on.current = { e, o }; o.observe(e); put() })
+  useEffect(() => () => { on.current.o?.disconnect(); on.current = { e: null } }, [])
+  return [ref, s] as const
+}
 export const MOD = navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'
 
 /** Fenêtre d'une longue liste : seules les cases visibles existent dans la page. Renvoie les bornes et la position de défilement du premier parent qui défile. */

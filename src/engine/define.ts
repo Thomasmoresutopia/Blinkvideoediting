@@ -1,7 +1,7 @@
 // Vocabulaire commun aux effets et aux transitions : réglages, passes, flou gaussien.
 import type { ParamDef } from '../core/types'
 
-export interface Pass { glsl: string; scale?: number; /** Répète la passe, uI donne le tour. */ n?: number; /** Garde le résultat : Q(uv) le relit dans toutes les passes suivantes. */ keep?: boolean; /** Garde le résultat sous ce nom : les passes suivantes le lisent dans l'échantillonneur `u_<nom>`. */ tag?: string }
+export interface Pass { glsl: string; /** Passe sautée quand elle ne changerait rien avec ces réglages. */ when?: (v: (id: string) => number) => boolean; scale?: number; /** Répète la passe, uI donne le tour. */ n?: number; /** Garde le résultat : Q(uv) le relit dans toutes les passes suivantes. */ keep?: boolean; /** Garde le résultat sous ce nom : les passes suivantes le lisent dans l'échantillonneur `u_<nom>`. */ tag?: string }
 
 export const f = (id: string, label: string, min: number, max: number, def: number, unit?: string): ParamDef => ({ id, label, type: 'float', min, max, def, unit })
 export const c = (id: string, label: string, def: string): ParamDef => ({ id, label, type: 'color', def })

@@ -9,9 +9,10 @@ import { eased, transitionDef, type TransitionDef } from './transitions'
 import { GL, type Tex } from './gl'
 import * as SH from './shaders'
 import { drawTitle } from './title'
-import { GraphRun, Memo, usesBelow, zoomOf, type Ctx } from './graph'
+import { exprGlsl, nodeDef } from './nodes'
+import { GraphRun, Memo, nodeSource, usesBelow, zoomOf, type Ctx } from './graph'
 
-export interface Frame { tex: WebGLTexture; w: number; h: number; stacked?: boolean; premul?: boolean }
+export interface Frame { tex: WebGLTexture; w: number; h: number; stacked?: boolean; premul?: boolean; /** Image voisine, en attendant la bonne : rien de ce qu'elle donne n'est gardé en mémoire. */ stand?: boolean }
 export interface Need { key: string; kind: 'media' | 'matte'; id: string; t: number }
 export interface RenderOpts { scale?: number; /** Rend les plans bruts, sans étalonnage. */ noGrade?: boolean; noFx?: boolean; /** Lumière de scène telle quelle, sans mise en image ni étalonnage ni effets : ce que voient les premiers effets. */ raw?: boolean; /** Montre la sortie d'un nœud de composition au lieu du montage. */ node?: { clip: string; id: string }; only?: string; hide?: string[]; skipSubtitles?: boolean }
 export type LutLoader = (path: string) => Lut | undefined
@@ -393,6 +394,8 @@ export class Renderer {
   unpack(src: WebGLTexture, to: Tex, y: Planes, full: boolean, span: number) { return this.gl.use(SH.UNPACK).s('uTex', src).i2('uSize', to.w, to.h).i2('uSub', ...y.sub).f('uK', span, 0, ...y.k).i('uFull', full ? 1 : 0).draw(to) }
   /** Octets de la texture ; en 16 bits, deux par canal, le faible d'abord. */
   read(t: Tex): Uint8Array { const gl = this.gl.gl, b = new Uint8Array(t.w * t.h * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo!); if (t.fmt === 'u16') { const d = new Uint16Array(b.length); gl.readPixels(0, 0, t.w, t.h, gl.RGBA, gl.UNSIGNED_SHORT, d); return new Uint8Array(d.buffer) } gl.readPixels(0, 0, t.w, t.h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b }
+  /** Vérifie les formules d'un nœud Expression. */
+  checkExpr(params: Record<string, string>): string | null { try { this.gl.compile(nodeSource(nodeDef('expr')!.params, exprGlsl(params))); return null } catch (e: any) { return String(e.message) } }
   /** Vérifie un shader sur mesure sans l'utiliser. Renvoie le journal d'erreurs, ou null. */
   check(kind: 'effect' | 'generator' | 'transition', params: ParamDef[], glsl: string): string | null { try { this.gl.compile(kind === 'transition' ? transitionSource(params, glsl) : effectSource(params, glsl)); return null } catch (e: any) { return String(e.message) } }
 }

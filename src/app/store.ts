@@ -9,7 +9,7 @@ import { active, clamp, clipEnd, group, lane, lastFrame as duration, rankAt } fr
 import { call, type Job } from './native'
 
 setAutoFreeze(false)
-export type Page = 'montage' | 'etalonnage' | 'effets' | 'son' | 'livraison'
+export type Page = 'montage' | 'etalonnage' | 'effets' | 'composition' | 'son' | 'livraison'
 export interface Entry { id: number; label: string; by: Author; turn?: string; key?: string; before: Project; after: Project; at: number }
 export type Item = { type: 'text' | 'thought'; text: string } | { type: 'change'; label: string; n: number } | { type: 'see'; label: string; img: string } | { type: 'tool'; id: string; label: string; status: 'run' | 'done' | 'error'; detail?: string } | { type: 'error'; text: string } | { type: 'file'; path: string; label: string }
 export interface Turn { id: string; ask: string; voice?: boolean; by: 'ui' | 'externe'; at: number; items: Item[]; plan?: { content: string; status: string }[]; status: 'queued' | 'run' | 'done' | 'stopped' | 'error' | 'undone'; before?: Project; after?: Project; touched: string[] }
@@ -18,23 +18,26 @@ export interface Compare { mode: 'grade' | 'turn'; split: number; turn?: string 
 export interface UI {
   project: Project; file: string | null; saved: Project | null; past: Entry[]; future: Entry[]
   playhead: number; playing: boolean; selection: string[]; inOut: [number, number] | null; hover: string | null
-  page: Page; tab: string; tool: 'select' | 'blade'; snap: boolean; zoom: number; node: string | null; fx: string | null; view: number; compare: Compare | null; overlay: 'none' | 'transform' | 'mask' | 'pick' | 'qualify'; loop: boolean
+  page: Page; tab: string; tool: 'select' | 'blade'; snap: boolean; zoom: number; node: string | null; fx: string | null; view: number; compare: Compare | null; overlay: 'none' | 'transform' | 'mask' | 'pick' | 'qualify' | 'node' | 'colour' | 'pen'; loop: boolean
   /** Bord dont on choisit la transition. */ trans: 'in' | 'out' | null
-  /** Masque en cours d'édition : clip, fx:<id> ou grade:<id>. */ maskAt: string
+  /** Nœuds de composition choisis, et celui dont la visionneuse montre la sortie. */ gsel: string[]; gview: string | null
+  /** Masque en cours d'édition : clip, fx:<id>, grade:<id> ou node:<id>. */ maskAt: string
   jobs: Record<string, Job>; turns: Turn[]; agent: { id: string; state: 'off' | 'starting' | 'ready' | 'busy' | 'error'; error?: string; options: any[]; list: { id: string; label: string; path?: string; install: string; url: string }[] }
   asks: Ask[]; toast: { text: string; bad?: boolean; at: number } | null; settings: any; boot: any; dialog: 'settings' | 'agent' | 'keys' | 'recover' | 'versions' | null; mediaSel: string[]; voice: { state: 'off' | 'listen' | 'hear' | 'think'; level: number; partial?: string; error?: string }; picks: { x: number; y: number; add: boolean }[]
   /** Recherche de fichiers ouverte par-dessus la visionneuse ; `q` est la demande à lancer. */ finder: { open: boolean; q?: string; like?: { path: string; t?: number }; n: number }; library: Status | null
 }
 const p0 = newProject('Sans titre')
 export const useStore = create<UI>(() => ({
-  project: p0, file: null, saved: p0, past: [], future: [], playhead: 0, playing: false, selection: [], inOut: null, hover: null, page: 'montage', tab: 'medias', tool: 'select', snap: true, zoom: 4, node: null, fx: null, view: 0, compare: null, overlay: 'none', loop: false, trans: null, maskAt: 'clip', jobs: {}, turns: [],
+  project: p0, file: null, saved: p0, past: [], future: [], playhead: 0, playing: false, selection: [], inOut: null, hover: null, page: 'montage', tab: 'medias', tool: 'select', snap: true, zoom: 4, node: null, fx: null, gsel: [], gview: null, view: 0, compare: null, overlay: 'none', loop: false, trans: null, maskAt: 'clip', jobs: {}, turns: [],
   agent: { id: '', state: 'off', options: [], list: [] }, asks: [], toast: null, settings: { keys: {}, recent: [] }, boot: null, dialog: null, mediaSel: [], voice: { state: 'off', level: 0 }, picks: [], finder: { open: false, n: 0 }, library: null,
 }))
 export const get = useStore.getState, set = useStore.setState
 /** Abonnement à quelques champs seulement : un panneau ne se redessine pas quand la tête de lecture avance s'il ne la montre pas. */
 export const useUI = <K extends keyof UI>(...k: K[]): { [Q in K]: UI[Q] } => useStore(useShallow(s => { const o: any = {}; for (const q of k) o[q] = s[q]; return o }))
 /** Chaque page retrouve l'onglet qu'on y avait laissé, sinon le sien. */
-const tabOf: Partial<Record<Page, string>> = { effets: 'effets', son: 'mixage', livraison: 'export' }
+const tabOf: Partial<Record<Page, string>> = { effets: 'effets', composition: 'noeud', son: 'mixage', livraison: 'export' }
+/** La vue d'un nœud ne vaut que sur la page Composition, pour le plan où il se trouve. */
+useStore.subscribe((s, o) => { if (s.page !== o.page && o.page === 'composition' && (s.gview || s.view > 1)) set({ gview: null, view: 0 }) })
 useStore.subscribe((s, o) => { if (s.page !== o.page && s.tab === o.tab) { const t = tabOf[s.page] ?? 'medias'; tabOf[o.page] = o.tab; if (t !== s.tab) set({ tab: t }) } })
 export const tlOf = (s: UI = get()): Timeline => active(s.project)
 export const toast = (text: string, bad = false) => set({ toast: { text, bad, at: Date.now() } })
@@ -98,14 +101,15 @@ export const jump = (dir: 1 | -1) => { const s = get(), c = cutPoints(), t = dir
 /** Plan visible sous la tête de lecture : la sélection d'abord, sinon le plus haut. */
 export function current(s: UI = get()): Clip | undefined {
   const tl = tlOf(s), v = new Set(tl.tracks.filter(t => t.kind === 'video').map(t => t.id)), sel = s.selection.map(i => tl.clips[i]).filter(Boolean)
-  const vis = sel.find(c => v.has(c.track)) ?? (sel[0]?.link ? group(tl, sel[0]).find(c => v.has(c.track)) : undefined); if (vis) return vis
+  const under = (c: Clip) => s.page !== 'composition' || s.playhead >= c.start && s.playhead < clipEnd(c) // la page Composition suit la tête de lecture
+  const vis = sel.find(c => v.has(c.track) && under(c)) ?? (sel[0]?.link ? group(tl, sel[0]).find(c => v.has(c.track) && under(c)) : undefined); if (vis) return vis
   for (const t of [...tl.tracks].reverse()) if (t.kind === 'video' && !t.mute) { const cs = lane(tl, t.id), c = cs[rankAt(cs, s.playhead)]; if (c && s.playhead < clipEnd(c) && c.kind === 'media' && c.on !== false) return c }
 }
 export const gradeOf = (c?: Clip): Grade => c?.grade ?? { nodes: [] }
 
 // ——— Fichier de projet
 export const dirty = (s: UI = get()) => s.project !== s.saved
-export function load(r: { project: Project; file: string | null; missing?: string[] }) { usedKey = ''; set({ project: r.project, file: r.file, saved: r.project, past: [], future: [], selection: [], playhead: 0, playing: false, inOut: null, compare: null, turns: [], node: null, fx: null }); seeks.forEach(x => x()); if (r.missing?.length) { set({ page: 'montage', tab: 'medias' }); toast(r.missing.length > 1 ? `${r.missing.length} rushes introuvables. Indiquez leur dossier dans l’onglet Médias.` : 'Un rush est introuvable. Indiquez son dossier dans l’onglet Médias.', true) } }
+export function load(r: { project: Project; file: string | null; missing?: string[] }) { usedKey = ''; set({ project: r.project, file: r.file, saved: r.project, past: [], future: [], selection: [], playhead: 0, playing: false, inOut: null, compare: null, turns: [], node: null, fx: null, gsel: [], gview: null, view: 0 }); seeks.forEach(x => x()); if (r.missing?.length) { set({ page: 'montage', tab: 'medias' }); toast(r.missing.length > 1 ? `${r.missing.length} rushes introuvables. Indiquez leur dossier dans l’onglet Médias.` : 'Un rush est introuvable. Indiquez son dossier dans l’onglet Médias.', true) } }
 export const isGone = (m: Media) => m.error === 'Fichier introuvable'
 /** Retrouve les rushes absents sous un dossier, demandé à l'utilisateur s'il n'est pas donné. */
 export async function relink(folder?: string) {

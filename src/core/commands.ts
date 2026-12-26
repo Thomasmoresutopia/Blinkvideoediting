@@ -1,11 +1,13 @@
 // Le bus de commandes. L'interface, la voix et l'agent passent tous par ici : ce que l'un sait faire, l'autre aussi.
 import { z } from 'zod'
 import { EFFECTS, effectDef } from '../engine/effects'
+import { checkExpr, inputsOf, loops, MERGE, nodeDef, NODES, outNode } from '../engine/nodes'
+import { layout, templateDef, TEMPLATES } from '../engine/templates'
 import { allParams, FAMILIES, transitionDef, TRANSITIONS } from '../engine/transitions'
 import { SPACES } from '../engine/color'
 import { shapeOf, varsOf } from '../comp/types'
 import * as ops from './ops'
-import type { Author, Clip, Effect, Grade, GradeNode, Mask, Project, Timeline } from './types'
+import type { Author, Clip, Effect, Grade, GradeNode, Graph, GraphNode, Mask, ParamDef, Project, Timeline } from './types'
 import { at, clamp, clipEnd, clipsOn, duration, fpsOf, isAnim, parseTime, prevClip, nextClip, speedOf, srcSpan, tc, toFrame, toSec, uid, wordsIn } from './util'
 
 export interface Ctx { p: Project; tl: Timeline; by: Author; playhead: number; selection: string[]; /** Sélection à appliquer après la commande. */ select?: string[]; seek?: number }
@@ -140,12 +142,12 @@ cmd('update_clips', 'Régler le plan', 'Transformation (transform), mélange (bl
   }
   return { updated: out }
 })
-cmd('set_keyframes', a => `Animer ${a.param}`, 'Anime un paramètre. param : chemin dans le plan, ex. "tf.scale", "tf.opacity", "audio.gain", "fx.<id>.radius", "grade.<id>.exposure", "title.size", "gen.density". Temps relatifs au début du plan. Une liste vide retire l’animation.', { clip: z.string(), param: z.string(), keys: z.array(Key) }, (c, a) => {
+cmd('set_keyframes', a => `Animer ${a.param}`, 'Anime un paramètre. param : chemin dans le plan, ex. "tf.scale", "tf.opacity", "audio.gain", "fx.<id>.radius", "grade.<id>.exposure", "title.size", "gen.density", "graph.<nœud>.scale". Temps relatifs au début du plan. Une liste vide retire l’animation.', { clip: z.string(), param: z.string(), keys: z.array(Key) }, (c, a) => {
   const x = ops.getClip(c.tl, a.clip), [o, k] = resolveParam(x, a.param)
-  const w = a.param.split('.'), fx = w[0] === 'fx' && !['mix', 'mask'].includes(w[2]) ? x.fx!.find(e => e.id === w[1] || e.type === w[1])!.type : w[0] === 'gen' ? x.gen!.type : null
+  const w = a.param.split('.'), fx = w[0] === 'fx' && !['mix', 'mask'].includes(w[2]) ? x.fx!.find(e => e.id === w[1] || e.type === w[1])!.type : w[0] === 'gen' ? x.gen!.type : null, gn = w[0] === 'graph' && !['mix', 'mask'].includes(w[2]) ? x.graph!.nodes.find(n => n.id === w[1])! : null
   if (!a.keys.length) { o[k] = isAnim(o[k]) ? at(o[k], 0, o[k].k[0]?.v) : o[k]; return { param: a.param, static: o[k] } }
   o[k] = { k: a.keys.map(q => ({ t: parseTime(c.tl, q.t), v: q.v, ...(q.ease ? { e: q.ease } : {}) })).sort((p, q) => p.t - q.t) }
-  if (fx) o[k] = checkParams(c.p, fx, { [k]: o[k] })[k]; else try { o[k] = animated(o[k], ['lift', 'gamma', 'gain', 'offset'].includes(k) && w[0] === 'grade' ? wheel : k === 'crop' ? list(4) : k === 'pts' ? points : num) } catch (e: any) { ops.err(`${a.param} : ${e.message}.`) }
+  if (fx) o[k] = checkParams(c.p, fx, { [k]: o[k] })[k]; else if (gn) o[k] = checkParams(c.p, gn.type, { [k]: o[k] }, nodeDef(gn.type, c.p.shaders)!.params)[k]; else try { o[k] = animated(o[k], ['lift', 'gamma', 'gain', 'offset'].includes(k) && w[0] === 'grade' ? wheel : k === 'crop' ? list(4) : k === 'pts' ? points : num) } catch (e: any) { ops.err(`${a.param} : ${e.message}.`) }
   return { param: a.param, keys: o[k].k.length }
 })
 export function resolveParam(x: Clip, path: string): [any, string] {
@@ -154,6 +156,7 @@ export function resolveParam(x: Clip, path: string): [any, string] {
   if (p[0] === 'title' && x.title) return [x.title, p[1]]; if (p[0] === 'gen' && x.gen) return [x.gen.params, p[1]]
   if (p[0] === 'fx') { const e = x.fx?.find(e => e.id === p[1] || e.type === p[1]) ?? ops.err(`Effet introuvable : ${p[1]}`); return p[2] === 'mix' ? [e, 'mix'] : p[2] === 'mask' ? [e.mask!.shapes[+p[3]], p[4]] : [e.params, p[2]] }
   if (p[0] === 'grade') { const n = x.grade?.nodes.find((n, i) => n.id === p[1] || String(i) === p[1]) ?? ops.err(`Nœud introuvable : ${p[1]}`); return p[2] === 'mask' ? [n.mask!.shapes[+p[3]], p[4]] : [n, p[2]] }
+  if (p[0] === 'graph') { const n = x.graph?.nodes.find(n => n.id === p[1]) ?? ops.err(`Nœud introuvable dans la composition : ${p[1]}`); return p[2] === 'mix' ? [n, 'mix'] : p[2] === 'mask' ? [n.mask!.shapes[+p[3]], p[4]] : [n.params, p[2]] }
   if (p[0] === 'mask' && x.mask) return [x.mask.shapes[+p[1]], p[2]]
   return ops.err(`Paramètre inconnu : ${path}`)
 }
@@ -218,9 +221,11 @@ cmd('apply_look', a => `Appliquer le look ${a.look}`, `Ajoute un look à la suit
 })
 
 // ——— Effets, masques, suivi
-export function checkParams(p: Project, type: string, params: Record<string, any>) {
-  const d = effectDef(type)?.params ?? p.shaders[type]?.params ?? ops.err(`Effet inconnu : ${type}. Voir list_effects.`)
+export function checkParams(p: Project, type: string, params: Record<string, any>, defs?: ParamDef[]) {
+  const d = defs ?? effectDef(type)?.params ?? p.shaders[type]?.params ?? ops.err(`Effet inconnu : ${type}. Voir list_effects.`)
   for (const [k, v] of Object.entries(params)) { const q = d.find(x => x.id === k); if (!q && k !== 'tracker') ops.err(`« ${k} » n'existe pas pour ${type}. Paramètres : ${d.map(x => x.id).join(', ')}.`); if (q?.type === 'enum' && typeof v === 'string' && !q.opts!.includes(v)) ops.err(`${k} : valeurs possibles ${q.opts!.join(', ')}.`); if (!q || v === null) continue
+    const list0: any = q.type === 'media' ? p.media : q.type === 'matte' ? p.mattes : q.type === 'tracker' ? p.trackers : null; if (list0 && v !== '' && !list0[String(v)]) ops.err(`${k} : ${q.type === 'media' ? 'média' : q.type === 'matte' ? 'matte' : 'suivi'} inconnu (${v}).`)
+    if (type === 'expr') { const w = checkExpr(String(v)); if (w) ops.err(`${k} : ${w}.`) }
     try { params[k] = q.type === 'float' || q.type === 'angle' ? animated(v, x => clamp(num(x), q.min ?? -Infinity, q.max ?? Infinity)) : q.type === 'point' ? animated(v, list(2)) : q.type === 'bool' ? animated(v, x => x === true || x === 1 || x === 'true') : q.type === 'color' ? animated(v, colour) : v } catch (e: any) { ops.err(`${k} : ${e.message}.`) } }
   return params
 }
@@ -234,13 +239,50 @@ const checkMask = (p: Project, m: any): Mask => {
   const o: Mask = { ...m, shapes: m.shapes ?? [] }
   if (o.matte && !p.mattes[o.matte]) ops.err(`Matte inconnu : ${o.matte}`); if (o.tracker && !p.trackers[o.tracker]) ops.err(`Tracker inconnu : ${o.tracker}`)
   for (const s of o.shapes) if (!['ellipse', 'rect', 'poly', 'gradient'].includes(s.type)) ops.err('Forme de masque : ellipse, rect, poly ou gradient.')
-  try { o.shapes = o.shapes.map(s => { const q: any = { ...s }; for (const k of ['x', 'y', 'w', 'h', 'rot', 'soft']) if (q[k] !== undefined) q[k] = animated(q[k], num); if (q.pts) q.pts = Array.isArray(q.pts) && Array.isArray(q.pts[0]) ? points(q.pts) : animated(q.pts, points); if (q.type === 'poly' && !q.pts) throw new Error('poly veut pts'); return q }) } catch (e: any) { ops.err(`Masque : ${e.message}.`) }
+  try { o.shapes = o.shapes.map(s => { const q: any = { ...s }; for (const k of ['x', 'y', 'w', 'h', 'rot', 'soft', 'opacity']) if (q[k] !== undefined) q[k] = animated(q[k], num); if (q.pts) q.pts = Array.isArray(q.pts) && Array.isArray(q.pts[0]) ? points(q.pts) : animated(q.pts, points); if (q.type === 'poly' && !q.pts) throw new Error('poly veut pts'); return q }) } catch (e: any) { ops.err(`Masque : ${e.message}.`) }
   return o
 }
-cmd('set_mask', 'Poser un masque', `Masque un plan entier (target "clip"), un effet ("fx:<id>") ou un nœud d'étalonnage ("grade:<id>"). mask = {shapes:[{type, x, y, w, h, rot, soft, pts, op}], matte, tracker, invert, grow, feather}. Coordonnées 0-1, origine en haut à gauche ; w/h sont des demi-axes ; gradient va de (x,y) opaque à (w,h) transparent ; poly prend pts [[x,y],…]. matte vient de segment_object, tracker de track_motion : le masque suit alors le sujet. mask null retire.`, { clip: z.string(), target: z.string().default('clip'), mask: z.any() }, (c, a) => {
+cmd('set_mask', 'Poser un masque', `Masque un plan entier (target "clip"), un effet ("fx:<id>") un nœud d'étalonnage ("grade:<id>") ou un nœud de composition ("node:<id>" : contenu d'une rotoscopie, ou zone où le nœud agit). mask = {shapes:[{type, x, y, w, h, rot, soft, pts, op}], matte, tracker, invert, grow, feather}. Coordonnées 0-1, origine en haut à gauche ; w/h sont des demi-axes ; gradient va de (x,y) opaque à (w,h) transparent ; poly prend pts [[x,y],…], ou [x,y, poignée entrante dx,dy, poignée sortante dx,dy, adoucissement du point en px] pour des courbes de Bézier. opacity 0-1 et pts s'animent. matte vient de segment_object, tracker de track_motion : le masque suit alors le sujet. mask null retire.`, { clip: z.string(), target: z.string().default('clip'), mask: z.any() }, (c, a) => {
   const x = vis(c, a.clip), [k, id] = a.target.split(':'), m = a.mask ? checkMask(c.p, a.mask) : undefined
-  if (k === 'clip') x.mask = m; else if (k === 'fx') (x.fx?.find(e => e.id === id || e.type === id) ?? ops.err('Effet introuvable.')).mask = m; else if (k === 'grade') nodeOf(x, id).mask = m; else ops.err('target : clip, fx:<id> ou grade:<id>.')
+  if (k === 'clip') x.mask = m; else if (k === 'fx') (x.fx?.find(e => e.id === id || e.type === id) ?? ops.err('Effet introuvable.')).mask = m; else if (k === 'grade') nodeOf(x, id).mask = m; else if (k === 'node') (x.graph?.nodes.find(n => n.id === id) ?? ops.err('Nœud introuvable.')).mask = m; else ops.err('target : clip, fx:<id>, grade:<id> ou node:<id>.')
 })
+
+// ——— Compositing par nœuds
+const NodeIn = z.strictObject({ id: z.string().regex(/^[\w-]{1,40}$/).optional().describe('Nom court choisi par toi, pour le relier'), type: z.string(), name: z.string().max(80).optional(), in: z.record(z.string(), z.string()).optional().describe('entrée → nœud : { image, A, mask… }'), after: z.string().optional().describe('S’insère sur le fil principal, juste après ce nœud'), params: z.record(z.string(), z.any()).optional(), mask: z.any().optional(), mix: animatable('Dosage 0-1.').optional(), on: z.boolean().optional(), x: z.number().optional(), y: z.number().optional() })
+const gnodeOf = (g: Graph, id: string) => g.nodes.find(n => n.id === id) ?? ops.err(`Nœud introuvable dans la composition : ${id}. Présents : ${g.nodes.map(n => `${n.id} (${n.type})`).join(', ')}`)
+const nodeParams = (p: Project, type: string, v: Record<string, any>) => checkParams(p, type, v, nodeDef(type, p.shaders)!.params)
+function plug(p: Project, g: Graph, to: string, input: string, from: string | null) {
+  const n = gnodeOf(g, to), d = nodeDef(n.type, p.shaders)!, ok = inputsOf(d).map(q => q.id); if (!ok.includes(input)) ops.err(ok.length ? `${to} n’a pas d’entrée « ${input} ». Entrées : ${ok.join(', ')}.` : `${to} n’a pas d’entrée.`)
+  if (!from) { delete n.in[input]; return } gnodeOf(g, from); if (loops(g, from, to)) ops.err(`Relier ${from} à ${to} fermerait une boucle.`); n.in[input] = from
+}
+cmd('edit_graph', a => a.label ?? (a.template ? `Composition « ${templateDef(a.template)?.label ?? a.template} »` : a.remove?.length && !a.add ? 'Retirer des nœuds' : a.add?.length === 1 ? `Nœud ${nodeDef(a.add[0].type)?.label ?? a.add[0].type}` : 'Modifier la composition'),
+  `Compositing par nœuds d'un plan, calculé avant ses effets et son étalonnage. Crée, relie, règle et retire des nœuds en une seule étape. Un graphe neuf contient « plan » (l'image du plan) et « sortie » (le résultat). Chaque nœud a ses entrées : image (fond ou image principale), A (devant ou seconde image), et mask (l'alpha d'un autre nœud limite l'action). list_nodes donne la bibliothèque. template pose un graphe prêt : ${TEMPLATES.map(t => t.id).join(', ')}. Ordre appliqué : template, remove, add, connect, update.`,
+  { clip: z.string().optional(), template: z.string().optional(), options: z.strictObject({ media: z.string().optional(), tracker: z.string().optional(), matte: z.string().optional(), color: z.string().optional(), frame: z.number().optional() }).optional().describe('Pour template'), from_effects: z.boolean().optional().describe('Passe les effets du plan dans le graphe, en nœuds'), remove: z.array(z.string()).optional(), add: z.array(NodeIn).optional(), connect: z.array(z.strictObject({ to: z.string(), input: z.string().default('image'), from: z.string().nullable() })).optional().describe('from null débranche'), update: z.array(z.strictObject({ id: z.string(), name: z.string().max(80).nullable().optional(), params: z.record(z.string(), z.any()).optional().describe('null rend la valeur d’origine'), mask: z.any().optional(), mix: animatable('Dosage 0-1.').optional(), on: z.boolean().optional(), x: z.number().optional(), y: z.number().optional() })).optional(), on: z.boolean().optional().describe('Active ou coupe toute la composition'), arrange: z.boolean().optional().describe('Range les nœuds'), delete: z.boolean().optional().describe('Supprime la composition'), label: z.string().max(80).optional() }, (c, a) => {
+    const x = vis(c, sel(c, a.clip ? [a.clip] : undefined)[0]); if (a.delete) { delete x.graph; return }
+    if (a.options) for (const [k, l] of [['media', c.p.media], ['tracker', c.p.trackers], ['matte', c.p.mattes]] as const) if (a.options[k] && !l[a.options[k]!]) ops.err(`${k} inconnu : ${a.options[k]}`)
+    const fresh = !x.graph || !!a.template, t = a.template ? templateDef(a.template) ?? ops.err(`Modèle inconnu : ${a.template}. Modèles : ${TEMPLATES.map(t => t.id).join(', ')}`) : templateDef('vide')!
+    if (fresh) x.graph = { nodes: t!.build(a.options ?? {}).map(n => ({ ...n, in: n.in ?? {}, params: n.params ?? {} })) as GraphNode[] }
+    const g = x.graph!, made: string[] = []; if (a.on !== undefined) g.on = a.on
+    // Un nœud retiré ne coupe pas le fil : ce qui le suivait reçoit son image principale.
+    for (const id of a.remove ?? []) { const n = gnodeOf(g, id); if (n.type === 'sortie') ops.err('La sortie ne se retire pas.'); g.nodes = g.nodes.filter(q => q !== n); for (const q of g.nodes) for (const [i, v] of Object.entries(q.in)) if (v === id) { if (n.in.image && i !== 'mask') q.in[i] = n.in.image; else delete q.in[i] } }
+    const later: [string, string, string][] = []
+    for (const s of a.add ?? []) {
+      const d = nodeDef(s.type, c.p.shaders) ?? ops.err(`Nœud inconnu : ${s.type}. Voir list_nodes.`); if (s.type === 'sortie' && outNode(g)) ops.err('La composition a déjà une sortie.')
+      const base = s.id ?? s.type; let id = base; for (let i = 2; g.nodes.some(n => n.id === id); i++) { if (s.id) ops.err(`Le nœud ${s.id} existe déjà.`); id = `${base}-${i}` }
+      const n: GraphNode = { id, type: s.type, in: {}, params: nodeParams(c.p, s.type, { ...(s.params ?? {}) }), ...(s.name && { name: s.name }), ...(s.mix !== undefined && { mix: s.mix }), ...(s.on === false && { on: false }), ...(s.mask && { mask: checkMask(c.p, s.mask) }), ...(s.x !== undefined && { x: s.x }), ...(s.y !== undefined && { y: s.y }) }
+      g.nodes.push(n); made.push(id)
+      if (s.after) { const p0 = gnodeOf(g, s.after), wires = g.nodes.flatMap(q => q === n ? [] : Object.entries(q.in).filter(([i, v]) => i !== 'mask' && v === p0.id).map(([i]) => [q, i] as const)), main = wires.filter(([, i]) => i === 'image'), cut = main.length ? main : wires.length === 1 ? wires : [], user = cut.map(([q]) => q); if (!d.inputs.length) ops.err(`${s.type} n’a pas d’entrée : relie-le avec in ou connect.`); n.in.image = p0.id; for (const [q, i] of cut) q.in[i] = id; if (n.x === undefined && p0.x !== undefined) { n.x = p0.x; n.y = p0.y! + 72; const push = (q: GraphNode, y: number, k = 0) => { if (q.y === undefined || q.y >= y || k > 200) return; q.y = y; for (const w of g.nodes) if (Object.values(w.in).includes(q.id)) push(w, y + 72, k + 1) }; for (const q of user) push(q, n.y + 72) } }
+      for (const [i, v] of Object.entries(s.in ?? {})) later.push([id, i, v])
+    }
+    for (const [to, i, from] of later) plug(c.p, g, to, i, from)
+    for (const k of a.connect ?? []) plug(c.p, g, k.to, k.input, k.from)
+    for (const u of a.update ?? []) { const n = gnodeOf(g, u.id); if (u.params) merge(n.params, nodeParams(c.p, n.type, u.params)); if (u.name !== undefined) { if (u.name) n.name = u.name; else delete n.name } if (u.mask !== undefined) n.mask = u.mask ? checkMask(c.p, u.mask) : undefined; if (u.mix !== undefined) n.mix = u.mix; if (u.on !== undefined) n.on = u.on; if (u.x !== undefined) n.x = u.x; if (u.y !== undefined) n.y = u.y }
+    if (a.from_effects && x.fx?.length) { const o = outNode(g)!; for (const e of x.fx) { let id = e.type; for (let i = 2; g.nodes.some(n => n.id === id); i++) id = `${e.type}-${i}`; g.nodes.push({ id, type: e.type, in: o.in.image ? { image: o.in.image } : {}, params: e.params, mask: e.mask, mix: e.mix, on: e.on }); o.in.image = id; made.push(id) } x.fx = [] }
+    if (!outNode(g)) ops.err('La composition n’a plus de sortie.')
+    layout(g, fresh || !!a.arrange || !!a.from_effects)
+    return { clip: x.id, ...(made.length ? { added: made } : {}), nodes: g.nodes.map(n => ({ id: n.id, type: n.type, ...(Object.keys(n.in).length ? { in: n.in } : {}) })), ...(outNode(g)!.in.image ? {} : { attention: 'La sortie n’est reliée à rien : le plan est vide.' }) }
+  })
+cmd('copy_graph', 'Copier la composition', "Copie la composition par nœuds d'un plan vers d'autres.", { from: z.string(), to: Ids }, (c, a) => { const g = vis(c, a.from).graph ?? ops.err('Ce plan n’a pas de composition.'); for (const i of a.to) vis(c, i).graph = JSON.parse(JSON.stringify(g)) })
 cmd('follow', 'Accrocher à un mouvement', "Accroche un titre, une image ou un générateur à un point suivi d'un autre plan (track_motion). position : suit le point ; full : épouse aussi l'échelle, la rotation et la perspective.", { clip: z.string(), tracker: z.string().nullable(), host: z.string().optional().describe('Plan suivi'), mode: z.enum(['position', 'full']).default('position') }, (c, a) => { const x = vis(c, a.clip); if (!a.tracker) { delete x.follow; return } const t = c.p.trackers[a.tracker] ?? ops.err('Tracker inconnu.'), h = a.host ? vis(c, a.host) : Object.values(c.tl.clips).find(o => o.media === t.media && o.start < clipEnd(x) && clipEnd(o) > x.start && ops.getTrack(c.tl, o.track).kind === 'video') ?? ops.err('Le plan suivi n’est pas sous cet élément.'); x.follow = { tracker: t.id, clip: h.id, mode: a.mode } })
 
 // ——— Médias

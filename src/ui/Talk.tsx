@@ -13,6 +13,7 @@ const IDEAS: Record<string, string[]> = {
   vide: ['Importe le dossier de mon tournage et décris-moi les rushes', 'Quels plans sont flous ou mal exposés ?', 'Monte un premier bout à bout de deux minutes'],
   montage: ['Enlève les silences et les hésitations', 'Resserre ce passage, garde l’émotion', 'Ajoute des sous-titres sobres'],
   etalonnage: ['Équilibre tous les plans et raccorde-les', 'Donne-lui un look de fin de journée, sans exagérer', 'Assombris le ciel sans toucher aux visages'],
+  composition: ['Incruste ce plan devant un autre décor', 'Efface le micro qui dépasse', 'Accorde la lumière du personnage au fond'],
   effets: ['Passe le titre derrière le personnage', 'Efface la personne au fond', 'Remplace l’écran du téléphone par cette vidéo'],
   son: ['Baisse la musique quand quelqu’un parle', 'Nettoie le souffle sur la voix', 'Mets le mixage au niveau du web'],
   livraison: ['Contrôle tout puis exporte en H.264', 'Fais une version verticale de trente secondes', 'Prépare un fichier pour DaVinci Resolve'],

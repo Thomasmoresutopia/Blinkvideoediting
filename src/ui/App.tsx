@@ -10,6 +10,7 @@ import { handsFree, talk } from '../voice/mic'
 import { Dialogs } from './Dialogs'
 import { Finder } from './Finder'
 import { GradeDeck, Scopes } from './Grade'
+import { GraphDeck } from './Graph'
 import { IconBtn, MOD, useMenu } from './kit'
 import { openPack } from '../agent/motion-tools'
 import { bring, openAll, sendAll } from './Motion'
@@ -18,7 +19,7 @@ import { Talk } from './Talk'
 import { Timeline } from './Timeline'
 import { Viewer } from './Viewer'
 
-const PAGES: [Page, string][] = [['montage', 'Montage'], ['etalonnage', 'Étalonnage'], ['effets', 'Effets'], ['son', 'Son'], ['livraison', 'Livraison']]
+const PAGES: [Page, string][] = [['montage', 'Montage'], ['etalonnage', 'Étalonnage'], ['effets', 'Effets'], ['composition', 'Composition'], ['son', 'Son'], ['livraison', 'Livraison']]
 let booted = false
 async function boot() {
   if (booted) return; booted = true
@@ -39,8 +40,8 @@ function keys(e: KeyboardEvent) {
     case 'l': play(true); break; case 'k': play(false); break; case 'j': play(false); shuttle = f; seek(s.playhead - shuttle); break; case 'i': set({ inOut: [s.playhead, Math.max(s.playhead + 1, s.inOut?.[1] ?? duration(tl))] }); break; case 'o': set({ inOut: [Math.min(s.inOut?.[0] ?? 0, s.playhead), s.playhead + 1] }); break; case 'x': set({ inOut: null }); break
     case 's': attempt(() => dispatch('split', { at: s.playhead, clips: D() })); break; case 'a': set({ tool: 'select' }); break; case 'b': set({ tool: 'blade' }); break; case 'n': set({ snap: !s.snap }); break; case 'c': set({ compare: s.compare ? null : { mode: 'grade', split: 0.5 } }); break; case 't': set({ overlay: s.overlay === 'transform' ? 'none' : 'transform' }); break; case 'f': document.fullscreenElement ? document.exitFullscreen() : document.querySelector('.viewer')?.requestFullscreen(); break
     case 'm': attempt(() => dispatch('add_markers', { markers: [{ at: s.playhead, text: 'Repère' }] })); break; case 'q': case 'w': { const c = current(s); if (c) attempt(() => { commit([['trim', { clip: c.id, edge: k === 'q' ? 'start' : 'end', to: s.playhead, mode: 'ripple' }]], { label: k === 'q' ? 'Rogner le début' : 'Rogner la fin' }); if (k === 'q') seek(c.start) }); break }
-    case 'delete': case 'backspace': stop(); if (s.selection.length) attempt(() => dispatch('delete_clips', { ripple: !e.shiftKey })); else if (s.inOut) attempt(() => { dispatch('delete_ranges', { ranges: [s.inOut] }); set({ inOut: null }) }); break; case 'escape': set({ selection: [], overlay: 'none', tool: 'select', compare: null, picks: [] }); break
-    default: if (/^[1-5]$/.test(k)) set({ page: PAGES[+k - 1][0], overlay: 'none' })
+    case 'delete': case 'backspace': stop(); if (s.page === 'composition') break; if (s.selection.length) attempt(() => dispatch('delete_clips', { ripple: !e.shiftKey })); else if (s.inOut) attempt(() => { dispatch('delete_ranges', { ranges: [s.inOut] }); set({ inOut: null }) }); break; case 'escape': set({ selection: [], overlay: 'none', tool: 'select', compare: null, picks: [] }); break
+    default: if (/^[1-6]$/.test(k)) set({ page: PAGES[+k - 1][0], overlay: 'none' })
   }
 }
 export function App() {
@@ -50,5 +51,5 @@ export function App() {
   return <div className={`app ${s.page} ${s.boot?.platform ?? ''}`} onDragEnter={e => { if (e.dataTransfer.types.includes('Files')) setOver(true) }} onDragOver={e => e.preventDefault()} onDrop={async e => { e.preventDefault(); setOver(false); if ((e.target as HTMLElement).closest('.tl-cv')) return; const p = [...e.dataTransfer.files].map(f => native.pathOf(f)).filter(Boolean); const pr = p.find(x => /\.contrechamp$/i.test(x)); const zip = p.find(x => /\.contrechamp\.zip$/i.test(x)), web = p.filter(x => /\.(zip|html?)$/i.test(x)); if (pr) attempt(() => open(pr)); else if (zip) attempt(() => openPack(zip)); else if (web.length) attempt(async () => { for (const f of web) await bring(f); const l = p.filter(x => !web.includes(x)); if (l.length) await importPaths(l) }); else if (p.length) attempt(() => importPaths(p)) }}>
     <header className="top"><button type="button" className="proj" onClick={files} aria-haspopup="menu"><b>{s.project.name}</b>{s.project !== s.saved && <i aria-label="Modifications non enregistrées" />}</button><IconBtn icon={Undo2} label={s.past.length ? `Annuler : ${s.past[s.past.length - 1].label}` : 'Annuler'} hint={`${MOD} Z`} disabled={!s.past.length} onClick={() => undo()} /><IconBtn icon={Redo2} label={s.future.length ? `Rétablir : ${s.future[0].label}` : 'Rétablir'} disabled={!s.future.length} onClick={() => redo()} /><span className="grow" />
       <nav aria-label="Pages">{PAGES.map(([p, l], i) => <button type="button" key={p} aria-current={p === s.page ? 'page' : undefined} className={p === s.page ? 'on' : ''} title={`${l}  (${i + 1})`} onClick={() => set({ page: p, overlay: 'none' })}>{l}</button>)}</nav><span className="grow" />{prep.length > 0 && <span className="prep" title={prep.map(j => `${j.label} ${j.message}`).join('\n')}><i style={{ width: `${prep.reduce((a, j) => a + j.progress, 0) / prep.length * 100}%` }} />{prep.length > 1 ? `${prep.length} tâches` : prep[0].label}</span>}<IconBtn icon={Search} label="Rechercher un fichier" hint={`${MOD} F`} on={s.finder.open} onClick={() => s.finder.open ? set({ finder: { open: false, n: s.finder.n } }) : finder()} /><IconBtn icon={Settings2} label="Réglages" onClick={() => set({ dialog: 'settings' })} /></header>
-    <Talk /><Viewer />{s.page === 'etalonnage' ? <Scopes /> : <Side />}{s.finder.open && <Finder />}{s.page === 'etalonnage' ? <GradeDeck /> : <Timeline />}<Dialogs />{menu.node}{over && <div className="over" onDragLeave={() => setOver(false)}><p>Déposez pour importer</p></div>}{s.toast && <div className={`toast ${s.toast.bad ? 'bad' : ''}`} role={s.toast.bad ? 'alert' : 'status'}>{s.toast.text}</div>}</div>
+    <Talk /><Viewer />{s.page === 'etalonnage' ? <Scopes /> : <Side />}{s.finder.open && <Finder />}{s.page === 'etalonnage' ? <GradeDeck /> : s.page === 'composition' ? <GraphDeck /> : <Timeline />}<Dialogs />{menu.node}{over && <div className="over" onDragLeave={() => setOver(false)}><p>Déposez pour importer</p></div>}{s.toast && <div className={`toast ${s.toast.bad ? 'bad' : ''}`} role={s.toast.bad ? 'alert' : 'status'}>{s.toast.text}</div>}</div>
 }

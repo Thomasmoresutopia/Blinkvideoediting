@@ -59,6 +59,14 @@ const shiftKeys = (o: any, d: number): any => {
   for (const v of Object.values(o)) shiftKeys(v, d)
   return o
 }
+/** Le début du plan se déplace de d images : ses images clés gardent leur place, et les nœuds de temps aussi. */
+const shiftClip = (tl: Timeline, c: Clip, d: number) => {
+  for (const o of animated(c)) shiftKeys(o, -d)
+  for (const n of c.graph?.nodes ?? []) {
+    if (n.type === 'hold' && !isAnim(n.params.frame)) n.params.frame = +(n.params.frame ?? 0) - d
+    if (n.type === 'media' && !isAnim(n.params.start)) n.params.start = +(n.params.start ?? 0) + toSec(tl, d) * (isAnim(n.params.speed) ? 1 : +(n.params.speed ?? 1))
+  }
+}
 const animated = (c: Clip) => [c.tf, c.fx, c.grade, c.mask, c.title, c.gen, c.audio, c.graph]
 
 /** Coupe un plan à l'image f (timeline). Les images clés sont conservées des deux côtés. */
@@ -66,7 +74,7 @@ export function splitClip(tl: Timeline, c: Clip, f: number, link?: string): Clip
   if (f <= c.start || f >= clipEnd(c)) return null
   const off = f - c.start, right: Clip = JSON.parse(JSON.stringify(c))
   right.id = uid('c'); right.start = f; right.dur = c.dur - off
-  for (const o of animated(right)) shiftKeys(o, -off)
+  shiftClip(tl, right, off)
   const s = speedOf(c)
   if (s >= 0) right.in = c.in + toSec(tl, off) * s
   else c.in = c.in + toSec(tl, c.dur - off) * -s
@@ -114,7 +122,7 @@ export function trimStart(tl: Timeline, c: Clip, f: number) {
   const d = Math.min(f - c.start, c.dur - 1), s = speedOf(c)
   if (s >= 0) c.in += toSec(tl, d) * s
   c.start += d; c.dur -= d; delete c.tin
-  for (const o of animated(c)) shiftKeys(o, -d)
+  shiftClip(tl, c, d)
   if (c.title?.words) c.title.words = c.title.words.map(w => ({ ...w, t: w.t - toSec(tl, d) }))
 }
 /** Images de source disponibles avant et après la partie utilisée. */
@@ -276,7 +284,7 @@ export function trimClip(p: Project, tl: Timeline, id: string, edge: 'start' | '
   const grow = (o: Clip, e: 'start' | 'end', n: number) => {
     const s = speedOf(o)
     if (e === 'end') { if (s < 0) o.in -= toSec(tl, n) * -s; o.dur += n }
-    else { if (s >= 0) o.in += toSec(tl, n) * s; o.start += n; o.dur -= n; for (const a of animated(o)) shiftKeys(a, -n) }
+    else { if (s >= 0) o.in += toSec(tl, n) * s; o.start += n; o.dur -= n; shiftClip(tl, o, n) }
     o.in = Math.max(0, o.in)
   }
   if (mode === 'ripple') {

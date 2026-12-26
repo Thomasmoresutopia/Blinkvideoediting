@@ -162,5 +162,5 @@ void main(){vec2 uv=uFlip?vec2(vUv.x,1.-vUv.y):vUv;float al;
  vec3 c=(uHasCmp&&uv.x<uSplit)?enc(uv,uCmp,al):enc(uv,uTex,al);
  if(uHasCmp&&abs(uv.x-uSplit)<1./float(textureSize(uTex,0).x))c=vec3(1.);
  if(uView==1){float y=dot(c,vec3(.2126,.7152,.0722));c=y<.02?vec3(.35,0.,.6):y<.1?vec3(0.,.2,.9):y>.985?vec3(1.,0.,0.):y>.92?vec3(1.,.9,0.):abs(y-.48)<.03?vec3(0.,.75,.2):abs(y-.62)<.03?vec3(1.,.55,.65):vec3(y);}
- if(uView==2)c=vec3(al);
+ if(uView==2)c=vec3(al);if(uView>2&&uView<6)c=vec3(uView==3?c.r:uView==4?c.g:c.b);if(uView==6)c=vec3(dot(c,vec3(.2126,.7152,.0722)));if(uView==7)c=mix(c,vec3(1.,.12,.08),.55*(1.-al));
  if(uDither)c+=(hash(gl_FragCoord.xy+uFrame)-hash(gl_FragCoord.yx+uFrame*1.7+3.))/255.*.5;o=vec4(c,1.);}`

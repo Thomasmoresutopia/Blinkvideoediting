@@ -41,9 +41,9 @@ export async function balance(p: Project, tl: Timeline, c: Clip, node: GradeNode
 }
 
 /** Couleur brute d'un plan, dans l'espace des paramètres de couleur. Sans point : médiane du fond vert ou bleu. */
-export async function pickColour(p: Project, tl: Timeline, c: Clip, at?: number, pt?: [number, number]): Promise<string | undefined> {
+export async function pickColour(p: Project, tl: Timeline, c: Clip, at?: number, pt?: [number, number], node?: string): Promise<string | undefined> {
   const k: Clip = { ...c, tin: undefined, tout: undefined, mask: undefined, blend: undefined }, t2: Timeline = { ...tl, output: 'rec709', clips: { ...tl.clips, [c.id]: k } }, f = Math.min(clipEnd(c) - 1, Math.max(c.start, at ?? c.start + (c.dur >> 1)))
-  const { data: d, w, h } = await player.grab({ ...p, timelines: { ...p.timelines, [tl.id]: t2 } }, t2, f, { width: 480, only: c.id, raw: true }), hit: number[][][] = [[], []], hex = (v: number[]) => '#' + v.map(x => Math.round(x).toString(16).padStart(2, '0')).join('')
+  const { data: d, w, h } = await player.grab({ ...p, timelines: { ...p.timelines, [tl.id]: t2 } }, t2, f, { width: 480, only: c.id, raw: true, ...(node ? { node: { clip: c.id, id: node } } : {}) }), hit: number[][][] = [[], []], hex = (v: number[]) => '#' + v.map(x => Math.round(x).toString(16).padStart(2, '0')).join('')
   if (pt) { const X = Math.min(w - 1, Math.floor(pt[0] * w)), Y = Math.min(h - 1, Math.floor(pt[1] * h)), s = [0, 0, 0]; let n = 0; for (let y = Math.max(0, Y - 3); y <= Math.min(h - 1, Y + 3); y++) for (let x = Math.max(0, X - 3); x <= Math.min(w - 1, X + 3); x++, n++) for (let q = 0; q < 3; q++) s[q] += d[(y * w + x) * 4 + q]; return hex(s.map(v => v / n)) }
   // Un rush log est peu saturé : le seuil suit le vert ou le bleu le plus franc de l'image.
   for (const c of [1, 2]) { const z: number[][] = [], sat: number[] = []; for (let i = 0; i < d.length; i += 4) { const v = [d[i], d[i + 1], d[i + 2]], o = c === 1 ? Math.max(v[0], v[2]) : Math.max(v[0], v[1]); if (v[c] > 36 && v[c] < 250) { const q = (v[c] - o) / v[c]; if (q > 0.05) { z.push(v); sat.push(q) } } } if (sat.length < w * h * 0.01) continue; const top = [...sat].sort((a, b) => a - b)[Math.floor(sat.length * 0.97)]; if (top > (c === 1 ? 0.1 : 0.2)) hit[c - 1] = z.filter((_, i) => sat[i] > top * 0.6) }

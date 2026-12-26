@@ -41,7 +41,7 @@ export class Memo {
   private kept = new Map<number, Tex>()
   private ids = new Map<string, number>()
   private seen = new Map<number, number>()
-  private n = 0; private bytes = 0; tick = 0
+  private n = 0; private bytes = 0; tick = 0; odd = 0
   constructor(private R: Renderer, public budget = 256e6) {}
   id(s: string) { let i = this.ids.get(s); if (i === undefined) { if (this.ids.size > 20000) this.clear(); this.ids.set(s, i = ++this.n) } return i }
   get(k: number) { const t = this.kept.get(k); if (t) { this.kept.delete(k); this.kept.set(k, t) } return t }
@@ -178,7 +178,7 @@ export class GraphRun {
   }
   /** Une même image lue par plusieurs nœuds n'est décodée qu'une fois. */
   private once(k: string, mk: () => Step) { let s = this.memo.get(k); if (!s) this.memo.set(k, s = mk()); return s }
-  private frameSig(key: string, o: unknown[]) { if (!this.x.frames) return key; const fr = this.x.frames.get(key); return fr ? JSON.stringify([key, fr.w, fr.h, ...o]) : null }
+  private frameSig(key: string, o: unknown[]) { if (!this.x.frames) return key; const fr = this.x.frames.get(key); return fr && !fr.stand ? JSON.stringify([key, fr.w, fr.h, ...o]) : null }
   private planSig(f: number, nd?: Need) { const { c, p } = this.x; if (c.kind === 'adjustment') return null; if (c.kind === 'media') { const m = p.media[c.media!]; return nd && m ? this.frameSig(nd.key, [m.path, m.space, m.rotation, this.x.w, this.x.h]) : null } return JSON.stringify([c.title, c.gen, f - c.start, c.dur, this.x.w, this.x.h]) }
   private below(f: number): Tex | undefined {
     const { p, tl, c, below } = this.x; return below && this.warpFrom(below, this.R.matrix(p, tl, c, f))
@@ -198,7 +198,9 @@ export class GraphRun {
 
   // ——— Signatures et images nécessaires
   private maskNeeds(m: Mask | undefined, f: number): Need[] { const id = m?.matte; if (!id) return []; const { p, tl, c } = this.x, x = p.mattes[id], r = x && this.R.ref(p, tl, c, f, x.media); if (!r) return []; const t = Math.min(Math.max(r.t, x.from), x.to - 0.5 / x.fps) - x.from; return [{ key: needKey('matte', x.id, t, x.fps), kind: 'matte', id: x.id, t }] }
-  private maskSig(m: Mask | undefined, f: number) { if (!m) return ''; const { p, tl, c } = this.x, tr = m.tracker ? p.trackers[m.tracker] : undefined, r = tr && this.R.ref(p, tl, c, f, tr.media), k = this.maskNeeds(m, f)[0]; return [flat(m, f - c.start), r ? [this.R.track(tr!, r.t), r.M] : 0, k?.key, m.matte ? this.R.ref(p, tl, c, f, p.mattes[m.matte]?.media)?.M : 0, k && this.x.frames ? !!this.x.frames.get(k.key) : 0] }
+  private maskSig(m: Mask | undefined, f: number) { if (!m) return ''; const { p, tl, c } = this.x, tr = m.tracker ? p.trackers[m.tracker] : undefined, r = tr && this.R.ref(p, tl, c, f, tr.media), k = this.maskNeeds(m, f)[0]; return [flat(m, f - c.start), r ? [this.R.track(tr!, r.t), r.M] : 0, k?.key, m.matte ? this.R.ref(p, tl, c, f, p.mattes[m.matte]?.media)?.M : 0, k ? this.mark(k.key) : 0] }
+  /** Une image absente ou remplacée par sa voisine ne donne jamais deux fois la même signature. */
+  private mark(key: string) { const fr = this.x.frames?.get(key); return fr && !fr.stand ? key : ++this.R.memo.odd }
   private fxNeeds(n: GraphNode, d: NodeDef, f: number): Need[] {
     const { p, tl, c } = this.x, nd = this.R.def(p, n.type)?.needs, out = this.owns(d, n) ? this.maskNeeds(n.mask, f) : []
     if (nd?.includes('depth')) { const r = this.R.depthOf(p, tl, c, f), x = r && p.mattes[r.id]; if (r && x) { const t = Math.min(Math.max(r.t, x.from), x.to - 0.5 / x.fps) - x.from; out.push({ key: needKey('matte', x.id, t, x.fps), kind: 'matte', id: x.id, t }) } }
@@ -206,7 +208,7 @@ export class GraphRun {
   }
   private fxSig(n: GraphNode, d: NodeDef, f: number) {
     const { p, tl, c } = this.x, x = this.R.def(p, n.type)!, lf = f - c.start, live = x.passes.some(q => /uTime|uFrame|uDur/.test(q.glsl)), tr = n.params.tracker ? p.trackers[String(at(n.params.tracker, 0, ''))] : undefined, r = tr && this.R.ref(p, tl, c, f, tr.media)
-    return JSON.stringify([n.type, p.shaders[n.type]?.glsl, flat(n.params, lf), live ? [lf, c.dur] : 0, r ? [this.R.track(tr!, r.t), r.M] : 0, this.owns(d, n) ? this.maskSig(n.mask, f) : 0, this.fxNeeds(n, d, f).map(q => [q.key, !!this.x.frames?.get(q.key)]), d.inputs.length ? 0 : [this.x.w, this.x.h]])
+    return JSON.stringify([n.type, p.shaders[n.type]?.glsl, flat(n.params, lf), live ? [lf, c.dur] : 0, r ? [this.R.track(tr!, r.t), r.M] : 0, this.owns(d, n) ? this.maskSig(n.mask, f) : 0, this.fxNeeds(n, d, f).map(q => this.mark(q.key)), d.inputs.length ? 0 : [this.x.w, this.x.h]])
   }
 
   // ——— Calcul
@@ -215,7 +217,8 @@ export class GraphRun {
   private passes(d: NodeDef, ps: Pass[], params: Record<string, any>, lf: number, names: string[], inp: Tex[]): Tex {
     const g = this.R.gl, { tl, c, w, h } = this.x, tags = new Map<string, Tex>(); let prev: Tex | undefined, kept: Tex | undefined
     const hold = (t?: Tex) => !!t && (t === kept || [...tags.values()].includes(t)), src = inp[names.indexOf('uSrc')] ?? inp[0]
-    for (const q of ps) for (let i = 0; i < (q.n ?? 1); i++) {
+    const v = (id: string) => at(params[id], lf, d.params.find(x => x.id === id)?.def) as number
+    for (const q of ps) if (!q.when || q.when(v)) for (let i = 0; i < (q.n ?? 1); i++) {
       const o = g.tex(w * (q.scale ?? 1), h * (q.scale ?? 1))
       g.use(nodeSource(d.params, q.glsl)); names.forEach((u, j) => g.s(u, inp[j])); g.s('uPrev', prev ?? src).s('uKeep', kept ?? src).i('uI', i).f('uRes', o.w, o.h).f('uTime', toSec(tl, lf)).f('uFrame', lf).f('uDur', toSec(tl, c.dur)).f('uPx', o.h / 1080)
       for (const [k, t] of tags) g.s('u_' + k, t)

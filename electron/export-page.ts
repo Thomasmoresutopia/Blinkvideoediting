@@ -17,7 +17,7 @@ type Form = { as: 'rgba16' | 'rgba8' } | { as: 'planes'; p: Planes; full: boolea
 const K = { bt709: [0.2126, 0.0722], bt2020: [0.2627, 0.0593], bt601: [0.299, 0.114] } as Record<string, [number, number]>
 const RGB8 = /^(rgb24|bgr24|rgba|bgra|argb|abgr|rgb0|bgr0|0rgb|0bgr|gbrp|gbrap)$/
 class Source {
-  private readers: { r: F.RawReader; last: number; used: number; till: number }[] = []; slots = new Set<string>(); till = 0; private cache = new Map<number, Buffer>(); private tick = 0
+  private readers: { r: F.RawReader; last: number; used: number; till: number }[] = []; slots = new Set<string>(); till = 0; /** Images du rush lues pour une seule image du montage : débruitage, mélange d'images. */ taps = 1; private recent = new Map<number, Buffer>(); private cache = new Map<number, Buffer>(); private tick = 0
   constructor(private make: () => F.RawReader, private fps: number, readonly w: number, readonly h: number, readonly form: Form = { as: 'rgba16' }) {}
   private near = (i: number) => this.readers.filter(q => q.last <= i && i - q.last < this.fps * 3).sort((a, b) => b.last - a.last)[0]
   /** Ouvre le lecteur d'une image à venir, sans l'attendre : au changement de plan, elle est déjà décodée. f : image du montage où elle servira. */
@@ -27,12 +27,17 @@ class Source {
     if (!x) this.readers.push(x = { r: this.make(), last: -1, used: 0, till: 0 }); x.r.warm(i); x.last = i; x.used = ++this.tick; x.till = f
   }
   async get(i: number, f = 0): Promise<Buffer | undefined> {
+    if (this.taps < 2) return this.read(i, f)
+    // Plusieurs instants par image : un lecteur par instant, et les dernières images gardées, pour ne jamais revenir en arrière.
+    let b = this.recent.get(i); if (!b) b = await this.read(i, f); this.recent.delete(i); if (b) this.recent.set(i, b); for (const k of this.recent.keys()) { if (this.recent.size <= this.taps + 1) break; this.recent.delete(k) } return b
+  }
+  private async read(i: number, f: number): Promise<Buffer | undefined> {
     this.till = Math.max(this.till, f); const hit = this.cache.get(i); if (hit) return hit
-    let x = this.near(i)
+    let x = this.near(i); const max = Math.max(3, Math.min(10, this.taps + 1))
     if (!x) {
       const back = this.readers.find(q => q.last > i && q.last - i < 40)
-      if (this.readers.length < 3) this.readers.push(x = { r: this.make(), last: -1, used: 0, till: 0 }); else x = this.readers.sort((a, b) => a.used - b.used)[0]
-      if (back) { this.cache.clear(); const lo = Math.max(0, i - 11); for (let k = lo; k <= i; k++) { const b = await x.r.frame(k); if (b) this.cache.set(k, Buffer.from(b)) } x.last = i; x.used = ++this.tick; return this.cache.get(i) } // lecture à l'envers : par blocs
+      if (this.readers.length < max) this.readers.push(x = { r: this.make(), last: -1, used: 0, till: 0 }); else x = this.readers.sort((a, b) => a.used - b.used)[0]
+      if (back && this.taps < 2) { this.cache.clear(); const lo = Math.max(0, i - 11); for (let k = lo; k <= i; k++) { const b = await x.r.frame(k); if (b) this.cache.set(k, Buffer.from(b)) } x.last = i; x.used = ++this.tick; return this.cache.get(i) } // lecture à l'envers : par blocs
     }
     x.used = ++this.tick; x.last = i; x.till = Math.max(x.till, f); return x.r.frame(i)
   }
@@ -114,8 +119,11 @@ async function run(p: Project, o: ExportOpts, luts: Record<string, string>, prog
   try {
     const t0 = Date.now(), lead = Math.round(fps)
     for (let f = from; f < to; f++) {
-      if (stopped()) throw new Error('Annulé'); const fr = new Map<string, Frame>(), slots = new Map<string, number>()
-      for (const d of R.needs(P, view, f)) { const s = await source(d), fpsS = d.kind === 'media' ? p.media[d.id].fps || 25 : p.mattes[d.id].fps, a = performance.now(), b = await s.get(Math.floor(d.t * fpsS + 1e-3), f); stat.lecture += performance.now() - a; if (!b) { warn++; continue } const k = d.kind + d.id, z = slots.get(k) ?? 0; slots.set(k, z + 1); s.slots.add(k + z); fr.set(d.key, upload(b, s, k + z)) }
+      if (stopped()) throw new Error('Annulé'); const fr = new Map<string, Frame>(), got = new Map<string, { s: Source; bs: { key: string; b: Buffer }[] }>(), ns = R.needs(P, view, f), taps = new Map<string, number>()
+      for (const d of ns) taps.set(d.kind + d.id, (taps.get(d.kind + d.id) ?? 0) + 1); ns.sort((x, y) => x.id === y.id ? x.t - y.t : 0)
+      for (const d of ns) { const s = await source(d); s.taps = Math.max(s.taps, taps.get(d.kind + d.id)!); const fpsS = d.kind === 'media' ? p.media[d.id].fps || 25 : p.mattes[d.id].fps, a = performance.now(), b = await s.get(Math.floor(d.t * fpsS + 1e-3), f); stat.lecture += performance.now() - a; if (!b) { warn++; continue } const k = d.kind + d.id; if (!got.has(k)) got.set(k, { s, bs: [] }); got.get(k)!.bs.push({ key: d.key, b }) }
+      // Une image déjà sur la carte y reste, même si elle ne sert plus au même instant.
+      for (const [k, { s, bs }] of got) { const held = bs.map(x => [...s.slots].find(z => up.get(z)?.from === x.b)), busy = new Set(held); bs.forEach((x, i) => { let z = held[i]; if (!z) { let n = 0; while (busy.has(k + n)) n++; z = k + n; busy.add(z) } s.slots.add(z); fr.set(x.key, upload(x.b, s, z)) }) }
       if (f + lead < to) for (const d of R.needs(P, view, f + lead)) source(d).then(s => s.warm(Math.floor(d.t * (d.kind === 'media' ? p.media[d.id].fps || 25 : p.mattes[d.id].fps) + 1e-3), f + lead, f)).catch(() => {})
       // Un long métrage passe par des centaines de rushes : décodeurs et textures sont rendus dès qu'un rush quitte l'image.
       if (f % 24 === 0) for (const [k, s] of srcs) if (s.till < f - 2) { s.close(); for (const z of s.slots) { const x = up.get(z); if (x) release(x); up.delete(z) } srcs.delete(k) }
