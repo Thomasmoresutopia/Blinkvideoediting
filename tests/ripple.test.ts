@@ -40,6 +40,17 @@ describe('décaler la suite', () => {
   it('changer la vitesse d’un plan décale aussi les titres qui suivent', () => {
     const { run, at, on, tl } = setup(); title(run, 210); run('set_speed', { clips: [on('V1')[0].id], speed: 2 }); expect(at('V1')[1]).toEqual([50, 150]); expect(at('A1')).toEqual(at('V1')); expect(at('V2')).toEqual([[160, 180]]); expect(drift(tl())).toEqual([])
   })
+  describe('raccourcir un plan garde son fondu', () => {
+    const fade = { type: 'dissolve', duration: 20 }, faded = () => { const x = setup(); x.run('set_transition', { clips: [x.on('V1')[1].id], ...fade }); return x }
+    it('en retirant son début', () => { const { run, on, at } = faded(); run('delete_ranges', { ranges: [[100, 125]] }); expect(at('V1').slice(0, 2)).toEqual([[0, 100], [100, 175]]); expect(on('V1')[1].tin).toMatchObject({ type: 'dissolve', dur: 20 }) })
+    it('en retirant la fin du plan d’avant et son début', () => { const { run, on } = faded(); run('delete_ranges', { ranges: [[90, 125]] }); expect(on('V1')[1].tin).toMatchObject({ dur: 20 }) })
+    it('en coupant puis en jetant le premier morceau, même en deux fois', () => { const { run, on } = faded(); run('split', { at: 110 }); run('split', { at: 125 }); const [, a, b] = on('V1'); run('delete_clips', { clips: [a.id, b.id], ripple: true }); expect(on('V1')[1]).toMatchObject({ start: 100, dur: 75, tin: { dur: 20 } }) })
+    it('en retirant la fin du film, le fondu de sortie reste', () => { const { run, on } = faded(); run('set_transition', { clips: [on('V1')[3].id], ...fade, edge: 'out' }); run('delete_ranges', { ranges: [[380, 400]] }); expect(on('V1')[3]).toMatchObject({ dur: 80, tout: { dur: 20 } }) })
+    it('mais il ne dépasse jamais ce qui reste du plan', () => { const { run, on } = faded(); run('delete_ranges', { ranges: [[100, 190]] }); expect(on('V1')[1]).toMatchObject({ dur: 10, tin: { dur: 10 } }) })
+    it('et un passage pris au milieu laisse une coupe franche', () => { const { run, on } = faded(); run('delete_ranges', { ranges: [[130, 150]] }); expect(on('V1')[1].tin).toMatchObject({ dur: 20 }); expect(on('V1')[2].tin).toBeUndefined() })
+    it('jeter le plan entier ne donne pas son fondu au suivant', () => { const { run, on } = faded(); run('delete_clips', { clips: [on('V1')[1].id], ripple: true }); expect(on('V1')[1].tin).toBeUndefined() })
+    it('recouvrir le début d’un plan retire son fondu, le voisin a changé', () => { const { run, on } = faded(); run('add_clips', { clips: [{ media: 'm4', in: 0, out: 1, at: 100, track: 'V1', video_only: true }], mode: 'overwrite' }); expect(on('V1')[2].tin).toBeUndefined() })
+  })
   it('un trou couvert par une autre piste n’en est pas un', () => {
     const { run, at, on } = setup(); run('delete_clips', { clips: [on('V1')[1].id] }); title(run, 100, 60); expect(run('close_gaps').closed).toBe(1); expect(at('V1')).toEqual([[0, 100], [160, 260], [260, 360]]); expect(at('V2')).toEqual([[100, 160]])
   })
