@@ -8,12 +8,17 @@ import type { ExportOpts } from '../src/core/formats'
 import type { Media, Project } from '../src/core/types'
 import { duration, fpsOf, toSec } from '../src/core/util'
 import { parseCube } from '../src/engine/curves'
-import { Renderer, type Frame, type Need, type Sized } from '../src/engine/renderer'
+import type { Tex } from '../src/engine/gl'
+import { planar, Renderer, type Frame, type Need, type Planes, type Sized } from '../src/engine/renderer'
 import * as F from './ffmpeg'
 
+/** Comment les images d'un rush voyagent jusqu'à la carte graphique : 16 bits, 8 bits quand le fichier n'en a pas plus, ou plans vidéo d'origine. */
+type Form = { as: 'rgba16' | 'rgba8' } | { as: 'planes'; p: Planes; full: boolean }
+const K = { bt709: [0.2126, 0.0722], bt2020: [0.2627, 0.0593], bt601: [0.299, 0.114] } as Record<string, [number, number]>
+const RGB8 = /^(rgb24|bgr24|rgba|bgra|argb|abgr|rgb0|bgr0|0rgb|0bgr|gbrp|gbrap)$/
 class Source {
   private readers: { r: F.RawReader; last: number; used: number; till: number }[] = []; slots = new Set<string>(); till = 0; private cache = new Map<number, Buffer>(); private tick = 0
-  constructor(private make: () => F.RawReader, private fps: number, readonly w: number, readonly h: number) {}
+  constructor(private make: () => F.RawReader, private fps: number, readonly w: number, readonly h: number, readonly form: Form = { as: 'rgba16' }) {}
   private near = (i: number) => this.readers.filter(q => q.last <= i && i - q.last < this.fps * 3).sort((a, b) => b.last - a.last)[0]
   /** Ouvre le lecteur d'une image à venir, sans l'attendre : au changement de plan, elle est déjà décodée. f : image du montage où elle servira. */
   warm(i: number, f: number, now: number) {
@@ -33,6 +38,8 @@ class Source {
   }
   close() { this.readers.forEach(q => q.r.close()) }
 }
+/** Réglages mesurés sur des images nettes, des images avec grain et de la 3D : à qualité égale ou meilleure (PSNR, SSIM) que l'ancien « medium » 15 / 19 / 24, deux à trois fois et demie plus vite, pour un fichier à peine plus gros en haute qualité. */
+const X264 = [['veryfast', '-crf', '12'], ['faster', '-crf', '18'], ['faster', '-crf', '24']], X265 = [['veryfast', '-crf', '14'], ['medium', '-crf', '20'], ['medium', '-crf', '25']]
 /** Plafond des crêtes, en dB : garde la marge que réclame la compression AAC. */
 const CEILING = -1.7
 async function run(p: Project, o: ExportOpts, luts: Record<string, string>, prog: (f: number, m: string) => void, stopped: () => boolean) {
@@ -63,54 +70,65 @@ async function run(p: Project, o: ExportOpts, luts: Record<string, string>, prog
   const cv = new OffscreenCanvas(16, 16), R = new Renderer(cv), g = R.gl, gl = g.gl; if (gl.getExtension('OES_texture_float_linear') && gl.getExtension('EXT_color_buffer_float')) g.depth = 'f32'
   const n16 = g.n16, W = Math.round(tl.width * (o.scale ?? 1) / 2) * 2, H = Math.round(tl.height * (o.scale ?? 1) / 2) * 2, view: Sized = { ...tl, width: W, height: H, px: W / tl.width }
   R.loadLut = q => { const t = luts[q] ?? (fs.existsSync(q) ? fs.readFileSync(q, 'utf8') : ''); if (!t) throw new Error(`LUT introuvable : ${q}`); return parseCube(t) }
-  const P: Project = { ...p, timelines: { ...p.timelines, [tl.id]: view } }, srcs = new Map<string, Source>(), up = new Map<string, { t: WebGLTexture; w: number; h: number; key: string }>()
+  const P: Project = { ...p, timelines: { ...p.timelines, [tl.id]: view } }, srcs = new Map<string, Source>(), up = new Map<string, { t: WebGLTexture; w: number; h: number; key: string; from?: Buffer; rgb?: Tex }>()
   const pixs = new Map<string, Promise<string>>()
   /** Un rush montré à moins de la moitié de sa taille est réduit dès le décodage, jamais sous le double de la taille affichée : la réduction finale reste celle du moteur. */
   const useful = (m: Media) => { let z = 0; for (const c of Object.values(tl.clips)) if (c.media === m.id) z = Math.max(z, R.shown(P, view, c)); return m.rotation || !z ? 1 : Math.min(1, z * 2) }
   const source = async (d: Need) => {
     const k = d.kind + d.id; let s = srcs.get(k); if (s) return s
-    if (d.kind === 'matte') { const x = p.mattes[d.id]; s = new Source(() => F.mediaReader({ path: x.path, fps: x.fps, kind: x.fps < 0.01 ? 'image' : 'video', width: x.width, height: x.height, colorTags: { matrix: 'bt709', range: 'tv' } }, 'yuv420p', { fmt: 'rgba' }), x.fps, x.width, x.height) }
-    else { const m = p.media[d.id]; if (!fs.existsSync(m.path)) throw new Error(`Fichier source manquant : ${m.path}`); let q = pixs.get(m.path); if (!q) pixs.set(m.path, q = F.probe(m.path).then(x => x.video!.pix)); const pix = await q; s = srcs.get(k); if (s) return s; const z = Math.min(1, g.maxTex / Math.max(m.width, m.height), useful(m)), w = Math.round(m.width * z), h = Math.round(m.height * z); s = new Source(() => F.mediaReader(m, pix, { w, h }), m.fps || 25, w, h) } srcs.set(k, s); return s
+    if (d.kind === 'matte') { const x = p.mattes[d.id]; s = new Source(() => F.mediaReader({ path: x.path, fps: x.fps, kind: x.fps < 0.01 ? 'image' : 'video', width: x.width, height: x.height, colorTags: { matrix: 'bt709', range: 'tv' } }, 'yuv420p', { fmt: 'rgba' }), x.fps, x.width, x.height, { as: 'rgba8' }) }
+    else { const m = p.media[d.id]; if (!fs.existsSync(m.path)) throw new Error(`Fichier source manquant : ${m.path}`); let q = pixs.get(m.path); if (!q) pixs.set(m.path, q = F.probe(m.path).then(x => x.video!.pix)); const pix = await q; s = srcs.get(k); if (s) return s; const z = Math.min(1, g.maxTex / Math.max(m.width, m.height), useful(m)), w = Math.round(m.width * z), h = Math.round(m.height * z); const whole = w === m.width && h === m.height, raw = F.rawOf(pix), full = F.inRange(m.colorTags, pix) === 'pc', rgb8 = whole && RGB8.test(pix)
+      if (whole && raw && n16 && !m.rotation && !m.hasAlpha && planar(w, h, raw.sub) && h * 3 <= g.maxTex && !(full && raw.bits > 8)) s = new Source(() => F.planeReader(m, pix, raw), m.fps || 25, w, h, { as: 'planes', p: { ...raw, k: K[F.matrixOf(m.colorTags, m.height)] }, full })
+      else s = new Source(() => F.mediaReader(m, pix, { w, h, fmt: rgb8 ? 'rgba' : 'rgba64le' }), m.fps || 25, w, h, { as: rgb8 ? 'rgba8' : 'rgba16' }) } srcs.set(k, s); return s
   }
-  const upload = (d: Need, b: Buffer, s: Source, slot: string): Frame => {
-    let x = up.get(slot); const m8 = d.kind === 'matte', key = `${s.w}x${s.h}${m8}`
-    if (!x || x.key !== key) { if (x) gl.deleteTexture(x.t); const t = g.scratch(); gl.texStorage2D(gl.TEXTURE_2D, 1, m8 ? gl.RGBA8 : n16 ? n16.RGBA16_EXT : gl.RGBA32F, s.w, s.h); g.params(); up.set(slot, x = { t, w: s.w, h: s.h, key }) } else { gl.activeTexture(gl.TEXTURE15); gl.bindTexture(gl.TEXTURE_2D, x.t) }
+  const release = (x: { t: WebGLTexture; rgb?: Tex }) => { gl.deleteTexture(x.t); if (x.rgb) g.drop(x.rgb) }, stat = { lecture: 0, rendu: 0, encodage: 0, octets: 0 }
+  const upload = (b: Buffer, s: Source, slot: string): Frame => {
+    const y = s.form.as === 'planes' ? s.form : undefined, m8 = s.form.as === 'rgba8', key = `${s.w}x${s.h}${s.form.as}${y ? y.p.sub.join('') + y.p.bits : ''}`, sent = b.length; let x = up.get(slot)
+    const th = y ? s.h + 2 * ((s.w >> y.p.sub[0]) * (s.h >> y.p.sub[1])) / s.w : s.h, deep = !!y && y.p.bits > 8
+    if (!x || x.key !== key) { if (x) release(x); const t = g.scratch(); gl.texStorage2D(gl.TEXTURE_2D, 1, y ? deep ? n16!.R16_EXT : gl.R8 : m8 ? gl.RGBA8 : n16 ? n16.RGBA16_EXT : gl.RGBA32F, s.w, th); g.params(y ? gl.NEAREST : gl.LINEAR); up.set(slot, x = { t, w: s.w, h: s.h, key, rgb: y ? g.keep(g.tex(s.w, s.h, 'u16')) : undefined }) }
+    if (x.from === b) return { tex: x.rgb?.t ?? x.t, w: s.w, h: s.h } // image fixe : elle y est déjà
+    x.from = b; gl.activeTexture(gl.TEXTURE15); gl.bindTexture(gl.TEXTURE_2D, x.t); stat.octets += sent
+    const u16 = () => b.byteOffset % 2 ? new Uint16Array(Uint8Array.from(b).buffer) : new Uint16Array(b.buffer, b.byteOffset, b.length / 2)
+    if (y) { gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, s.w, th, gl.RED, deep ? gl.UNSIGNED_SHORT : gl.UNSIGNED_BYTE, deep ? u16() : b); R.unpack(x.t, x.rgb!, y.p, y.full, deep ? 65535 / 4 : 255); return { tex: x.rgb!.t, w: s.w, h: s.h } }
     if (m8) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, s.w, s.h, gl.RGBA, gl.UNSIGNED_BYTE, b)
-    else { const u = b.byteOffset % 2 ? new Uint16Array(Uint8Array.from(b).buffer) : new Uint16Array(b.buffer, b.byteOffset, b.length / 2); if (n16) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, s.w, s.h, gl.RGBA, gl.UNSIGNED_SHORT, u); else { const f = new Float32Array(u.length); for (let i = 0; i < f.length; i++) f[i] = u[i] / 65535; gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, s.w, s.h, gl.RGBA, gl.FLOAT, f) } }
+    else { const u = u16(); if (n16) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, s.w, s.h, gl.RGBA, gl.UNSIGNED_SHORT, u); else { const f = new Float32Array(u.length); for (let i = 0; i < f.length; i++) f[i] = u[i] / 65535; gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, s.w, s.h, gl.RGBA, gl.FLOAT, f) } }
     return { tex: x.t, w: s.w, h: s.h }
   }
   const O = tl.output, alpha = !!o.alpha && ['prores4444', 'png'].includes(o.format), mx = O === 'pq' || O === 'hlg' ? 'bt2020' : 'bt709', tags = O === 'rec709' ? ['bt709', 'bt709', 'bt709'] : O === 'p3d65' ? ['smpte432', 'bt709', 'bt709'] : ['bt2020', O === 'pq' ? 'smpte2084' : 'arib-std-b67', 'bt2020nc'], q = { haute: 0, moyenne: 1, légère: 2 }[o.quality ?? 'haute']
-  const vf = (f: string) => ['-vf', `scale=out_color_matrix=${mx}:out_range=tv:flags=accurate_rnd+full_chroma_int+bicubic,format=${f}`], tag = ['-color_primaries', tags[0], '-color_trc', tags[1], '-colorspace', tags[2], '-color_range', 'tv'], pk = tl.peak ?? 1000
+  const vf = (f: string) => flat ? [] : ['-vf', `scale=out_color_matrix=${mx}:out_range=tv:flags=accurate_rnd+full_chroma_int+bicubic,format=${f}`], tag = ['-color_primaries', tags[0], '-color_trc', tags[1], '-colorspace', tags[2], '-color_range', 'tv'], pk = tl.peak ?? 1000
+  // Conversion vidéo sur la carte graphique quand le format s'y prête ; sinon FFmpeg reçoit l'image entière en 16 bits.
+  const shape = alpha ? undefined : ({ h264: ['yuv420p', [1, 1], 8], h265: ['yuv420p10le', [1, 1], 10], prores422hq: ['yuv422p10le', [1, 0], 10], prores4444: ['yuv444p10le', [0, 0], 10], dnxhr: ['yuv422p10le', [1, 0], 10] } as Record<string, [string, [number, number], number]>)[o.format]
+  const flat: Planes | undefined = shape && n16 && planar(W, H, shape[1]) && H * 3 <= g.maxTex ? { sub: shape[1], bits: shape[2], k: K[mx] } : undefined, bytes = flat ? W * H * (1 + 2 / 2 ** (flat.sub[0] + flat.sub[1])) * (flat.bits > 8 ? 2 : 1) : W * H * 8
   const enc: Record<string, string[]> = {
-    h264: [...vf('yuv420p'), '-c:v', 'libx264', '-preset', 'medium', '-crf', String([15, 19, 24][q]), '-profile:v', 'high', ...tag, '-movflags', '+faststart'],
-    h265: [...vf('yuv420p10le'), '-c:v', 'libx265', '-preset', 'medium', '-crf', String([16, 20, 25][q]), '-tag:v', 'hvc1', '-x265-params', `log-level=error${O === 'pq' ? `:hdr10=1:repeat-headers=1:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(${pk * 10000},50):max-cll=${pk},${Math.round(pk * 0.4)}` : ''}`, ...tag, '-movflags', '+faststart'],
+    h264: [...vf('yuv420p'), '-c:v', 'libx264', '-preset', ...X264[q], '-profile:v', 'high', ...tag, ...(flat ? ['-chroma_sample_location', 'left'] : []), '-movflags', '+faststart'],
+    h265: [...vf('yuv420p10le'), '-c:v', 'libx265', '-preset', ...X265[q], '-tag:v', 'hvc1', '-x265-params', `log-level=error${O === 'pq' ? `:hdr10=1:repeat-headers=1:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(${pk * 10000},50):max-cll=${pk},${Math.round(pk * 0.4)}` : ''}`, ...tag, ...(flat ? ['-chroma_sample_location', 'left'] : []), '-movflags', '+faststart'],
     prores422hq: [...vf('yuv422p10le'), '-c:v', 'prores_ks', '-profile:v', '3', '-vendor', 'apl0', ...tag], prores4444: [...vf(alpha ? 'yuva444p10le' : 'yuv444p10le'), '-c:v', 'prores_ks', '-profile:v', '4', '-vendor', 'apl0', '-alpha_bits', alpha ? '16' : '0', ...tag],
     dnxhr: [...vf('yuv422p10le'), '-c:v', 'dnxhd', '-profile:v', 'dnxhr_hqx', ...tag], png: ['-c:v', 'png', '-pix_fmt', alpha ? 'rgba64be' : 'rgb48be', '-start_number', String(from)], gif: ['-vf', `fps=${Math.min(15, fps)},scale=${Math.min(W, 720)}:-2:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a`],
   }
   const audio = hasAudio ? [...ain] : [], amap = hasAudio ? ['-map', '0:v', '-map', '1:a', ...af, ...(['h264', 'h265'].includes(o.format) ? ['-c:a', 'aac', '-b:a', '320k'] : ['-c:a', 'pcm_s24le'])] : ['-map', '0:v'], target = o.format === 'png' ? path.join(o.out.replace(/\.png$/, ''), '%06d.png') : partial; if (o.format === 'png') fs.mkdirSync(path.dirname(target), { recursive: true })
-  const c = spawn(F.ffmpegPath(), ['-hide_banner', '-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgba64le', '-s', `${W}x${H}`, '-r', `${tl.fps[0]}/${tl.fps[1]}`, '-i', 'pipe:0', ...audio, ...amap, ...enc[o.format], '-frames:v', String(o.format === 'gif' ? 1e6 : n), target], { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true }); let err = ''; c.stderr!.on('data', d => err += d); c.stdin!.on('error', () => {})
-  const done = new Promise<void>((k, no) => c.on('close', x => x ? no(new Error('Encodage : ' + err.trim().slice(-300))) : k())); done.catch(() => {}); let warn = 0
+  const c = spawn(F.ffmpegPath(), ['-hide_banner', '-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', flat ? shape![0] : 'rgba64le', ...(flat ? ['-color_range', 'tv', '-colorspace', tags[2]] : []), '-s', `${W}x${H}`, '-r', `${tl.fps[0]}/${tl.fps[1]}`, '-i', 'pipe:0', ...audio, ...amap, ...enc[o.format], '-frames:v', String(o.format === 'gif' ? 1e6 : n), target], { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true }); let err = ''; c.stderr!.on('data', d => err += d); c.stdin!.on('error', () => {})
+  const done = new Promise<void>((k, no) => c.on('close', x => x ? no(new Error('Encodage : ' + err.trim().slice(-300))) : k())); done.catch(() => {}); let warn = 0, took = 0
   // Lecture asynchrone par tampon de pixels : la carte graphique et l'encodeur travaillent en parallèle.
-  const ring = [0, 1, 2].map(() => { const b = gl.createBuffer()!; gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b); gl.bufferData(gl.PIXEL_PACK_BUFFER, W * H * 8, gl.STREAM_READ); return b }), pend: { b: WebGLBuffer; s: WebGLSync }[] = []; gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
-  const drain = async () => { const x = pend.shift()!; for (;;) { const s = gl.clientWaitSync(x.s, gl.SYNC_FLUSH_COMMANDS_BIT, 0); if (s !== gl.TIMEOUT_EXPIRED) break; await new Promise(k => setTimeout(k, 1)) } gl.deleteSync(x.s); const d = Buffer.allocUnsafe(W * H * 8); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, x.b); gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, d); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); ring.push(x.b); if (c.exitCode !== null) { await done; throw new Error('L’encodeur s’est arrêté.') } if (!c.stdin!.write(d)) await new Promise<void>(k => { const f = () => { c.stdin!.off('drain', f); c.off('close', f); k() }; c.stdin!.once('drain', f); c.once('close', f) }) }
+  const ring = [0, 1, 2].map(() => { const b = gl.createBuffer()!; gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b); gl.bufferData(gl.PIXEL_PACK_BUFFER, bytes, gl.STREAM_READ); return b }), pend: { b: WebGLBuffer; s: WebGLSync }[] = []; gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
+  const drain = async () => { const x = pend.shift()!, t0 = performance.now(); for (;;) { const s = gl.clientWaitSync(x.s, gl.SYNC_FLUSH_COMMANDS_BIT, 0); if (s !== gl.TIMEOUT_EXPIRED) break; await new Promise(k => setTimeout(k, 1)) } gl.deleteSync(x.s); const d = Buffer.allocUnsafe(bytes); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, x.b); gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, d); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); ring.push(x.b); const t1 = performance.now(); stat.rendu += t1 - t0; if (c.exitCode !== null) { await done; throw new Error('L’encodeur s’est arrêté.') } if (!c.stdin!.write(d)) await new Promise<void>(k => { const f = () => { c.stdin!.off('drain', f); c.off('close', f); k() }; c.stdin!.once('drain', f); c.once('close', f) }); stat.encodage += performance.now() - t1 }
   try {
     const t0 = Date.now(), lead = Math.round(fps)
     for (let f = from; f < to; f++) {
       if (stopped()) throw new Error('Annulé'); const fr = new Map<string, Frame>(), slots = new Map<string, number>()
-      for (const d of R.needs(P, view, f)) { const s = await source(d), fpsS = d.kind === 'media' ? p.media[d.id].fps || 25 : p.mattes[d.id].fps, b = await s.get(Math.floor(d.t * fpsS + 1e-3), f); if (!b) { warn++; continue } const k = d.kind + d.id, z = slots.get(k) ?? 0; slots.set(k, z + 1); s.slots.add(k + z); fr.set(d.key, upload(d, b, s, k + z)) }
+      for (const d of R.needs(P, view, f)) { const s = await source(d), fpsS = d.kind === 'media' ? p.media[d.id].fps || 25 : p.mattes[d.id].fps, a = performance.now(), b = await s.get(Math.floor(d.t * fpsS + 1e-3), f); stat.lecture += performance.now() - a; if (!b) { warn++; continue } const k = d.kind + d.id, z = slots.get(k) ?? 0; slots.set(k, z + 1); s.slots.add(k + z); fr.set(d.key, upload(b, s, k + z)) }
       if (f + lead < to) for (const d of R.needs(P, view, f + lead)) source(d).then(s => s.warm(Math.floor(d.t * (d.kind === 'media' ? p.media[d.id].fps || 25 : p.mattes[d.id].fps) + 1e-3), f + lead, f)).catch(() => {})
       // Un long métrage passe par des centaines de rushes : décodeurs et textures sont rendus dès qu'un rush quitte l'image.
-      if (f % 24 === 0) for (const [k, s] of srcs) if (s.till < f - 2) { s.close(); for (const z of s.slots) { const x = up.get(z); if (x) gl.deleteTexture(x.t); up.delete(z) } srcs.delete(k) }
-      const out = R.output(view, R.render(P, view, f, fr), 'u16', { alpha, frame: f })!, b = ring.shift()!; gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo!); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b); gl.readPixels(0, 0, out.w, out.h, gl.RGBA, out.fmt === 'u16' ? gl.UNSIGNED_SHORT : gl.UNSIGNED_BYTE, 0); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); pend.push({ b, s: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)! }); gl.flush(); g.endFrame(); if (pend.length >= 3) await drain()
+      if (f % 24 === 0) for (const [k, s] of srcs) if (s.till < f - 2) { s.close(); for (const z of s.slots) { const x = up.get(z); if (x) release(x); up.delete(z) } srcs.delete(k) }
+      const full = R.output(view, R.render(P, view, f, fr), 'u16', { alpha, frame: f })!, out = flat ? R.planes(full, flat) : full, b = ring.shift()!; gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo!); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b); gl.readPixels(0, 0, out.w, out.h, gl.RGBA, out.fmt === 'u16' ? gl.UNSIGNED_SHORT : gl.UNSIGNED_BYTE, 0); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); pend.push({ b, s: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)! }); gl.flush(); g.endFrame(); if (pend.length >= 3) await drain()
       const k = f - from + 1, sp = k / ((Date.now() - t0) / 1000); if (k % 5 === 0 || k === n) prog(0.05 + 0.93 * k / n, `Image ${k}/${n} · ${sp.toFixed(1)} i/s · reste ${Math.ceil((n - k) / sp)} s`)
     }
     while (pend.length) await drain(); if (gl.isContextLost()) throw new Error('La carte graphique a interrompu le rendu.'); const ge = gl.getError(); if (ge) console.warn('GL', ge)
-    c.stdin!.end(); prog(0.99, 'Finalisation'); await done
+    c.stdin!.end(); prog(0.99, 'Finalisation'); await done; took = Date.now() - t0
   } catch (e) { c.kill('SIGKILL'); if (o.format !== 'png') fs.rmSync(partial, { force: true }); throw e } finally { srcs.forEach(s => s.close()); fs.rmSync(tmp, { force: true }) }
   if (o.format !== 'png') fs.renameSync(partial, o.out)
   const file = o.format === 'png' ? path.dirname(target) : o.out, pr = o.format === 'png' ? null : await F.probe(o.out), want = n / fps
   if (pr && o.format !== 'gif' && Math.abs(pr.duration - want) > 2 / fps + 0.05) warn++
-  return { file, duration: want, measured: pr?.duration, frames: n, width: W, height: H, size: o.format === 'png' ? undefined : fs.statSync(o.out).size, loudness: loud ? { measured: loud.integrated, target: o.loudness ?? null, applied_gain: +vol.toFixed(1) } : 'aucun son', warnings: warn ? [`${warn} image(s) source illisible(s) ou durée inattendue`] : [] }
+  return { file, duration: want, measured: pr?.duration, frames: n, width: W, height: H, size: o.format === 'png' ? undefined : fs.statSync(o.out).size, speed: took ? { seconds: +(took / 1000).toFixed(1), fps: +(n / took * 1000).toFixed(1), waiting: { decode: +(stat.lecture / 1000).toFixed(1), gpu: +(stat.rendu / 1000).toFixed(1), encode: +(stat.encodage / 1000).toFixed(1) }, sent_mb: Math.round(stat.octets / 1e6) } : undefined, loudness: loud ? { measured: loud.integrated, target: o.loudness ?? null, applied_gain: +vol.toFixed(1) } : 'aucun son', warnings: warn ? [`${warn} image(s) source illisible(s) ou durée inattendue`] : [] }
 }
 let stop = false
 ipcRenderer.on('export:stop', () => { stop = true })

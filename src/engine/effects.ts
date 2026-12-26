@@ -3,21 +3,9 @@
 // Couleurs en linéaire (Rec.709 ou AP1 selon l'effet : ici AP1), alpha prémultiplié, uv (0,0) en haut à gauche.
 import type { ParamDef } from '../core/types'
 
-export interface Pass { glsl: string; scale?: number; /** Répète la passe, uI donne l'itération. */ n?: number }
+import { amt, an, b, c, e, f, gauss, main, pt, type Pass } from './define'
+
 export interface EffectDef { id: string; label: string; cat: string; doc: string; params: ParamDef[]; passes: Pass[]; stage?: 'pre' | 'post'; needs?: ('depth' | 'matte' | 'tracker')[]; kind?: 'effect' | 'generator' }
-
-const f = (id: string, label: string, min: number, max: number, def: number, unit?: string): ParamDef => ({ id, label, type: 'float', min, max, def, unit })
-const c = (id: string, label: string, def: string): ParamDef => ({ id, label, type: 'color', def })
-const b = (id: string, label: string, def: boolean): ParamDef => ({ id, label, type: 'bool', def })
-const e = (id: string, label: string, opts: string[], def: string): ParamDef => ({ id, label, type: 'enum', opts, def })
-const pt = (id: string, label: string, def: [number, number]): ParamDef => ({ id, label, type: 'point', def })
-const an = (id: string, label: string, def: number): ParamDef => ({ id, label, type: 'angle', min: -360, max: 360, def, unit: '°' })
-const amt = (d = 1) => f('amount', 'Intensité', 0, 1, d)
-
-const main = (body: string) => `void main(){vec2 uv=vUv;${body}}`
-const gauss = (dir: 'x' | 'y', r: string, src = 'P') => main(`
-  float r=${r}; vec2 d=${dir === 'x' ? 'vec2(1.,0.)' : 'vec2(0.,1.)'}/uRes; if(r<.3){o=${src}(uv);return;}
-  float st=max(1.,r*3./24.),w=0.; vec4 a=vec4(0.); for(int i=-24;i<=24;i++){float x=float(i)*st; float g=exp(-x*x/(2.*r*r)); a+=${src}(uv+d*x)*g; w+=g;} o=a/w;`)
 
 export const EFFECTS: EffectDef[] = [
   // ——— Incrustation et mattes
@@ -110,18 +98,3 @@ export const EFFECTS: EffectDef[] = [
 ]
 export const effectDef = (id: string) => EFFECTS.find(x => x.id === id)
 
-export interface TransitionDef { id: string; label: string; glsl: string; params: ParamDef[]; doc: string }
-// A(uv) = plan sortant, B(uv) = plan entrant, uT = progression 0→1.
-export const TRANSITIONS: TransitionDef[] = [
-  { id: 'dissolve', label: 'Fondu enchaîné', doc: 'Ellipse douce, montage musical.', params: [], glsl: main(`o=mix(A(uv),B(uv),uT);`) },
-  { id: 'dip', label: 'Fondu par une couleur', doc: 'Noir : changement de temps ou de lieu. Blanc : souvenir, choc.', params: [c('color', 'Couleur', '#000000')], glsl: main(`vec4 k=vec4(p_color,1.); o=uT<.5?mix(A(uv),k,smoothstep(0.,.5,uT)):mix(k,B(uv),smoothstep(.5,1.,uT));`) },
-  { id: 'wipe', label: 'Volet', doc: 'Balayage à bord doux.', params: [an('angle', 'Angle', 0), f('soft', 'Douceur', 0, 0.5, 0.05)], glsl: main(`float t=radians(p_angle); vec2 d=vec2(cos(t),sin(t)); float k=dot(uv-.5,d)/(abs(d.x)+abs(d.y))+.5; o=mix(B(uv),A(uv),smoothstep(uT*(1.+2.*p_soft)-p_soft*2.,uT*(1.+2.*p_soft),k));`) },
-  { id: 'push', label: 'Poussée', doc: 'Le plan entrant pousse le sortant.', params: [e('dir', 'Direction', ['gauche', 'droite', 'haut', 'bas'], 'gauche')], glsl: main(`float k=uT*uT*(3.-2.*uT); vec2 d=p_dir==0?vec2(1.,0.):p_dir==1?vec2(-1.,0.):p_dir==2?vec2(0.,1.):vec2(0.,-1.); vec2 q=uv+d*k; bool i=q.x<0.||q.x>1.||q.y<0.||q.y>1.; o=i?B(q-d):A(q);`) },
-  { id: 'whip', label: 'Filé (whip pan)', doc: 'Panoramique filé : relie deux plans en mouvement.', params: [f('strength', 'Flou', 0, 1, 0.6), an('angle', 'Direction', 0)], glsl: main(`float s=sin(uT*3.14159); vec2 d=vec2(cos(radians(p_angle)),sin(radians(p_angle))); float k=uT*uT*(3.-2.*uT); vec4 a=vec4(0.); float j=hash(gl_FragCoord.xy); for(int i=0;i<32;i++){vec2 q=fract(uv+d*(k+((float(i)+j)/32.-.5)*s*p_strength)); a+=uT<.5?A(q):B(q);} o=a/32.;`) },
-  { id: 'zoom', label: 'Zoom raccord', doc: 'Avance rapide dans l’image puis révélation.', params: [f('strength', 'Force', 0, 1, 0.6)], glsl: main(`float s=sin(uT*3.14159); float z=uT<.5?1.-p_strength*uT*1.4:1.+p_strength*(1.-uT)*1.4-.0; vec4 a=vec4(0.); float j=hash(gl_FragCoord.xy); for(int i=0;i<24;i++){float t=z*(1.-s*.22*p_strength*(float(i)+j)/24.); vec2 q=1.-abs(1.-mod(.5+(uv-.5)*t+2.,2.)); a+=mix(A(q),B(q),smoothstep(.42,.58,uT));} o=a/24.;`) },
-  { id: 'luma', label: 'Fondu par la lumière', doc: 'Les hautes lumières basculent en premier.', params: [f('soft', 'Douceur', 0.02, 0.6, 0.25)], glsl: main(`vec4 a=A(uv),b1=B(uv); float l=1.-clamp(dot(toCode(a.rgb),vec3(.2126,.7152,.0722)),0.,1.); o=mix(a,b1,smoothstep(l*(1.-p_soft),l*(1.-p_soft)+p_soft,uT));`) },
-  { id: 'burn', label: 'Brûlure de pellicule', doc: 'Surexposition organique entre deux plans.', params: [c('color', 'Couleur', '#ff8a3c')], glsl: main(`float n=fbm(vec3(uv*3.,uT*1.5)); float s=sin(uT*3.14159); vec4 a=mix(A(uv),B(uv),smoothstep(.35,.65,uT+(n-.5)*.3)); o=vec4(a.rgb+p_color*pow(clamp(s*(.45+n),0.,2.),3.)*3.,1.);`) },
-  { id: 'glitch', label: 'Glitch', doc: 'Coupe numérique cassée.', params: [], glsl: main(`float t=floor(uT*14.),bl=floor(uv.y*18.); float k=step(hash(vec2(bl,t)),uT); vec2 d=vec2((hash(vec2(bl,t+3.))-.5)*.3*sin(uT*3.14159),0.); vec4 r=k>.5?B(uv+d):A(uv+d),g=k>.5?B(uv+d*.6):A(uv+d*.6); o=vec4(r.r,g.g,g.b,max(r.a,g.a));`) },
-  { id: 'iris', label: 'Iris', doc: 'Ouverture circulaire.', params: [pt('center', 'Centre', [0.5, 0.5]), f('soft', 'Douceur', 0, 0.5, 0.02)], glsl: main(`vec2 as=vec2(uRes.x/uRes.y,1.); float r=length((uv-p_center)*as)/1.2; o=mix(B(uv),A(uv),smoothstep(uT*(1.+p_soft)-p_soft-.001,uT*(1.+p_soft),r));`) },
-]
-export const transitionDef = (id: string) => TRANSITIONS.find(x => x.id === id)

@@ -85,7 +85,14 @@ float D(vec2 u){vec3 q=uRef*vec3(u,1.);return texture(uDepth,q.xy/q.z).r;}
 vec2 trackP(vec2 p){vec3 q=uTrack*vec3(p,1.);return q.xy/q.z;}
 vec2 trackF(vec2 p){return trackP(p);}
 `
-export const TR_HEAD = HEAD + `uniform sampler2D uA,uB;uniform float uT,uTime,uPx;uniform vec2 uRes;vec4 A(vec2 u){return texture(uA,u);}vec4 B(vec2 u){return texture(uB,u);}\n`
+export const TR_HEAD = HEAD + `uniform sampler2D uA,uB,uPrev,uKeep;uniform int uI;uniform float uT,uTime,uPx;uniform vec2 uRes;vec4 A(vec2 u){return texture(uA,u);}vec4 B(vec2 u){return texture(uB,u);}vec4 P(vec2 u){return texture(uPrev,u);}vec4 Q(vec2 u){return texture(uKeep,u);}
+const float PI=3.14159265;
+/** Hors du cadre, l'image continue en miroir : aucun bord ne se voit pendant un mouvement. */
+vec2 mir(vec2 q){return 1.-abs(1.-mod(q,2.));}
+bool inside(vec2 q){return q.x>=0.&&q.x<=1.&&q.y>=0.&&q.y<=1.;}
+/** Rayon de la caméra à travers le point p de l'écran, contre un rectangle de centre c et de côtés X, Y : u reçoit la position dans l'image, z la distance. */
+bool hit(vec2 p,vec3 c,vec3 X,vec3 Y,out vec2 u,out float z){vec3 e=vec3(0.,0.,-1.8),r=vec3(p,1.8),n=cross(X,Y);float k=dot(r,n);z=1e9;u=vec2(0.);if(abs(k)<1e-6)return false;float t=dot(c-e,n)/k;if(t<=.02)return false;vec3 h=e+r*t-c;u=vec2(dot(h,X)/dot(X,X),dot(h,Y)/dot(Y,Y))+.5;z=t;return inside(u);}
+`
 
 export const MASK_SHAPE = HEAD + `uniform sampler2D uAcc,uPts;uniform int uType,uOp,uN;uniform bool uFirst;uniform vec4 uBox;uniform float uRot,uSoft,uAsp;uniform mat3 uInv;
 void main(){vec3 z=uInv*vec3(vUv,1.);vec2 p=z.xy/z.z;vec2 as=vec2(uAsp,1.);float d;
@@ -114,6 +121,31 @@ vec3 bl(vec3 b,vec3 s){if(uMode==2)return 1.-(1.-b)*(1.-s);if(uMode==3)return b*
 void main(){vec4 a=texture(uA,vUv),b=texture(uB,vUv);if(uMode==0){o=b+a*(1.-b.a);return;}if(uMode==1){o=vec4(a.rgb+b.rgb,a.a+b.a*(1.-a.a));return;}if(b.a<=0.){o=a;return;}vec3 s=toCode(b.rgb/b.a),d=toCode(a.a>0.?a.rgb/a.a:vec3(0.));vec3 r=fromCode(bl(clamp(d,0.,1.),clamp(s,0.,1.)));o=vec4(mix(b.rgb,r*b.a,a.a)+a.rgb*(1.-b.a),b.a+a.a*(1.-b.a));}`
 
 /** Encodage final. uPack : 16 bits par canal répartis sur deux texels 8 bits (octet faible, octet fort). */
+/** Fichier vidéo → image : les trois plans arrivent bout à bout dans une texture d'un seul canal. La couleur est interpolée en cubique, à sa vraie place (entre deux lignes, sur la colonne de gauche). uK : échelle, noir, Kr, Kb. */
+export const UNPACK = `#version 300 es
+precision highp float;precision highp int;uniform highp sampler2D uTex;uniform ivec2 uSize,uSub;uniform vec4 uK;uniform bool uFull;out vec4 o;
+ivec2 C;int base;float ch(ivec2 p){p=clamp(p,ivec2(0),C-1);int k=base+p.y*C.x+p.x;return texelFetch(uTex,ivec2(k%uSize.x,uSize.y+k/uSize.x),0).r;}
+vec4 cub(float t){float a=t*t,b=a*t;return vec4(-.5*t+a-.5*b,1.-2.5*a+1.5*b,.5*t+2.*a-1.5*b,-.5*a+.5*b);}
+float up(ivec2 p,int plane){base=plane*C.x*C.y;if(uSub.x==0)return ch(p);
+  int x=p.x>>1;bool half_=(p.x&1)==1;int y=p.y;vec4 v=vec4(0.,1.,0.,0.);if(uSub.y==1){float q=float(p.y)*.5-.25;y=int(floor(q));v=cub(q-float(y));}
+  float s=0.;for(int j=0;j<4;j++){if(v[j]==0.)continue;int r=y+j-1;s+=v[j]*(half_?dot(vec4(ch(ivec2(x-1,r)),ch(ivec2(x,r)),ch(ivec2(x+1,r)),ch(ivec2(x+2,r))),vec4(-.0625,.5625,.5625,-.0625)):ch(ivec2(x,r)));}return s;}
+void main(){ivec2 p=ivec2(gl_FragCoord.xy);C=uSize>>uSub;float m=uK.x;float y=texelFetch(uTex,p,0).r*m,u=up(p,0)*m-128.,v=up(p,1)*m-128.;
+  if(uFull){y/=255.;u/=255.;v/=255.;}else{y=(y-16.)/219.;u/=224.;v/=224.;}
+  float kr=uK.z,kb=uK.w,kg=1.-kr-kb;float r=y+2.*(1.-kr)*v,b=y+2.*(1.-kb)*u;o=vec4(clamp(vec3(r,(y-kr*r-kb*b)/kg,b),0.,1.),1.);}`
+/** Image finie → plans vidéo bout à bout, quatre valeurs par texel, prêts pour l'encodeur. En 8 bits, une trame régulière évite les bandes dans les dégradés. */
+export const PACK = `#version 300 es
+precision highp float;precision highp int;uniform highp sampler2D uTex;uniform ivec2 uSize,uSub;uniform vec2 uK;uniform int uBits;out vec4 o;
+vec3 px(ivec2 p){return texelFetch(uTex,clamp(p,ivec2(0),uSize-1),0).rgb;}
+float bayer(ivec2 p){int x=p.x^p.y,y=p.y,r=0;for(int i=0;i<3;i++){r=(r<<2)|(((x>>i)&1)<<1)|((y>>i)&1);}return (float(r)+.5)/64.;}
+float luma(vec3 c){return dot(c,vec3(uK.x,1.-uK.x-uK.y,uK.y));}
+vec3 low(ivec2 p){if(uSub.x==0)return px(p);int x=p.x*2;vec3 s=vec3(0.);
+  const float H[7]=float[7](-.03125,0.,.28125,.5,.28125,0.,-.03125);const float V[8]=float[8](-.01171875,-.03515625,.11328125,.43359375,.43359375,.11328125,-.03515625,-.01171875);
+  for(int j=0;j<8;j++){if(uSub.y==0&&j>0)break;int y=uSub.y==1?p.y*2+j-3:p.y;float w=uSub.y==1?V[j]:1.;for(int i=0;i<7;i++)if(H[i]!=0.)s+=w*H[i]*px(ivec2(x+i-3,y));}return s;}
+float one(int k){int n=uSize.x*uSize.y;ivec2 C=uSize>>uSub,p;float v,z=float(1<<(uBits-8));
+  if(k<n){p=ivec2(k%uSize.x,k/uSize.x);v=(16.+219.*luma(px(p)))*z;}
+  else{k-=n;int m=C.x*C.y;bool r=k>=m;if(r)k-=m;p=ivec2(k%C.x,k/C.x);vec3 c=low(p);float y=luma(c);v=(128.+224.*(r?(c.r-y)/(2.*(1.-uK.x)):(c.b-y)/(2.*(1.-uK.y))))*z;v=clamp(v,16.*z,240.*z);}
+  return uBits==8?floor(v+bayer(p))/255.:floor(v+.5)/65535.;}
+void main(){ivec2 q=ivec2(gl_FragCoord.xy);int k=q.y*uSize.x+q.x*4;o=vec4(one(k),one(k+1),one(k+2),one(k+3));}`
 export const OUTPUT = HEAD + `uniform sampler2D uTex,uCmp;uniform int uSpace,uPack,uView;uniform mat3 uM;uniform vec3 uBg;uniform bool uFlip,uAlpha,uTone,uDither,uHasCmp;uniform float uSplit,uFrame,uPeak;
 vec3 enc(vec2 uv,sampler2D t,out float al){vec4 s=texture(t,uv);al=s.a;vec3 v=uAlpha?(s.a>0.?s.rgb/s.a:vec3(0.)):s.rgb+uBg*(1.-s.a);v=uM*v;if(uTone){float m=max(v.r,max(v.g,v.b));if(m>.75){float t=(min(m,uPeak)-.75)/(uPeak-.75);v*=(.75+.25*(1.-pow(1.-t,(uPeak-.75)/.25)))/m;}}return clamp(encodeRGB(uSpace,max(v,0.)),0.,1.);}
 void main(){vec2 uv=uFlip?vec2(vUv.x,1.-vUv.y):vUv;float al;

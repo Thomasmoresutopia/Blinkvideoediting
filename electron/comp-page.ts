@@ -31,6 +31,41 @@ function boot(C: Conf) {
   window.requestIdleCallback = (f: any) => window.setTimeout(() => f({ didTimeout: false, timeRemaining: () => 10 }), 0)
   const clock = (to: number) => { for (let g = 0; g < 1e5; g++) { let n: T | undefined; for (const t of timers.values()) if (t.at <= to && (!n || t.at < n.at || t.at === n.at && t.id < n.id)) n = t; if (!n) break; now = Math.max(now, n.at); if (n.every) n.at += n.every; else timers.delete(n.id); call(n) } now = to }
 
+  // ——— Toiles 3D
+  // Sur certaines cartes graphiques, une toile WebGL affichée directement manque dans la capture, au hasard des images. La 3D se dessine donc à part, et la toile de la page en reçoit une copie faite par le processeur, que la capture voit toujours.
+  interface Glass { gl: any; far: HTMLCanvasElement; ctx: CanvasRenderingContext2D; kind: string; raw?: Uint8Array; img?: ImageData }
+  const glass = new Map<HTMLCanvasElement, Glass>(), CP = HTMLCanvasElement.prototype as any, get0 = CP.getContext
+  const gl2 = (k: string) => k === 'experimental-webgl' ? 'webgl' : k
+  function reflect(c: HTMLCanvasElement) {
+    const g = glass.get(c); if (!g || g.gl.isContextLost()) return; const { gl, ctx } = g, w = gl.drawingBufferWidth, h = gl.drawingBufferHeight; if (!w || !h) return; if (c.width !== g.far.width || c.height !== g.far.height) { size0.width.set!.call(c, g.far.width); size0.height.set!.call(c, g.far.height) }
+    if (!g.img || g.img.width !== w || g.img.height !== h) { g.img = ctx.createImageData(w, h); g.raw = new Uint8Array(w * h * 4) }
+    // L'état de la page est rendu tel quel : la lecture ne doit rien changer à ce qu'elle dessinera ensuite.
+    const two = g.kind === 'webgl2', target = two ? gl.READ_FRAMEBUFFER : gl.FRAMEBUFFER, fb = gl.getParameter(two ? gl.READ_FRAMEBUFFER_BINDING : gl.FRAMEBUFFER_BINDING), packs = [gl.PACK_ALIGNMENT, ...(two ? [gl.PACK_ROW_LENGTH, gl.PACK_SKIP_PIXELS, gl.PACK_SKIP_ROWS] : [])].map(k => [k, gl.getParameter(k)]), pb = two ? gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING) : null
+    if (fb) gl.bindFramebuffer(target, null); if (pb) gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); for (const [k] of packs) gl.pixelStorei(k, k === gl.PACK_ALIGNMENT ? 4 : 0); const rb = two ? gl.getParameter(gl.READ_BUFFER) : null; if (two && rb !== gl.BACK) gl.readBuffer(gl.BACK)
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, g.raw)
+    if (two && rb !== gl.BACK) gl.readBuffer(rb); for (const [k, v] of packs) gl.pixelStorei(k, v); if (pb) gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pb); if (fb) gl.bindFramebuffer(target, fb)
+    const raw = g.raw!, d = g.img.data, row = w * 4, at = gl.getContextAttributes() ?? {}; for (let y = 0; y < h; y++) d.set(raw.subarray((h - 1 - y) * row, (h - y) * row), y * row)
+    if (at.alpha !== false && at.premultipliedAlpha !== false) { const u = new Uint32Array(d.buffer); for (let i = 0; i < u.length; i++) { const a = u[i] >>> 24; if (a === 255 || a === 0) continue; const j = i * 4, k = 255 / a; d[j] = d[j] * k; d[j + 1] = d[j + 1] * k; d[j + 2] = d[j + 2] * k } }
+    ctx.putImageData(g.img, 0, 0)
+  }
+  const size0 = { width: Object.getOwnPropertyDescriptor(CP, 'width')!, height: Object.getOwnPropertyDescriptor(CP, 'height')! }
+  CP.getContext = function (this: HTMLCanvasElement, kind: string, a?: any) {
+    const k = gl2(String(kind)), old = glass.get(this); if (old) return old.kind === k ? old.gl : null
+    // Les toiles 2D passent aussi par le processeur, pour la même raison.
+    if (k === '2d') return get0.call(this, k, { ...a, willReadFrequently: true })
+    if (k !== 'webgl' && k !== 'webgl2') return get0.call(this, kind, a)
+    const c = this, far = document.createElement('canvas'); far.width = c.width; far.height = c.height; const gl = get0.call(far, k, { ...a, preserveDrawingBuffer: true, desynchronized: false }); if (!gl) return null
+    const ctx = get0.call(c, '2d', { willReadFrequently: true }); if (!ctx) return null; glass.set(c, { gl, far, ctx, kind: k }); Object.defineProperty(gl, 'canvas', { value: c, configurable: true })
+    for (const p of ['width', 'height'] as const) Object.defineProperty(c, p, { configurable: true, get: () => size0[p].get!.call(far), set: v => { size0[p].set!.call(far, v); size0[p].set!.call(c, v) } })
+    const attr = c.setAttribute.bind(c); c.setAttribute = (n: string, v: string) => { attr(n, v); if (/^(width|height)$/i.test(n)) far.setAttribute(n, v) }
+    for (const e of ['webglcontextlost', 'webglcontextrestored']) far.addEventListener(e, x => { const y = new Event(e, { cancelable: true }); c.dispatchEvent(y); if (y.defaultPrevented) x.preventDefault() })
+    return gl
+  }
+  // Une copie demandée par la page (texture, export, autre toile) part toujours de l'image à jour.
+  for (const n of ['toDataURL', 'toBlob', 'captureStream']) { const f = CP[n]; CP[n] = function (...a: any[]) { reflect(this); return f.apply(this, a) } }
+  { const f = CanvasRenderingContext2D.prototype.drawImage as any; (CanvasRenderingContext2D.prototype as any).drawImage = function (s: any, ...a: any[]) { if (glass.has(s)) reflect(s); return f.call(this, s, ...a) }; const b = window.createImageBitmap; window.createImageBitmap = (s: any, ...a: any[]) => { if (glass.has(s)) reflect(s); return b.call(window, s, ...a) } }
+  for (const P of [window.WebGLRenderingContext, window.WebGL2RenderingContext]) if (P) for (const n of ['texImage2D', 'texSubImage2D']) { const f = P.prototype[n]; P.prototype[n] = function (...a: any[]) { const s = a[a.length - 1]; if (glass.has(s)) reflect(s); return f.apply(this, a) } }
+
   // ——— Réglages et marque
   const tl: Record<string, any> = window.__timelines = {}, byComp: Record<string, any> = {}, waits: Promise<any>[] = []
   const list = (e: Element | null | undefined) => { try { const l = JSON.parse(e?.getAttribute('data-composition-variables') ?? '[]'); return Array.isArray(l) ? l : [] } catch { say('data-composition-variables n’est pas un JSON valide.'); return [] } }
@@ -118,6 +153,7 @@ function boot(C: Conf) {
     const own = new Set(Object.values(tl)); for (const a of document.getAnimations()) { if (own.has(a) || ended.has(a)) continue; if (!born.has(a)) born.set(a, t === 0 ? timed((a.effect as KeyframeEffect)?.target) : t); const e = Number(a.effect?.getComputedTiming().endTime ?? Infinity), x = (t - born.get(a)!) * 1000 * (a.playbackRate || 1); guard(() => { if (Number.isFinite(e) && x >= e) { a.finish(); ended.add(a) } else { a.pause(); a.currentTime = x } }) }
     for (const s of document.querySelectorAll('svg')) if (!s.ownerSVGElement && s.querySelector('animate,animateTransform,animateMotion,set')) { s.pauseAnimations(); s.setCurrentTime(Math.max(0, t - timed(s))) }
     await Promise.resolve(); await media(t); if (document.fonts.status === 'loading') await Promise.race([document.fonts.ready, wait(3000)])
+        for (const c of glass.keys()) if (c.isConnected) guard(() => reflect(c))
   }
 
   /** Les scripts en module, ou qui attendent une police, inscrivent leur timeline plus tard. */

@@ -1,6 +1,7 @@
 // Le bus de commandes. L'interface, la voix et l'agent passent tous par ici : ce que l'un sait faire, l'autre aussi.
 import { z } from 'zod'
-import { EFFECTS, effectDef, transitionDef, TRANSITIONS } from '../engine/effects'
+import { EFFECTS, effectDef } from '../engine/effects'
+import { allParams, FAMILIES, transitionDef, TRANSITIONS } from '../engine/transitions'
 import { SPACES } from '../engine/color'
 import { shapeOf, varsOf } from '../comp/types'
 import * as ops from './ops'
@@ -156,11 +157,18 @@ export function resolveParam(x: Clip, path: string): [any, string] {
   if (p[0] === 'mask' && x.mask) return [x.mask.shapes[+p[1]], p[2]]
   return ops.err(`Paramètre inconnu : ${path}`)
 }
-cmd('set_transition', a => a.type === 'none' ? 'Retirer la transition' : `Transition ${transitionDef(a.type)?.label ?? a.type}`, `Transition à l'entrée (edge in) ou à la sortie (out) d'un plan. Entre deux plans adjacents, elle se pose en « in » sur le plan de droite, centrée sur la coupe. Types : ${TRANSITIONS.map(t => t.id).join(', ')}, none.`, { clips: z.array(z.string()).optional(), type: z.string(), duration: Time.default('0.5s'), edge: z.enum(['in', 'out']).default('in'), params: z.record(z.string(), z.any()).optional() }, (c, a) => {
+/** Réglages d'une transition, vérifiés : une faute de frappe de l'agent ne passe pas en silence. */
+function transitionParams(c: Ctx, type: string, v?: Record<string, any>) {
+  if (!v || !Object.keys(v).length) return undefined; const d = transitionDef(type), ps = d ? allParams(d) : c.p.shaders[type]?.params ?? [], o: Record<string, any> = {}
+  for (const [k, x] of Object.entries(v)) { const q = ps.find(q => q.id === k); if (!q) ops.err(`Réglage inconnu pour ${type} : ${k}. Possibles : ${ps.map(q => q.id).join(', ')}`); if (q!.type === 'enum' && !q!.opts!.includes(x)) ops.err(`${k} : ${q!.opts!.join(', ')}`); if ((q!.type === 'float' || q!.type === 'angle') && !Number.isFinite(+x)) ops.err(`${k} attend un nombre`); if (q!.type === 'point' && !(Array.isArray(x) && x.length === 2)) ops.err(`${k} attend [x, y], de 0 à 1`); o[k] = q!.type === 'float' ? Math.max(q!.min!, Math.min(q!.max!, +x)) : x }
+  return o
+}
+cmd('set_transition', a => a.type === 'none' ? 'Retirer la transition' : `Transition ${transitionDef(a.type)?.label ?? a.type}`, `Transition à l'entrée (edge in) ou à la sortie (out) d'un plan. Entre deux plans adjacents, elle se pose en « in » sur le plan de droite, centrée sur la coupe. Types : ${FAMILIES.map(k => `${k} : ${TRANSITIONS.filter(t => t.cat === k).map(t => t.id).join(', ')}`).join('. ')}. none retire. Réglages propres à chacune : list_effects avec category « transitions ». Tous acceptent params.ease (allure) et params.reverse (jouer à l'envers). Une transition se justifie par le récit : la coupe franche reste la règle.`, { clips: z.array(z.string()).optional(), type: z.string(), duration: Time.default('0.5s'), edge: z.enum(['in', 'out']).default('in'), params: z.record(z.string(), z.any()).optional() }, (c, a) => {
   const out: any[] = []
+  if (a.type !== 'none') a.params = transitionParams(c, a.type, a.params)
   for (const i of sel(c, a.clips)) {
     const v = vis(c, i), k = a.edge === 'in' ? 'tin' : 'tout'
-    if (a.type === 'none') { delete v[k]; continue }
+    if (a.type === 'none') { delete v[k]; if (a.edge === 'out') { const n = nextClip(c.tl, v); if (n) delete n.tin } continue }
     if (!transitionDef(a.type) && c.p.shaders[a.type]?.kind !== 'transition') ops.err(`Transition inconnue : ${a.type}`)
     const pv = a.edge === 'in' ? prevClip(c.tl, v) : nextClip(c.tl, v)
     if (a.edge === 'out' && pv) { pv.tin = { type: a.type, dur: Math.max(2, Math.min(T(c, a.duration), v.dur, pv.dur)), params: a.params }; out.push({ clip: pv.id, dur: pv.tin.dur }); continue }

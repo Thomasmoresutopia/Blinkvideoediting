@@ -73,7 +73,7 @@ async function write(out: string, make: (tmp: string) => Promise<any>) { if (fs.
 
 type Vid = NonNullable<Probe['video']>
 export const matrixOf = (t: Media['colorTags'], h: number) => { const m = t?.matrix; return m === 'bt709' ? 'bt709' : m?.startsWith('bt2020') ? 'bt2020' : m === 'smpte170m' || m === 'bt470bg' || m === 'bt601' ? 'bt601' : h >= 720 ? 'bt709' : 'bt601' }
-const inRange = (t: Media['colorTags'], pix = '') => t?.range === 'pc' || /^yuvj/.test(pix) ? 'pc' : 'tv'
+export const inRange = (t: Media['colorTags'], pix = '') => t?.range === 'pc' || /^yuvj/.test(pix) ? 'pc' : 'tv'
 
 export async function describe(file: string, mid: string, p?: Probe): Promise<Media> {
   p ??= await probe(file); const v = p.video, st = fs.statSync(file)
@@ -131,7 +131,7 @@ export async function loudnessOf(file: string) { const e = await run(['-i', file
 export class RawReader {
   private c?: ChildProcess; private full: Buffer[] = []; private cur?: Buffer; private at = 0; private idx = -1; private last?: Buffer; private wait?: () => void; private done = false; private err = ''
   readonly size: number
-  constructor(private file: string, private fps: number, private w: number, private h: number, private fmt: 'rgba64le' | 'gray' | 'rgb24' | 'rgba', private vf: string, private bytes: number, private still = false) { this.size = w * h * bytes }
+  constructor(private file: string, private fps: number, private w: number, private h: number, private fmt: string, private vf: string, bytes: number, private still = false) { this.size = Math.round(w * h * bytes) }
   private start(i: number) {
     this.close(); this.idx = i - 1; this.done = false; this.err = ''
     // Recherche rapide puis cadence constante : l'image i est toujours celle affichée à i / fps. Le quart d'image de marge évite un arrondi défavorable. La sortie repart de zéro et rien n’est redoublé : sans cela FFmpeg comble le début par une image figée.
@@ -165,3 +165,7 @@ export function mediaReader(m: Pick<Media, 'path' | 'fps' | 'kind' | 'width' | '
   const w = o.w ?? m.width, h = o.h ?? m.height, fmt = o.fmt ?? 'rgba64le', yuv = !/^(rgb|bgr|gbr|argb|abgr|pal|gray|ya)/.test(pix)
   return new RawReader(m.path, m.fps || 25, w, h, fmt, `scale=${w}:${h}:flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp${yuv ? ':' + scaleArgs(m as Media, pix) : ''}:out_range=pc,`, { rgba64le: 8, gray: 1, rgb24: 3, rgba: 4 }[fmt], m.kind === 'image')
 }
+/** Plans d'origine d'une vidéo, sans conversion : la carte graphique s'en charge. */
+export interface Raw { sub: [number, number]; bits: number }
+export const rawOf = (pix: string): Raw | undefined => { const m = pix.match(/^yuv(j?)4(20|22|44)p(10le)?$/); return m && !(m[1] && m[3]) ? { sub: m[2] === '20' ? [1, 1] : m[2] === '22' ? [1, 0] : [0, 0], bits: m[3] ? 10 : 8 } : undefined }
+export const planeReader = (m: Pick<Media, 'path' | 'fps' | 'width' | 'height' | 'kind'>, pix: string, r: Raw) => new RawReader(m.path, m.fps || 25, m.width, m.height, pix, `scale=${m.width}:${m.height}:flags=bicubic+accurate_rnd,`, (1 + 2 / 2 ** (r.sub[0] + r.sub[1])) * (r.bits > 8 ? 2 : 1), m.kind === 'image')

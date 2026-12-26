@@ -25,6 +25,10 @@ Montage, étalonnage et effets visuels pilotés à la voix par l'agent IA de vot
 
 Une règle tient l'ensemble : tout changement du projet passe par une commande de `src/core/commands.ts`. L'interface, la voix et l'agent appellent les mêmes, chaque commande s'annule, et une valeur mal formée est refusée avant d'atteindre le rendu. L'aperçu et l'export partagent le même moteur de rendu.
 
+## Transitions
+
+`src/engine/transitions.ts` contient la bibliothèque : chaque transition porte sa famille, ses réglages et son shader (`A(uv)` sortant, `B(uv)` entrant, `uT` de 0 à 1, plusieurs passes si besoin). L'interface (`src/ui/Transitions.tsx`), l'agent et l'export lisent cette même définition. `tests/engine.mjs` vérifie que chacune part et arrive exactement sur les bons plans, à l'endroit et à l'envers ; `tests/export.mjs` compare chacune à l'aperçu.
+
 ## Agents
 
 ACP pour les agents intégrés (Claude Code, Codex, OpenCode, Gemini CLI, Hermes, Goose, Cursor, Copilot, Qwen Code, Kimi, Vibe, ou toute commande ACP). Tout autre client MCP peut se brancher sur le serveur local ; l'adresse et le jeton sont dans la fenêtre de l'agent.

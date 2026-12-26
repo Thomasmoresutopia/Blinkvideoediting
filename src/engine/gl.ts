@@ -63,11 +63,14 @@ export class GL {
   free(...ts: (Tex | undefined)[]) { for (const t of ts) if (t && this.live.delete(t)) { const k = `${t.w}x${t.h}${t.fmt}`; let l = this.pool.get(k); if (!l) this.pool.set(k, l = []); l.push(t) } }
   /** Fin d'image : rend les textures encore vivantes et purge les tailles inutilisées. */
   endFrame() { this.free(...this.live); let n = 0; for (const l of this.pool.values()) n += l.length; if (n > 60) { for (const l of this.pool.values()) while (l.length > 2) this.drop(l.pop()!); if (this.pool.size > 24) { for (const [k, l] of [...this.pool].slice(0, 8)) { l.forEach(t => this.drop(t)); this.pool.delete(k) } } } }
+  /** Garde une texture d'une image à l'autre : c'est à l'appelant de la rendre avec `drop`. */
+  keep(t: Tex) { this.live.delete(t); return t }
   drop(t: Tex) { this.gl.deleteTexture(t.t); if (t.fbo) this.gl.deleteFramebuffer(t.fbo) }
   use(frag: string) { this.cur = this.compile(frag); this.gl.useProgram(this.cur.p); this.unit = 0; return this }
   loc(n: string) { let l = this.cur.u.get(n); if (l === undefined) { l = this.gl.getUniformLocation(this.cur.p, n); this.cur.u.set(n, l) } return l }
   f(n: string, ...v: number[]) { const l = this.loc(n), gl = this.gl; if (l) v.length === 1 ? gl.uniform1f(l, v[0]) : v.length === 2 ? gl.uniform2f(l, v[0], v[1]) : v.length === 3 ? gl.uniform3f(l, v[0], v[1], v[2]) : gl.uniform4f(l, v[0], v[1], v[2], v[3]); return this }
   i(n: string, v: number) { const l = this.loc(n); if (l) this.gl.uniform1i(l, v); return this }
+  i2(n: string, a: number, b: number) { const l = this.loc(n); if (l) this.gl.uniform2i(l, a, b); return this }
   /** Matrice donnée par lignes. */
   m(n: string, v: number[]) { const l = this.loc(n); if (l) this.gl.uniformMatrix3fv(l, true, v); return this }
   s(n: string, t: Tex | WebGLTexture | null, target: number = this.gl.TEXTURE_2D) {

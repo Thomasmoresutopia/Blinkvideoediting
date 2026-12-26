@@ -1,9 +1,11 @@
 // Compositeur : le même code sert à la visionneuse, aux regards de l'agent et à l'export.
-import type { Anim, Clip, Effect, GradeNode, Mask, ParamDef, Project, Shape, Timeline, TitleProps, Tracker } from '../core/types'
+import type { Anim, Clip, Effect, GradeNode, Mask, ParamDef, Project, Shape, Timeline, TitleProps, Tracker, Transition } from '../core/types'
 import { app3, at, clipEnd, fpsOf, inv3, isAnim, lane, maxOf, mul3, rankAt, rgb, speedOf, srcTime, toSec } from '../core/util'
 import { gamutMatrix, OUTPUTS, SPACES, whiteBalance } from './color'
 import { curveFn, type Lut } from './curves'
-import { effectDef, transitionDef, type EffectDef } from './effects'
+import { effectDef, type EffectDef } from './effects'
+import type { Pass } from './define'
+import { eased, transitionDef, type TransitionDef } from './transitions'
 import { GL, type Tex } from './gl'
 import * as SH from './shaders'
 import { drawTitle } from './title'
@@ -38,6 +40,9 @@ export const needKey = (kind: 'media' | 'matte', id: string, t: number, fps: num
 export type Sized = Timeline & { px?: number }
 interface Ref { clip: Clip; t: number; M: number[] }
 
+/** Format des plans vidéo : réduction de la couleur en puissances de deux, bits par valeur, coefficients rouge et bleu de la luminance. */
+export interface Planes { sub: [number, number]; bits: number; k: [number, number] }
+export const planar = (w: number, h: number, sub: [number, number]) => w % 4 === 0 && (sub[1] === 0 || h % 2 === 0)
 export class Renderer {
   gl: GL
   private luts = new Map<string, { tex: WebGLTexture; n: number; lut: Lut } | null>()
@@ -310,6 +315,21 @@ export class Renderer {
     g.draw(out); g.free(src); return out
   }
 
+  /** Mélange de deux images pleines à l'instant k (0 à 1) d'une transition. */
+  transition(p: Project, tr: Transition, a: Tex, b: Tex, k: number, time: number): Tex {
+    const g = this.gl, W = a.w, H = a.h, cs = p.shaders[tr.type], d = transitionDef(tr.type) ?? (cs?.kind === 'transition' ? { params: cs.params, glsl: cs.glsl } : transitionDef('dissolve')!), v = tr.params ?? {}, back = !!v.reverse
+    // À l'envers : les deux plans échangent leur place et le temps recule, si bien que l'on part toujours du plan sortant.
+    const t = eased(v.ease ?? (d as TransitionDef).ease, back ? 1 - k : k); if (back) [a, b] = [b, a]
+    if (t <= 0 || t >= 1) { const n = g.tex(W, H); return g.use(SH.MIX_MASK).s('uA', a).s('uB', b).f('uK', t <= 0 ? 0 : 1).i('uHas', 0).draw(n) } // aux deux bouts, l'image est exactement celle du plan
+    let prev: Tex | undefined, kept: Tex | undefined
+    for (const ps of (d as TransitionDef).passes?.concat({ glsl: d.glsl }) ?? [{ glsl: d.glsl } as Pass]) for (let i = 0; i < (ps.n ?? 1); i++) {
+      const sc = ps.scale ?? 1, out = g.tex(W * sc, H * sc)
+      g.use(transitionSource(d.params, ps.glsl)).s('uA', a).s('uB', b).s('uPrev', prev ?? a).s('uKeep', kept ?? a).i('uI', i).f('uT', t).f('uTime', time).f('uRes', out.w, out.h).f('uPx', out.h / 1080); this.setParams(d.params, v, 0); g.draw(out)
+      if (prev !== kept) g.free(prev); prev = out; if (ps.keep) { g.free(kept); kept = out }
+    }
+    if (kept !== prev) g.free(kept); return prev!
+  }
+
   render(p: Project, tl: Timeline, f: number, frames: Map<string, Frame>, o: RenderOpts = {}): Tex {
     const g = this.gl, W = Math.round(tl.width * (o.scale ?? 1)), H = Math.round(tl.height * (o.scale ?? 1))
     let acc = g.clear(g.tex(W, H)), blank = true
@@ -320,8 +340,7 @@ export class Renderer {
         if (o.only ? h.c.id !== o.only && h.prev?.id !== o.only : o.hide?.includes(h.c.id)) continue
         const b = this.layer(p, tl, h.c, f, W, H, frames, acc, o)
         if (!h.type) { if (!b) continue; blend(b, h.c.blend ?? 'normal'); continue }
-        const a = h.prev && this.layer(p, tl, h.prev, f, W, H, frames, acc, o), z = g.clear(g.tex(W, H)), cs = p.shaders[h.type.type], d = transitionDef(h.type.type) ?? (cs?.kind === 'transition' ? { params: cs.params, glsl: cs.glsl } : transitionDef('dissolve')!)
-        const n = g.tex(W, H); g.use(transitionSource(d.params, d.glsl)).s('uA', a ?? z).s('uB', b ?? z).f('uT', h.k!).f('uTime', toSec(tl, f)).f('uRes', W, H).f('uPx', H / 1080); this.setParams(d.params, h.type.params ?? {}, 0); g.draw(n); g.free(a, b, z); blend(n, h.c.blend ?? 'normal')
+        const a = h.prev && this.layer(p, tl, h.prev, f, W, H, frames, acc, o), z = g.clear(g.tex(W, H)), n = this.transition(p, h.type, a ?? z, b ?? z, h.k!, toSec(tl, f)); g.free(a, b, z); blend(n, h.c.blend ?? 'normal')
       }
     }
     if (tl.grade && !o.noGrade && !o.only && !o.raw) { const r = this.grade(p, tl, null, tl.grade.nodes, acc, f, false, 'rec709', frames).tex; if (r !== acc) { g.free(acc); acc = r } }
@@ -335,6 +354,13 @@ export class Renderer {
     if (to === 'present') { g.draw(null); return null }
     const t = to === 'u16' ? g.n16 ? g.tex(src.w, src.h, 'u16') : g.tex(src.w * 2, src.h, 'u8') : g.tex(src.w, src.h, 'u8'); return g.draw(t)
   }
+  /** Image finie (`u16`) → plans vidéo : la carte graphique fait la conversion, et trois à cinq fois moins d'octets partent vers l'encodeur. */
+  planes(src: Tex, y: Planes): Tex {
+    const g = this.gl, rows = src.h + 2 * ((src.w >> y.sub[0]) * (src.h >> y.sub[1])) / src.w, t = g.tex(src.w / 4, rows, y.bits === 8 ? 'u8' : 'u16')
+    return g.use(SH.PACK).s('uTex', src).i2('uSize', src.w, src.h).i2('uSub', ...y.sub).f('uK', ...y.k).i('uBits', y.bits).draw(t)
+  }
+  /** Plans vidéo bout à bout → image 16 bits. `span` : ce que vaut 1.0 dans la texture, ramené à l'échelle 8 bits. */
+  unpack(src: WebGLTexture, to: Tex, y: Planes, full: boolean, span: number) { return this.gl.use(SH.UNPACK).s('uTex', src).i2('uSize', to.w, to.h).i2('uSub', ...y.sub).f('uK', span, 0, ...y.k).i('uFull', full ? 1 : 0).draw(to) }
   /** Octets de la texture ; en 16 bits, deux par canal, le faible d'abord. */
   read(t: Tex): Uint8Array { const gl = this.gl.gl, b = new Uint8Array(t.w * t.h * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo!); if (t.fmt === 'u16') { const d = new Uint16Array(b.length); gl.readPixels(0, 0, t.w, t.h, gl.RGBA, gl.UNSIGNED_SHORT, d); return new Uint8Array(d.buffer) } gl.readPixels(0, 0, t.w, t.h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b }
   /** Vérifie un shader sur mesure sans l'utiliser. Renvoie le journal d'erreurs, ou null. */
