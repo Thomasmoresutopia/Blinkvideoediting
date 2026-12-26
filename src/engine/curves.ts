@@ -1,3 +1,5 @@
+import type { Zone } from '../core/types'
+
 // Courbes : interpolation cubique monotone (Fritsch-Carlson), sans dépassement entre deux points.
 export function curveFn(pts: number[][], wrap = false): (x: number) => number {
   let p = [...pts].sort((a, b) => a[0] - b[0]).filter((q, i, a) => !i || q[0] - a[i - 1][0] > 1e-5)
@@ -41,4 +43,19 @@ export function parseCube(txt: string): Lut {
   }
   if (!size || size > 129 || v.length !== size ** 3 * 3 || v.some(x => !isFinite(x))) throw new Error('Fichier .cube invalide ou incomplet.')
   return { size, data: new Float32Array(v), min, max, title }
+}
+
+/** Zones d'exposition, en diaphragmes autour du gris moyen. Les trois premières agissent sous leur seuil, les autres au-dessus. */
+export const ZONES: { id: Zone; label: string; at: number; soft: number; up: boolean }[] = [
+  { id: 'noir', label: 'Noirs', at: -4.5, soft: 1.5, up: false }, { id: 'sombre', label: 'Sombres', at: -2.5, soft: 1.5, up: false }, { id: 'ombre', label: 'Ombres', at: 0, soft: 2, up: false },
+  { id: 'clair', label: 'Clairs', at: 0, soft: 2, up: true }, { id: 'haut', label: 'Hautes lumières', at: 1.2, soft: 1, up: true }, { id: 'speculaire', label: 'Éclats', at: 2.4, soft: 0.8, up: true },
+]
+/** Champ de déplacement passant exactement par les points donnés : [teinte, saturation, Δteinte, Δsaturation, Δlumière]. Rend [Δu, Δv, Δlumière, 0] dans le plan des couleurs. */
+export function warpField(pts: number[][], size = 0.16): (h: number, s: number) => number[] {
+  const T = Math.PI * 2, uv = (h: number, s: number) => [s * Math.cos(h * T), s * Math.sin(h * T)], P = pts.slice(0, 48).map(p => uv(p[0], p[1])), D = pts.slice(0, 48).map((p, i) => { const q = uv(p[0] + (p[2] ?? 0), Math.max(0, p[1] + (p[3] ?? 0))); return [q[0] - P[i][0], q[1] - P[i][1], p[4] ?? 0] }), n = P.length
+  const phi = (a: number[], b: number[]) => Math.exp(-((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) / (size * size)), A = P.map((a, i) => [...P.map((b, j) => phi(a, b) + (i === j ? 1e-5 : 0)), ...D[i]])
+  for (let i = 0; i < n; i++) { let m = i; for (let j = i + 1; j < n; j++) if (Math.abs(A[j][i]) > Math.abs(A[m][i])) m = j; [A[i], A[m]] = [A[m], A[i]]; for (let j = 0; j < n; j++) if (j !== i) { const k = A[j][i] / A[i][i]; for (let q = i; q < n + 3; q++) A[j][q] -= k * A[i][q] } }
+  const W = A.map((r, i) => [0, 1, 2].map(c => r[n + c] / r[i]))
+  // Le gris ne se colore pas : le champ s'éteint près du centre.
+  return (h, s) => { const p = uv(h, s), o = [0, 0, 0, 0], e = Math.min(1, s / 0.05), k = e * e * (3 - 2 * e); for (let i = 0; i < n; i++) { const f = phi(p, P[i]) * k; for (let c = 0; c < 3; c++) o[c] += W[i][c] * f } return o }
 }

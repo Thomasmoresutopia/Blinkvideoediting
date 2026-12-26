@@ -130,6 +130,10 @@ export class Player {
     await needLuts(p); const ns = this.R.needs(p, tl, f, o); await this.ask(p, ns, true); const { map } = this.frames(p, ns, true), scale = Math.min(1, (o.width ?? 960) / tl.width), g = this.R.gl
     const out = this.R.output(tl, this.R.render(p, tl, f, map, { ...o, scale }), 'u8', { preview: true, view: o.view })!, data = this.R.read(out), r = { data, w: out.w, h: out.h }; g.endFrame(); return r
   }
+  /** Couleurs qui arrivent à un nœud d'étalonnage, aux points donnés (coordonnées du plan), dans l'espace de ce nœud. */
+  async tap(p: Project, tl: Timeline, clip: string, node: string, f: number, pts: number[][]): Promise<number[][]> {
+    await needLuts(p); const tap = { clip, node, pts, out: [] as number[][] }, o = { only: clip, tap, scale: Math.min(1, 1280 / tl.width) }, ns = this.R.needs(p, tl, f, o); await this.ask(p, ns, true); this.R.render(p, tl, f, this.frames(p, ns, true).map, o); this.R.gl.endFrame(); return tap.out
+  }
   /** Mesure l'image affichée, en petit. */
   sample(w = 480): { data: Uint8Array; w: number; h: number } | null { if (!this.last) return null; const { p, f } = this.last, tl = active(p); const { map } = this.frames(p, this.R.needs(p, tl, f), true); const out = this.R.output(tl, this.R.render(p, tl, f, map, { scale: Math.min(1, w / tl.width) }), 'u8', { preview: true })!; const r = { data: this.R.read(out), w: out.w, h: out.h }; this.R.gl.endFrame(); return r }
   thumb = async (p: Project, tl: Timeline, f: number, width = 160) => { const r = await this.grab(p, tl, f, { width }); return new ImageData(new Uint8ClampedArray(r.data.buffer as ArrayBuffer), r.w, r.h) }

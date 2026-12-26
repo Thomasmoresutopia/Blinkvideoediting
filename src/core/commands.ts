@@ -5,9 +5,10 @@ import { checkExpr, inputsOf, loops, MERGE, nodeDef, NODES, outNode } from '../e
 import { layout, templateDef, TEMPLATES } from '../engine/templates'
 import { allParams, FAMILIES, transitionDef, TRANSITIONS } from '../engine/transitions'
 import { SPACES } from '../engine/color'
+import { ZONES } from '../engine/curves'
 import { shapeOf, varsOf } from '../comp/types'
 import * as ops from './ops'
-import type { Author, Clip, Effect, Grade, GradeNode, Graph, GraphNode, Mask, ParamDef, Project, Timeline } from './types'
+import type { Author, Clip, Effect, Grade, GradeNode, Graph, GraphNode, Mask, ParamDef, Project, Timeline, Zone } from './types'
 import { at, clamp, clipEnd, clipsOn, duration, fpsOf, isAnim, parseTime, prevClip, nextClip, speedOf, srcSpan, tc, toFrame, toSec, uid, wordsIn } from './util'
 
 export interface Ctx { p: Project; tl: Timeline; by: Author; playhead: number; selection: string[]; /** Sélection à appliquer après la commande. */ select?: string[]; seek?: number }
@@ -35,6 +36,7 @@ export function animated(v: any, one: (v: any) => any): any {
 const num = (v: any) => { const n = typeof v === 'string' && v.trim() ? Number(v) : v; if (typeof n !== 'number' || !Number.isFinite(n)) throw new Error('un nombre est attendu'); return n }
 const colour = (v: any) => { if (typeof v !== 'string' || !/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(v.trim())) throw new Error('une couleur #rrvvbb est attendue'); return v.trim() }
 const list = (n: number) => (v: any) => { if (!Array.isArray(v) || v.length !== n) throw new Error(`une liste de ${n} nombres est attendue`); return v.map(num) }
+const WHEELS = ['lift', 'gamma', 'gain', 'offset', 'logLow', 'logMid', 'logHigh', ...ZONES.map(z => z.id)]
 const wheel = (v: any) => {
   if (typeof v === 'number') return [0, 0, 0, v]
   if (v && typeof v === 'object' && !Array.isArray(v)) v = [v.r ?? 0, v.g ?? 0, v.b ?? 0, v.m ?? v.master ?? 0]
@@ -147,7 +149,7 @@ cmd('set_keyframes', a => `Animer ${a.param}`, 'Anime un paramètre. param : che
   const w = a.param.split('.'), fx = w[0] === 'fx' && !['mix', 'mask'].includes(w[2]) ? x.fx!.find(e => e.id === w[1] || e.type === w[1])!.type : w[0] === 'gen' ? x.gen!.type : null, gn = w[0] === 'graph' && !['mix', 'mask'].includes(w[2]) ? x.graph!.nodes.find(n => n.id === w[1])! : null
   if (!a.keys.length) { o[k] = isAnim(o[k]) ? at(o[k], 0, o[k].k[0]?.v) : o[k]; return { param: a.param, static: o[k] } }
   o[k] = { k: a.keys.map(q => ({ t: parseTime(c.tl, q.t), v: q.v, ...(q.ease ? { e: q.ease } : {}) })).sort((p, q) => p.t - q.t) }
-  if (fx) o[k] = checkParams(c.p, fx, { [k]: o[k] })[k]; else if (gn) o[k] = checkParams(c.p, gn.type, { [k]: o[k] }, nodeDef(gn.type, c.p.shaders)!.params)[k]; else try { o[k] = animated(o[k], ['lift', 'gamma', 'gain', 'offset'].includes(k) && w[0] === 'grade' ? wheel : k === 'crop' ? list(4) : k === 'pts' ? points : num) } catch (e: any) { ops.err(`${a.param} : ${e.message}.`) }
+  if (fx) o[k] = checkParams(c.p, fx, { [k]: o[k] })[k]; else if (gn) o[k] = checkParams(c.p, gn.type, { [k]: o[k] }, nodeDef(gn.type, c.p.shaders)!.params)[k]; else try { o[k] = animated(o[k], WHEELS.includes(k) && w[0] === 'grade' ? wheel : k === 'crop' ? list(4) : k === 'pts' ? points : num) } catch (e: any) { ops.err(`${a.param} : ${e.message}.`) }
   return { param: a.param, keys: o[k].k.length }
 })
 export function resolveParam(x: Clip, path: string): [any, string] {
@@ -194,9 +196,18 @@ export function smoothCuts(tl: Timeline) { for (const x of Object.values(tl.clip
 
 // ——— Étalonnage
 const W4 = animatable('[r, v, b, maître], neutre 0, réglages fins de l’ordre de ±0.02 à ±0.15.', wheel)
+const Range = z.tuple([z.number(), z.number(), z.number()])
+export const KEY0 = { on: true, h: [0, 1, 0.05], s: [0, 1, 0.05], l: [0, 1, 0.05] }
 const NodeShape = z.object({ name: z.string(), on: z.boolean(), mix: animatable('Dosage 0-1.'), exposure: animatable('Diaphs.'), temp: animatable('-100 froid à 100 chaud.'), tint: animatable('-100 vert à 100 magenta.'), contrast: animatable('1 = neutre.'), pivot: animatable('Pivot du contraste.'), sat: animatable('1 = neutre.'), vib: animatable('-1 à 1.'), hue: animatable('Degrés.'), shadows: animatable('-1 à 1.'), highlights: animatable('-1 à 1.'), lift: W4, gamma: W4, gain: W4, offset: W4,
+  join: z.enum(['serie', 'parallele', 'calque', 'exterieur']).describe('serie (défaut) : à la suite. parallele : part de la même image que le nœud précédent, les corrections s’ajoutent. calque : part de la même image et se pose par-dessus, à travers sa sélection. exterieur : tout ce que la sélection du nœud précédent a laissé.'),
+  logLow: W4.describe('Roue logarithmique des basses lumières, [r, v, b, maître], ±0.02 à ±0.2'), logMid: W4, logHigh: W4, logRange: z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]).describe('Seuils des roues logarithmiques, défaut [0.33, 0.62]'),
+  ...Object.fromEntries(ZONES.map(z => [z.id, W4.describe(`Zone « ${z.label} » : [r, v, b, exposition] en diaphragmes, ${z.up ? 'au-dessus' : 'au-dessous'} de ${z.at} diaph. du gris moyen`)])) as Record<Zone, typeof W4>,
+  zones: z.partialRecord(z.enum(ZONES.map(z => z.id) as [Zone, ...Zone[]]), z.tuple([z.number().min(-10).max(10), z.number().min(0.05).max(6), z.number().min(0).max(3)])).describe('Par zone : [seuil en diaphragmes, douceur, saturation]'),
+  detail: animatable('Détail des tons moyens, -1 (peau douce) à 1 (relief).'),
+  warp: z.object({ pts: checked(points).describe('[[teinte, saturation, Δteinte, Δsaturation, Δlumière]…], teinte et saturation de 0 à 1. Un point à zéro protège sa couleur.'), size: z.number().min(0.03).max(0.6).optional().describe('Étendue du voisinage, défaut 0.16') }).nullable().describe('Maillage de couleur : déplace des couleurs précises, le reste ne bouge pas.'),
   curves: z.object({ m: Curve, r: Curve, g: Curve, b: Curve, hh: Curve, hs: Curve, hl: Curve, ls: Curve, ss: Curve }).partial().nullable().describe('Points [[x,y]…] de 0 à 1. m/r/g/b : tons. hh/hs/hl : teinte→teinte/saturation/luminance, ls : luminance→saturation, ss : saturation→saturation ; pour ces cinq-là 0,5 = neutre. Teintes : 0 rouge, .17 jaune, .33 vert, .5 cyan, .67 bleu, .83 magenta. Peau ≈ 0.05.'),
-  key: z.object({ on: z.boolean(), h: z.tuple([z.number(), z.number(), z.number()]).describe('[centre, largeur, douceur] 0-1'), s: z.tuple([z.number(), z.number(), z.number()]).describe('[bas, haut, douceur]'), l: z.tuple([z.number(), z.number(), z.number()]), invert: z.boolean().optional(), show: z.boolean().optional() }).nullable().describe('Qualificateur HSL : limite le nœud à une couleur.'), mask: z.any().describe('Fenêtre : voir set_mask'), lut: z.object({ path: z.string(), mix: z.number().optional(), space: z.enum(['rec709', 'acescct', 'source']).optional().describe('source = LUT caméra log→709') }).nullable() }).partial()
+  key: z.object({ on: z.boolean(), mode: z.enum(['hsl', 'rgb', 'lum', 'points']).describe('points : couleurs prélevées, voir pick_color'), h: Range.describe('[centre, largeur, douceur] 0-1'), s: Range.describe('[bas, haut, douceur]'), l: Range, r: Range, g: Range, b: Range, add: checked(points), sub: checked(points), tol: z.number().min(0).max(1).describe('Mode points : écart accepté, défaut 0.05'), soft: z.number().min(0).max(1),
+    denoise: z.number().min(0).max(1).describe('Le grain ne troue plus la sélection'), clean: z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]).describe('[noir, blanc] : en dessous tout est exclu, au-dessus tout est pris'), grow: z.number().min(-60).max(60).describe('px, étend ou contracte'), blur: z.number().min(0).max(200).describe('px'), invert: z.boolean(), show: z.boolean() }).partial().nullable().describe('Qualificateur : limite le nœud à une couleur. Les champs absents gardent leur valeur.'), mask: z.any().describe('Fenêtre : voir set_mask'), lut: z.object({ path: z.string(), mix: z.number().optional(), space: z.enum(['rec709', 'acescct', 'source']).optional().describe('source = LUT caméra log→709') }).nullable() }).partial()
 const nodeOf = (x: Clip | Timeline, k?: string | number): GradeNode => {
   const g: Grade = (x.grade ??= { nodes: [] })
   if (k === undefined) { if (!g.nodes.length) g.nodes.push({ id: uid('n'), name: 'Primaire', on: true }); return g.nodes[0] }
@@ -206,7 +217,7 @@ cmd('grade', a => a.new_node ? `Nœud « ${a.new_node} »` : 'Étalonner', "Règ
   const targets: (Clip | Timeline)[] = a.clips?.length === 1 && a.clips[0] === 'timeline' ? [c.tl] : sel(c, a.clips).map(i => vis(c, i)), out = []
   for (const x of new Set(targets)) {
     let n: GradeNode; if (a.new_node) { n = { id: uid('n'), name: a.new_node, on: true }; (x.grade ??= { nodes: [] }).nodes.push(n) } else n = nodeOf(x, a.node)
-    const s: any = { ...a.set }; if (s.curves && n.curves) s.curves = merge({ ...n.curves }, s.curves); for (const k of ['lift', 'gamma', 'gain', 'offset']) if (Array.isArray(s[k])) { while (s[k].length < 4) s[k].push(0) } else if (typeof s[k] === 'number') s[k] = [0, 0, 0, s[k]]
+    const s: any = { ...a.set }; if (s.curves && n.curves) s.curves = merge({ ...n.curves }, s.curves); if (s.key) s.key = { ...structuredClone(n.key ?? KEY0), ...s.key }; if (s.zones) s.zones = { ...n.zones, ...s.zones }; for (const k of WHEELS) if (Array.isArray(s[k])) { while (s[k].length < 4) s[k].push(0) } else if (typeof s[k] === 'number') s[k] = [0, 0, 0, s[k]]
     if (s.lut) s.lut = { ...s.lut }; if (s.mask) s.mask = checkMask(c.p, s.mask); merge(n, s); if (a.rolloff !== undefined) x.grade!.rolloff = a.rolloff; out.push({ target: x.id, node: n.id })
   }
   return out

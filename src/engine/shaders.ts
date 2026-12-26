@@ -34,9 +34,9 @@ export const TITLE_IN = HEAD + `uniform sampler2D uTex;void main(){vec4 v=textur
 
 /** Un nœud d'étalonnage. Le domaine de travail place le gris moyen vers 0,48 et le blanc à 1, que la source soit log ou Rec.709. */
 export const GRADE = HEAD + `
-uniform sampler2D uTex,uMask,uCurves;uniform sampler3D uLut;
-uniform bool uLog,uHasMask,uHasCurves,uHasHue,uKeyOn,uKeyInv,uKeyShow,uHasLut;uniform int uLutSpace,uSrcSpace;uniform mat3 uSrcM,uSrcMi,uWB;uniform float uLutN,uLutMix;uniform vec3 uLutMin,uLutMax;
-uniform float uMix,uExp,uCon,uPiv,uSat,uVib,uHue,uSh,uHi;uniform vec4 uLift,uGam,uGain,uOff;uniform vec3 uKh,uKs,uKl;
+uniform sampler2D uTex,uMask,uCurves,uUnder,uWarp,uSoftY;uniform sampler3D uLut;
+uniform bool uLog,uHasMask,uHasCurves,uHasHue,uKeyShow,uHasLut,uHasZones,uHasLogW,uHasWarp,uHasDetail;uniform int uJoin,uLutSpace,uSrcSpace;uniform mat3 uSrcM,uSrcMi,uWB;uniform float uLutN,uLutMix;uniform vec3 uLutMin,uLutMax;
+uniform float uMix,uExp,uCon,uPiv,uSat,uVib,uHue,uSh,uHi;uniform vec4 uLift,uGam,uGain,uOff,uLs,uLm,uLh,uZa[6],uZb[6];uniform vec2 uLr;uniform float uDetail;
 vec3 enc(vec3 v){ if(!uLog) return toCode(v); return (vec3(encode1(16,v.r),encode1(16,v.g),encode1(16,v.b))-.0729055)/.7103; }
 vec3 dec(vec3 g){ if(!uLog) return fromCode(g); g=g*.7103+.0729055; return vec3(decode1(16,g.r),decode1(16,g.g),decode1(16,g.b)); }
 float Y(vec3 g){return dot(g,vec3(.2126,.7152,.0722));}
@@ -44,30 +44,66 @@ vec3 hsl(vec3 c){float mx=max(c.r,max(c.g,c.b)),mn=min(c.r,min(c.g,c.b)),d=mx-mn
 float cv(int row,float x){return texture(uCurves,vec2((clamp(x,0.,1.)*1023.+.5)/1024.,(float(row)+.5)/9.)).r;}
 float cx(int row,float x){float c=clamp(x,0.,1.);return cv(row,c)+(x-c);}
 vec3 rotHue(vec3 c,float a){float y=Y(c);vec3 k=vec3(.57735);float s=sin(a),co=cos(a);vec3 r=c*co+cross(k,c)*s+k*dot(k,c)*(1.-co);return r+(y-Y(r));}
-float band(float x,vec3 k){return smoothstep(k.x-k.z-1e-4,k.x,x)*(1.-smoothstep(k.y,k.y+k.z+1e-4,x));}
 vec3 lutF(ivec3 p){return texelFetch(uLut,p,0).rgb;}
 vec3 tetra(vec3 c){vec3 q=clamp((c-uLutMin)/(uLutMax-uLutMin),0.,1.)*(uLutN-1.);ivec3 i=ivec3(min(floor(q),vec3(uLutN-2.)));vec3 f=q-vec3(i);vec3 a=lutF(i),h=lutF(i+1);
   if(f.r>f.g){if(f.g>f.b)return a*(1.-f.r)+lutF(i+ivec3(1,0,0))*(f.r-f.g)+lutF(i+ivec3(1,1,0))*(f.g-f.b)+h*f.b;if(f.r>f.b)return a*(1.-f.r)+lutF(i+ivec3(1,0,0))*(f.r-f.b)+lutF(i+ivec3(1,0,1))*(f.b-f.g)+h*f.g;return a*(1.-f.b)+lutF(i+ivec3(0,0,1))*(f.b-f.r)+lutF(i+ivec3(1,0,1))*(f.r-f.g)+h*f.g;}
   if(f.b>f.g)return a*(1.-f.b)+lutF(i+ivec3(0,0,1))*(f.b-f.g)+lutF(i+ivec3(0,1,1))*(f.g-f.r)+h*f.r;if(f.b>f.r)return a*(1.-f.g)+lutF(i+ivec3(0,1,0))*(f.g-f.b)+lutF(i+ivec3(0,1,1))*(f.b-f.r)+h*f.r;return a*(1.-f.g)+lutF(i+ivec3(0,1,0))*(f.g-f.r)+lutF(i+ivec3(1,1,0))*(f.r-f.b)+h*f.b;}
 void main(){
-  vec4 s=texture(uTex,vUv); if(s.a<=0.){o=s;return;} vec3 lin=s.rgb/s.a, g0=enc(lin);
+  // Lecture au pixel près : un échantillonnage filtré mêlerait un peu des voisins à chaque nœud.
+  ivec2 px=ivec2(gl_FragCoord.xy); vec4 s=texelFetch(uTex,px,0); if(s.a<=0.){o=s;return;} vec3 lin=s.rgb/s.a, g0=enc(lin);
   float k=uMix; if(uHasMask)k*=texture(uMask,vUv).r;
-  float q=1.; if(uKeyOn){vec3 h=hsl(g0); float dh=abs(fract(h.x-uKh.x+.5)-.5); q=(1.-smoothstep(uKh.y*.5,uKh.y*.5+uKh.z+1e-4,dh))*(uKh.y>=.999?1.:smoothstep(.004,.03,h.y))*band(h.y,uKs)*band(h.z,uKl); if(uKh.y>=.999)q=band(h.y,uKs)*band(h.z,uKl); if(uKeyInv)q=1.-q; k*=q;}
-  if(uKeyShow){o=vec4(mix(vec3(Y(lin))*.35,lin,q)*s.a,s.a);return;}
-  vec3 v=uWB*lin*exp2(uExp); vec3 g=enc(v);
+  if(uKeyShow){o=vec4(mix(vec3(Y(lin))*.35,lin,uHasMask?texture(uMask,vUv).r:1.)*s.a,s.a);return;}
+  vec3 v=uWB*lin*exp2(uExp);
+  // Zones d'exposition, en diaphragmes autour du gris moyen : uZa couleur et exposition, uZb seuil, douceur, saturation, sens.
+  if(uHasZones){float ev=log2(max(dot(v,LUM),1e-7)/.18),zs=1.; vec3 e=vec3(0.); for(int i=0;i<6;i++){float w=smoothstep(uZb[i].x-uZb[i].y,uZb[i].x+uZb[i].y,ev); if(uZb[i].w<0.)w=1.-w; e+=w*(uZa[i].rgb+uZa[i].a); zs*=mix(1.,uZb[i].z,w);} v*=exp2(e); float y0=dot(v,LUM); v=y0+(v-y0)*zs;}
+  // L'aller-retour vers l'espace de réglage n'est jamais exact en simple précision : son erreur est retirée, vingt nœuds neutres rendent l'image intacte.
+  vec3 g=enc(v),er=v-dec(g);
   g=(g-uPiv)*uCon+uPiv;
   float y=clamp(Y(g),0.,1.); float ny=y+uSh*.9*y*pow(1.-y,3.)*1.6+uHi*.7*(1.-pow(1.-y,2.))*y*y*.8; if(y>1e-4)g*=max(0.,ny/y); 
   vec3 L=uLift.rgb+uLift.a,G=1.+uGain.rgb+uGain.a,M=uGam.rgb+uGam.a;
-  g=g*G+L*(1.-g); g=mix(g,sign(g)*pow(abs(g),1./max(vec3(.05),1.+M)),step(0.,g)); g+=uOff.rgb+uOff.a;
+  g=g*G+L*(1.-g); if(M!=vec3(0.))g=mix(g,sign(g)*pow(abs(g),1./max(vec3(.05),1.+M)),step(0.,g)); g+=uOff.rgb+uOff.a;
+  if(uHasLogW){float yl=Y(g),ws=1.-smoothstep(uLr.x-.17,uLr.x+.17,yl),wh=smoothstep(uLr.y-.17,uLr.y+.17,yl),wm=max(0.,1.-ws-wh); g+=ws*(uLs.rgb+uLs.a)+wm*(uLm.rgb+uLm.a)+wh*(uLh.rgb+uLh.a);}
   if(uHasCurves){g=vec3(cx(0,g.r),cx(0,g.g),cx(0,g.b)); g=vec3(cx(1,g.r),cx(2,g.g),cx(3,g.b));}
   if(uHue!=0.)g=rotHue(g,radians(uHue));
+  // Maillage de couleur : chaque teinte et saturation se déplace vers une autre, le voisinage suit.
+  if(uHasWarp){vec3 h=hsl(g); float a=h.x*6.2831853; vec4 d=texture(uWarp,vec2((h.x*64.+.5)/65.,clamp(h.y,0.,1.)*63./64.+.5/64.)); vec2 p=h.y*vec2(cos(a),sin(a))+d.xy; if(h.y>1e-4&&(d.x!=0.||d.y!=0.||d.z!=0.)){float b=length(p)>1e-5?atan(p.y,p.x):a; g=rotHue(g,b-a); float y1=Y(g); g=(y1+(g-y1)*length(p)/max(hsl(g).y,1e-4))*(1.+d.z);}}
   float st=uSat;
   if(uHasHue){vec3 h=hsl(g); float w=smoothstep(.01,.12,h.y); g=rotHue(g,(cv(4,h.x)-.5)*2.0944*w); st*=mix(1.,cv(5,h.x)*2.,w)*(cv(7,h.z)*2.)*(cv(8,h.y)*2.); g*=mix(1.,.35+cv(6,h.x)*1.3,w);}
   if(uVib!=0.){float c=hsl(g).y; st*=1.+uVib*(1.-smoothstep(0.,.6,c));}
   float yy=Y(g); g=yy+(g-yy)*st;
-  vec3 r=dec(g);
+  if(uHasDetail){float y2=Y(g0),dl=y2-texture(uSoftY,vUv).r; g+=dl/(1.+abs(dl)*5.)*uDetail*1.6*clamp(4.*y2*(1.-y2),0.,1.);}
+  vec3 r=dec(g)+er;
   if(uHasLut){vec3 a; if(uLutSpace==0)a=toCode(r); else if(uLutSpace==1)a=vec3(encode1(16,r.r),encode1(16,r.g),encode1(16,r.b)); else a=encodeRGB(uSrcSpace,uSrcMi*r); vec3 t=tetra(a); t=uLutSpace==1?vec3(decode1(16,t.r),decode1(16,t.g),decode1(16,t.b)):fromCode(t); r=mix(r,t,uLutMix);}
-  o=vec4(mix(lin,r,k)*s.a,s.a);}`
+  vec3 z=mix(lin,r,k); if(uJoin>0){vec4 u=texelFetch(uUnder,px,0); vec3 w=u.a>0.?u.rgb/u.a:vec3(0.); z=uJoin==1?w+z-lin:mix(w,r,k);} o=vec4(z*s.a,s.a);}`
+
+
+const QUAL_HEAD = HEAD + `uniform sampler2D uTex,uIn,uPrevK;uniform bool uLog;
+vec3 enc(vec3 v){ if(!uLog) return toCode(v); return (vec3(encode1(16,v.r),encode1(16,v.g),encode1(16,v.b))-.0729055)/.7103; }
+vec3 dec(vec3 g){ if(!uLog) return fromCode(g); g=g*.7103+.0729055; return vec3(decode1(16,g.r),decode1(16,g.g),decode1(16,g.b)); }
+float Y(vec3 g){return dot(g,vec3(.2126,.7152,.0722));}
+vec3 hsl(vec3 c){float mx=max(c.r,max(c.g,c.b)),mn=min(c.r,min(c.g,c.b)),d=mx-mn,h=0.; if(d>1e-5){h=mx==c.r?mod((c.g-c.b)/d,6.):mx==c.g?(c.b-c.r)/d+2.:(c.r-c.g)/d+4.; h/=6.;} return vec3(h,d,Y(c));}
+`
+/** Ce qu'un nœud garde de l'image : une plage de teinte, de rouge, vert et bleu, de lumière, ou des couleurs prélevées. uKp : couleurs prélevées, w = 1 ajoute, -1 retire. */
+export const QUALIFY = QUAL_HEAD + `uniform int uMode,uKn;uniform bool uInv;uniform vec3 uKa,uKb,uKc;uniform vec4 uKp[32];uniform vec2 uTol,uClean;uniform float uDen,uPx;uniform vec2 uRes;
+float band(float x,vec3 k){return smoothstep(k.x-k.z-1e-4,k.x,x)*(1.-smoothstep(k.y,k.y+k.z+1e-4,x));}
+
+vec3 at(vec2 p){vec4 t=texture(uTex,p);return enc(t.a>0.?t.rgb/t.a:vec3(0.));}
+vec3 uvy(vec3 g){float y=Y(g);return vec3((g.b-y)/1.8556,(g.r-y)/1.5748,y*.4);}
+void main(){vec3 g=at(vUv);
+  // Débruitage de la couleur, guidé par la lumière : le grain ne troue plus la sélection et les contours restent en place.
+  if(uDen>0.){float y0=Y(g),w=1.;vec3 a=g;for(int i=1;i<=28;i++){float t=float(i)*2.39996,r=sqrt(float(i)/28.)*uDen*14.*uPx;vec3 q=at(vUv+vec2(cos(t),sin(t))*r/uRes);float k=exp(-abs(Y(q)-y0)*18.);a+=q*k;w+=k;}g=a/w;}
+  float q=1.;
+  if(uMode==0){vec3 h=hsl(g);float dh=abs(fract(h.x-uKa.x+.5)-.5);q=uKa.y>=.999?1.:(1.-smoothstep(uKa.y*.5,uKa.y*.5+uKa.z+1e-4,dh))*smoothstep(.004,.03,h.y);q*=band(h.y,uKb)*band(h.z,uKc);}
+  else if(uMode==1)q=band(g.r,uKa)*band(g.g,uKb)*band(g.b,uKc);
+  else if(uMode==2)q=band(Y(g),uKc);
+  else{vec3 p=uvy(g);float da=1e3,ds=1e3;for(int i=0;i<uKn;i++){float d=length(p-uKp[i].xyz);if(uKp[i].w>0.)da=min(da,d);else ds=min(ds,d);}q=(1.-smoothstep(uTol.x,uTol.x+uTol.y+1e-4,da))*smoothstep(-uTol.y*.5-1e-4,uTol.y*.5+1e-4,ds-da);}
+  if(uInv)q=1.-q; o=vec4(clamp((q-uClean.x)/max(uClean.y-uClean.x,1e-3),0.,1.));}`
+/** Étend (uR > 0) ou contracte la sélection, en pixels. */
+export const KEY_GROW = HEAD + `uniform sampler2D uTex;uniform vec2 uRes;uniform float uR;void main(){float m=texture(uTex,vUv).r;for(int i=0;i<40;i++){float t=float(i)*2.39996,r=sqrt((float(i)+.5)/40.)*abs(uR);float q=texture(uTex,vUv+vec2(cos(t),sin(t))*r/uRes).r;m=uR>0.?max(m,q):min(m,q);}o=vec4(m);}`
+export const KEY_JOIN = HEAD + `uniform sampler2D uTex,uB,uC;uniform bool uHasA,uHasB,uHasC;void main(){o=vec4((uHasA?texture(uTex,vUv).r:1.)*(uHasB?texture(uB,vUv).r:1.)*(uHasC?1.-texture(uC,vUv).r:1.));}`
+/** Couleurs moyennes autour de points, dans l'espace où le nœud les verra. */
+export const PROBE = QUAL_HEAD + `uniform vec2 uPt[32],uRes;void main(){vec2 p=uPt[int(gl_FragCoord.x)];vec4 a=vec4(0.);for(int y=-2;y<=2;y++)for(int x=-2;x<=2;x++)a+=texture(uTex,p+vec2(x,y)*max(vec2(1.)/uRes,vec2(.0008)));o=vec4(enc(a.a>0.?a.rgb/a.a:vec3(0.)),1.);}`
+export const SOFT_Y = QUAL_HEAD + `void main(){vec4 s=texture(uTex,vUv);o=vec4(Y(enc(s.a>0.?s.rgb/s.a:vec3(0.))));}`
 
 /** Rendu d'affichage. 1 : référé à la scène (courbe à pied et épaule) ; 2 : épaule seule ; les valeurs SDR sous le genou restent exactes. */
 export const DRT = HEAD + `uniform sampler2D uTex;uniform int uMode;uniform float uPeak,uWhite;

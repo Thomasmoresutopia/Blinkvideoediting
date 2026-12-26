@@ -2,7 +2,7 @@
 import type { Anim, Clip, Effect, GradeNode, Mask, Media, ParamDef, Project, Shape, Timeline, TitleProps, Tracker, Transition } from '../core/types'
 import { app3, at, clipEnd, fpsOf, inv3, isAnim, lane, maxOf, mul3, rankAt, rgb, speedOf, srcTime, toSec } from '../core/util'
 import { gamutMatrix, OUTPUTS, SPACES, whiteBalance } from './color'
-import { curveFn, type Lut } from './curves'
+import { curveFn, warpField, ZONES, type Lut } from './curves'
 import { effectDef, type EffectDef } from './effects'
 import type { Pass } from './define'
 import { eased, transitionDef, type TransitionDef } from './transitions'
@@ -14,7 +14,7 @@ import { GraphRun, Memo, nodeSource, usesBelow, zoomOf, type Ctx } from './graph
 
 export interface Frame { tex: WebGLTexture; w: number; h: number; stacked?: boolean; premul?: boolean; /** Image voisine, en attendant la bonne : rien de ce qu'elle donne n'est gardé en mémoire. */ stand?: boolean }
 export interface Need { key: string; kind: 'media' | 'matte'; id: string; t: number }
-export interface RenderOpts { scale?: number; /** Rend les plans bruts, sans étalonnage. */ noGrade?: boolean; noFx?: boolean; /** Lumière de scène telle quelle, sans mise en image ni étalonnage ni effets : ce que voient les premiers effets. */ raw?: boolean; /** Montre la sortie d'un nœud de composition au lieu du montage. */ node?: { clip: string; id: string }; only?: string; hide?: string[]; skipSubtitles?: boolean }
+export interface RenderOpts { scale?: number; /** Rend les plans bruts, sans étalonnage. */ noGrade?: boolean; noFx?: boolean; /** Lumière de scène telle quelle, sans mise en image ni étalonnage ni effets : ce que voient les premiers effets. */ raw?: boolean; /** Montre la sortie d'un nœud de composition au lieu du montage. */ node?: { clip: string; id: string }; /** Relève les couleurs qui arrivent à un nœud d'étalonnage, en points du plan. */ tap?: { clip: string; node: string; pts: number[][]; out: number[][] }; only?: string; hide?: string[]; skipSubtitles?: boolean }
 export type LutLoader = (path: string) => Lut | undefined
 
 const I3 = [1, 0, 0, 0, 1, 0, 0, 0, 1]
@@ -225,25 +225,65 @@ export class Renderer {
   }
 
   // ——— Étalonnage
+  private tap: RenderOpts['tap']
   private grade(p: Project, tl: Timeline, c: Clip | null, nodes: GradeNode[], src: Tex, f: number, log: boolean, space: string, frames: Map<string, Frame>): { tex: Tex; display: boolean } {
-    const g = this.gl, t = c ? f - c.start : f; let cur = src, display = false
-    const sp = SPACES[space as keyof typeof SPACES] ?? SPACES.rec709
-    for (const n of nodes) {
-      if (!n.on) continue
-      const mk = n.mask && c ? this.mask(p, tl, c, n.mask, src.w, src.h, f, frames) : undefined
+    const g = this.gl, t = c ? f - c.start : f; let cur = src, base = src, display = false, dispBase = false, last: Tex | undefined
+    const sp = SPACES[space as keyof typeof SPACES] ?? SPACES.rec709, live = nodes.filter(n => n.on), drop = (x: Tex | undefined, ...keep: (Tex | undefined)[]) => { if (x && x !== src && !keep.includes(x)) g.free(x) }
+    for (const [i, n] of live.entries()) {
+      const join = i ? n.join ?? 'serie' : 'serie', share = join === 'parallele' || join === 'calque', next = live[i + 1]
+      if (!share) { const o = base; base = cur; dispBase = display; drop(o, cur) }
+      const isLog = log && !dispBase; if (this.tap && c?.id === this.tap.clip && n.id === this.tap.node) this.probe(base, isLog)
+      const K = this.selection(p, tl, c, n, base, f, frames, isLog, join === 'exterieur' ? last ?? null : undefined)
+      g.free(last); last = undefined; if (join === 'exterieur' && !K) continue
       const lut = n.lut ? this.lut(n.lut.path) : null, A = <V,>(v: Anim<V> | undefined, d: V) => at(v, t, d), W4 = [0, 0, 0, 0] as any
       const cu = n.curves, hue = !!(cu && (cu.hh?.length || cu.hs?.length || cu.hl?.length || cu.ls?.length || cu.ss?.length)), rgbc = !!(cu && (cu.m?.length || cu.r?.length || cu.g?.length || cu.b?.length)), ls = n.lut?.space ?? 'rec709'
-      g.use(fix(SH.GRADE, { uLog: log && !display, uHasMask: !!mk, uHasCurves: rgbc, uHasHue: hue, uKeyOn: !!n.key?.on, uKeyInv: !!n.key?.on && !!n.key.invert, uKeyShow: !!(n.key?.on && n.key.show), uHasLut: !!lut, uLutSpace: !lut || ls === 'rec709' ? 0 : ls === 'acescct' ? 1 : 2, uSrcSpace: lut && ls !== 'rec709' && ls !== 'acescct' ? sp.id : 0 })).s('uTex', cur).m('uWB', whiteBalance(A(n.temp, 0), A(n.tint, 0)))
+      const zones = ZONES.some(z => n[z.id] || (n.zones?.[z.id]?.[2] ?? 1) !== 1), logw = !!(n.logLow || n.logMid || n.logHigh), warp = !!n.warp?.pts.length, det = A(n.detail, 0), soft = det ? this.softY(base, isLog) : undefined
+      g.use(fix(SH.GRADE, { uLog: isLog, uHasMask: !!K, uHasCurves: rgbc, uHasHue: hue, uKeyShow: !!(n.key?.on && n.key.show), uHasLut: !!lut, uHasZones: zones, uHasLogW: logw, uHasWarp: warp, uHasDetail: !!soft, uJoin: join === 'parallele' ? 1 : join === 'calque' ? 2 : 0, uLutSpace: !lut || ls === 'rec709' ? 0 : ls === 'acescct' ? 1 : 2, uSrcSpace: lut && ls !== 'rec709' && ls !== 'acescct' ? sp.id : 0 })).s('uTex', base).m('uWB', whiteBalance(A(n.temp, 0), A(n.tint, 0)))
         .f('uMix', A(n.mix, 1)).f('uExp', A(n.exposure, 0)).f('uCon', A(n.contrast, 1)).f('uPiv', A(n.pivot, 0.48)).f('uSat', A(n.sat, 1)).f('uVib', A(n.vib, 0)).f('uHue', A(n.hue, 0)).f('uSh', A(n.shadows, 0)).f('uHi', A(n.highlights, 0))
         .f('uLift', ...(A(n.lift, W4))).f('uGam', ...(A(n.gamma, W4))).f('uGain', ...(A(n.gain, W4))).f('uOff', ...(A(n.offset, W4)))
-      if (n.key) g.f('uKh', ...(n.key.h)).f('uKs', ...(n.key.s)).f('uKl', ...(n.key.l))
-      if (mk) g.s('uMask', mk)
+      if (zones) ZONES.forEach((z, k) => { const [a, b, s] = n.zones?.[z.id] ?? [z.at, z.soft, 1]; g.f(`uZa[${k}]`, ...(A(n[z.id], W4))).f(`uZb[${k}]`, a, Math.max(0.05, b), s, z.up ? 1 : -1) })
+      if (logw) g.f('uLs', ...(A(n.logLow, W4))).f('uLm', ...(A(n.logMid, W4))).f('uLh', ...(A(n.logHigh, W4))).f('uLr', ...(n.logRange ?? [0.33, 0.62]))
+      if (share) g.s('uUnder', cur)
+      if (K) g.s('uMask', K)
+      if (warp) g.s('uWarp', this.warpTex(n))
+      if (soft) g.s('uSoftY', soft).f('uDetail', det)
       if (rgbc || hue) g.s('uCurves', this.curveTex(n))
       if (lut) g.s('uLut', lut.tex, g.gl.TEXTURE_3D).f('uLutN', lut.n).f('uLutMix', n.lut!.mix ?? 1).f('uLutMin', ...(lut.lut.min)).f('uLutMax', ...(lut.lut.max)).m('uSrcMi', gamutMatrix('ap1', sp.gamut))
-      const out = g.tex(src.w, src.h); g.draw(out); g.free(mk); if (cur !== src) g.free(cur); cur = out
+      const out = g.tex(src.w, src.h); g.draw(out); g.free(soft); drop(cur, base); cur = out
+      if (next?.join === 'exterieur') last = K; else g.free(K)
       if (lut && n.lut!.space === 'source') display = true
     }
-    return { tex: cur, display }
+    g.free(last); drop(base, cur); return { tex: cur, display }
+  }
+  private probe(src: Tex, log: boolean) {
+    const g = this.gl, P = this.tap!.pts.slice(0, 32), o = g.tex(P.length, 1, 'f32'), d = new Float32Array(P.length * 4); g.use(fix(SH.PROBE, { uLog: log })).s('uTex', src).f('uRes', src.w, src.h); P.forEach((q, i) => g.f(`uPt[${i}]`, q[0], q[1])); g.draw(o)
+    g.gl.bindFramebuffer(g.gl.FRAMEBUFFER, o.fbo!); g.gl.readPixels(0, 0, P.length, 1, g.gl.RGBA, g.gl.FLOAT, d); g.free(o); this.tap!.out = P.map((_, i) => [...d.subarray(i * 4, i * 4 + 3)]); this.tap = undefined
+  }
+  /** Sélection d'un nœud : couleur isolée, affinée, puis zone. `outer` : ce que le nœud précédent a pris, et que celui-ci laisse. */
+  private selection(p: Project, tl: Timeline, c: Clip | null, n: GradeNode, src: Tex, f: number, frames: Map<string, Frame>, log: boolean, outer: Tex | null | undefined): Tex | undefined {
+    if (outer === null) return undefined
+    const g = this.gl, w = src.w, h = src.h, px = h / 1080, mk = n.mask && c ? this.mask(p, tl, c, n.mask, w, h, f, frames) : undefined, k = n.key; let q: Tex | undefined
+    const step = (set: () => unknown) => { const o = g.tex(w, h); set(); g.draw(o); g.free(q); q = o }
+    if (k?.on) {
+      const mode = { hsl: 0, rgb: 1, lum: 2, points: 3 }[k.mode ?? 'hsl'], B = k.mode === 'rgb' ? [k.r, k.g, k.b].map(x => x ?? [0, 1, 0.05]) : [k.h, k.s, k.l], pts = [...(k.add ?? []).map(v => [v, 1] as const), ...(k.sub ?? []).map(v => [v, -1] as const)].slice(0, 32)
+      step(() => { g.use(fix(SH.QUALIFY, { uLog: log, uMode: mode })).s('uTex', src).i('uKn', pts.length).i('uInv', k.invert ? 1 : 0).f('uKa', ...(B[0] as [number, number, number])).f('uKb', ...(B[1] as [number, number, number])).f('uKc', ...(B[2] as [number, number, number])).f('uTol', k.tol ?? 0.05, k.soft ?? 0.05).f('uClean', ...(k.clean ?? [0, 1])).f('uDen', k.denoise ?? 0).f('uPx', px).f('uRes', w, h)
+        pts.forEach(([v, s], i) => { const y = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; g.f(`uKp[${i}]`, (v[2] - y) / 1.8556, (v[0] - y) / 1.5748, y * 0.4, s) }) })
+      if (k.grow) step(() => g.use(SH.KEY_GROW).s('uTex', q!).f('uRes', w, h).f('uR', k.grow! * px))
+      if (k.blur) for (const d of [[1 / w, 0], [0, 1 / h]] as const) step(() => g.use(SH.BLUR).s('uTex', q!).f('uD', ...d).f('uR', k.blur! * px * 0.5).i('uInv', 0))
+    }
+    if (outer || q && mk) { const a = q, o = g.tex(w, h); g.use(SH.KEY_JOIN).i('uHasA', a ? 1 : 0).i('uHasB', mk ? 1 : 0).i('uHasC', outer ? 1 : 0); if (a) g.s('uTex', a); if (mk) g.s('uB', mk); if (outer) g.s('uC', outer); g.draw(o); g.free(a, mk); return o }
+    return q ?? mk
+  }
+  /** Lumière adoucie, à demi-définition : la référence du détail des tons moyens. */
+  private softY(src: Tex, log: boolean): Tex {
+    const g = this.gl, w = Math.max(8, src.w >> 1), h = Math.max(8, src.h >> 1), a = g.tex(w, h), b = g.tex(w, h), r = h / 1080 * 22
+    g.use(fix(SH.SOFT_Y, { uLog: log })).s('uTex', src).draw(a); g.use(SH.BLUR).s('uTex', a).f('uD', 1 / w, 0).f('uR', r).i('uInv', 0).draw(b); g.use(SH.BLUR).s('uTex', b).f('uD', 0, 1 / h).f('uR', r).i('uInv', 0).draw(a); g.free(b); return a
+  }
+  private warpTex(n: GradeNode) {
+    const k = JSON.stringify(n.warp), hit = this.curves.get(k); if (hit) { this.curves.delete(k); this.curves.set(k, hit); return hit }
+    const f = warpField(n.warp!.pts, n.warp!.size), d = new Float32Array(65 * 64 * 4)
+    for (let y = 0; y < 64; y++) for (let x = 0; x < 65; x++) d.set(f(x / 64, y / 63), (y * 65 + x) * 4)
+    const gl = this.gl.gl, t = this.gl.scratch(); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 65, 64, 0, gl.RGBA, gl.FLOAT, d); this.gl.params(); this.curves.set(k, t); return t
   }
 
   // ——— Effets
@@ -360,7 +400,7 @@ export class Renderer {
 
   render(p: Project, tl: Timeline, f: number, frames: Map<string, Frame>, o: RenderOpts = {}): Tex {
     const g = this.gl, W = Math.round(tl.width * (o.scale ?? 1)), H = Math.round(tl.height * (o.scale ?? 1))
-    let acc = g.clear(g.tex(W, H)), blank = true; this.memo.trim()
+    let acc = g.clear(g.tex(W, H)), blank = true; this.memo.trim(); this.tap = o.tap
     const alone = o.node && tl.clips[o.node.clip], solo = !!alone && !usesBelow(alone.graph ?? { nodes: [] }) && alone.kind !== 'adjustment'
     const blend = (l: Tex, mode: string) => { if (blank && mode === 'normal') { g.free(acc); acc = l; blank = false; return } blank = false; const n = g.tex(W, H); g.use(SH.BLEND).s('uA', acc).s('uB', l).i('uMode', Math.max(0, BLENDS.indexOf(mode))).draw(n); g.free(acc, l); acc = n }
     for (const t of tl.tracks.slice(this.floor(p, tl, f, o))) {

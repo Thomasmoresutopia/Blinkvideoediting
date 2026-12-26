@@ -90,6 +90,15 @@ export interface Graph { on?: boolean; nodes: GraphNode[] }
 export interface Effect { id: string; type: string; on: boolean; params: Record<string, Anim<any>>; mask?: Mask; mix?: Anim }
 
 export type RGBM = [number, number, number, number]
+export type Zone = 'noir' | 'sombre' | 'ombre' | 'clair' | 'haut' | 'speculaire'
+type Band = [number, number, number]
+export interface GradeKey {
+  on: boolean; mode?: 'hsl' | 'rgb' | 'lum' | 'points'; h: Band; s: Band; l: Band; r?: Band; g?: Band; b?: Band
+  /** Couleurs prélevées, en vidéo 0-1 dans l'espace du nœud. */
+  add?: number[][]; sub?: number[][]; tol?: number; soft?: number
+  denoise?: number; clean?: [number, number]; grow?: number; blur?: number
+  invert?: boolean; show?: boolean
+}
 export interface GradeNode {
   id: string
   name: string
@@ -103,7 +112,18 @@ export interface GradeNode {
     m?: number[][]; r?: number[][]; g?: number[][]; b?: number[][]
     hh?: number[][]; hs?: number[][]; hl?: number[][]; ls?: number[][]; ss?: number[][]
   }
-  key?: { on: boolean; h: [number, number, number]; s: [number, number, number]; l: [number, number, number]; invert?: boolean; show?: boolean }
+  /** Roues logarithmiques, entre deux seuils réglables ; maître compris. */
+  logLow?: Anim<RGBM>; logMid?: Anim<RGBM>; logHigh?: Anim<RGBM>; logRange?: [number, number]
+  /** Zones d'exposition : [rouge, vert, bleu, exposition], en diaphragmes. */
+  noir?: Anim<RGBM>; sombre?: Anim<RGBM>; ombre?: Anim<RGBM>; clair?: Anim<RGBM>; haut?: Anim<RGBM>; speculaire?: Anim<RGBM>
+  /** Par zone : [seuil en diaphragmes, douceur, saturation]. */
+  zones?: Partial<Record<Zone, [number, number, number]>>
+  detail?: Anim
+  /** Maillage de couleur : [teinte, saturation, déplacement de teinte, de saturation, de lumière]. */
+  warp?: { pts: number[][]; size?: number }
+  key?: GradeKey
+  /** Comment le nœud reçoit et rend l'image : à la suite, en parallèle du précédent, posé par-dessus lui, ou sur tout ce que sa sélection a laissé. */
+  join?: 'serie' | 'parallele' | 'calque' | 'exterieur'
   mask?: Mask
   lut?: { path: string; mix?: number; space?: 'rec709' | 'acescct' | 'source' }
 }
