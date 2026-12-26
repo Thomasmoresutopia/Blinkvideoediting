@@ -14,11 +14,11 @@ export interface Entry { id: number; label: string; by: Author; turn?: string; k
 export type Item = { type: 'text' | 'thought'; text: string } | { type: 'change'; label: string; n: number } | { type: 'see'; label: string; img: string } | { type: 'tool'; id: string; label: string; status: 'run' | 'done' | 'error'; detail?: string } | { type: 'error'; text: string } | { type: 'file'; path: string; label: string }
 export interface Turn { id: string; ask: string; voice?: boolean; by: 'ui' | 'externe'; at: number; items: Item[]; plan?: { content: string; status: string }[]; status: 'queued' | 'run' | 'done' | 'stopped' | 'error' | 'undone'; before?: Project; after?: Project; touched: string[] }
 export interface Ask { id: number; kind: 'permission' | 'spend'; title: string; detail: string; options: { id: string; name: string; kind: string }[]; answer?: (id: string | null) => void }
-export interface Compare { mode: 'grade' | 'turn'; split: number; turn?: string }
+export interface Compare { mode: 'grade' | 'turn' | 'still'; split: number; turn?: string; still?: string }
 export interface UI {
   project: Project; file: string | null; saved: Project | null; past: Entry[]; future: Entry[]
   playhead: number; playing: boolean; selection: string[]; inOut: [number, number] | null; hover: string | null
-  page: Page; tab: string; tool: 'select' | 'blade'; snap: boolean; zoom: number; node: string | null; fx: string | null; view: number; compare: Compare | null; overlay: 'none' | 'transform' | 'mask' | 'pick' | 'qualify' | 'node' | 'colour' | 'pen'; loop: boolean
+  page: Page; tab: string; tool: 'select' | 'blade'; snap: boolean; zoom: number; node: string | null; fx: string | null; view: number; compare: Compare | null; overlay: 'none' | 'transform' | 'mask' | 'pick' | 'qualify' | 'warp' | 'node' | 'colour' | 'pen'; loop: boolean
   /** Bord dont on choisit la transition. */ trans: 'in' | 'out' | null
   /** Nœuds de composition choisis, et celui dont la visionneuse montre la sortie. */ gsel: string[]; gview: string | null
   /** Masque en cours d'édition : clip, fx:<id>, grade:<id> ou node:<id>. */ maskAt: string

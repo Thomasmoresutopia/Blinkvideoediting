@@ -97,16 +97,19 @@ export class Player {
     const s = get(), tl = active(p), o: RenderOpts = { scale: this.scaleFor(tl), ...this.seen(p, f) }, W = Math.round(tl.width * o.scale!), H = Math.round(tl.height * o.scale!); const { map, full } = this.frames(p, this.R.needs(p, tl, f, o), near); if (!full && !near) return false
     if (this.canvas.width !== W || this.canvas.height !== H) { this.canvas.width = W; this.canvas.height = H }
     const t = this.R.render(p, tl, f, map, o); let cmp
-    if (s.compare) { const q = s.compare.mode === 'turn' ? s.turns.find(x => x.id === s.compare!.turn)?.before : p; if (q) { const ql = active(q), fr = this.frames(q, this.R.needs(q, ql, f), true); cmp = this.R.render(q, ql.width === tl.width && ql.height === tl.height ? ql : { ...ql, width: tl.width, height: tl.height }, f, fr.map, { ...o, noGrade: s.compare.mode === 'grade' }) } }
+    if (s.compare) { const z = s.compare.mode === 'grade' ? { p, f } : this.other(p, f); if (z) { const q = z.p, ql = active(q), fr = this.frames(q, this.R.needs(q, ql, z.f), true); cmp = this.R.render(q, ql.width === tl.width && ql.height === tl.height ? ql : { ...ql, width: tl.width, height: tl.height }, z.f, fr.map, { ...o, noGrade: s.compare.mode === 'grade' }) } }
     this.R.output(tl, t, 'present', { preview: true, view: s.view, cmp, split: s.compare?.split, frame: f }); this.shown = f; this.last = { p, f }; if (this.held) this.R.gl.adopt(this.held); this.held = this.R.gl.keep(t); this.R.gl.endFrame(); this.onFrame.forEach(x => x(f)); return true
   }
   last: { p: Project; f: number } | null = null
+  /** Valeur vidéo du pixel pointé dans l'image, reportée sur les instruments. */
+  mark: number[] | null = null
+  onMark = new Set<() => void>()
   /** Affiche l'image de la tête de lecture dès qu'elle est prête ; les demandes intermédiaires sont sautées. */
   draw() { if (get().playing) return; if (this.drawing) { this.again = true; return } this.drawing = true; requestAnimationFrame(async () => {
-    try { const s = get(), p = s.project, tl = active(p), f = Math.min(s.playhead, Math.max(0, duration(tl) - 1)), ns = this.R.needs(p, tl, f, this.seen(p, f)), q = s.compare?.mode === 'turn' && s.turns.find(x => x.id === s.compare!.turn)?.before
+    try { const s = get(), p = s.project, tl = active(p), f = Math.min(s.playhead, Math.max(0, duration(tl) - 1)), ns = this.R.needs(p, tl, f, this.seen(p, f)), q = this.other(p, f)
       if (!this.frames(p, ns).full) this.paint(p, f, true)
       for (const x of this.streams.values()) x.keep(() => false)
-      const w = this.ask(p, ns); if (q) await this.ask(q, this.R.needs(q, active(q), f)); await w; if (!get().playing) this.paint(p, f, true)
+      const w = this.ask(p, ns); if (q) { await needLuts(q.p); await this.ask(q.p, this.R.needs(q.p, active(q.p), q.f)) }; await w; if (!get().playing) this.paint(p, f, true)
     } catch (e: any) { console.error('rendu', e); toast(`Rendu : ${String(e.message).slice(0, 160)}`, true) } finally { this.drawing = false; if (this.again) { this.again = false; this.draw() } }
   }) }
   private start() {
@@ -131,9 +134,15 @@ export class Player {
     const out = this.R.output(tl, this.R.render(p, tl, f, map, { ...o, scale }), 'u8', { preview: true, view: o.view })!, data = this.R.read(out), r = { data, w: out.w, h: out.h }; g.endFrame(); return r
   }
   /** Couleurs qui arrivent à un nœud d'étalonnage, aux points donnés (coordonnées du plan), dans l'espace de ce nœud. */
+  /** Projet réduit au plan d'une référence, à placer à l'image `s.f`. */
+  still(p: Project, id?: string): { p: Project; f: number } | null { const s = p.stills?.find(x => x.id === id); if (!s || s.clip.media && !p.media[s.clip.media]) return null; const tl = active(p), t: Timeline = { ...tl, id: 'reference', width: s.width, height: s.height, markers: [], tracks: [{ id: 'v', kind: 'video', name: 'V' }], clips: { [s.clip.id]: { ...s.clip, track: 'v', start: 0 } } }; return { p: { ...p, active: t.id, timelines: { ...p.timelines, [t.id]: t } }, f: s.f } }
+  /** Projet et image à montrer à gauche de la séparation. */
+  private other(p: Project, f: number) { const s = get(), c = s.compare; if (!c || c.mode === 'grade') return null; if (c.mode === 'still') return this.still(p, c.still); const q = s.turns.find(x => x.id === c.turn)?.before; return q ? { p: q, f } : null }
   async tap(p: Project, tl: Timeline, clip: string, node: string, f: number, pts: number[][]): Promise<number[][]> {
     await needLuts(p); const tap = { clip, node, pts, out: [] as number[][] }, o = { only: clip, tap, scale: Math.min(1, 1280 / tl.width) }, ns = this.R.needs(p, tl, f, o); await this.ask(p, ns, true); this.R.render(p, tl, f, this.frames(p, ns, true).map, o); this.R.gl.endFrame(); return tap.out
   }
+  /** Valeurs vidéo exactes de l'image affichée, en flottants : ce que montrent les instruments. En HDR, le vrai signal de sortie. */
+  measure(w = 480): { data: Float32Array; w: number; h: number } | null { if (!this.last) return null; const { p, f } = this.last, tl = active(p); const { map } = this.frames(p, this.R.needs(p, tl, f), true), g = this.R.gl, d = g.depth; g.depth = 'f32'; try { const out = this.R.output(tl, this.R.render(p, tl, f, map, { scale: Math.min(1, w / tl.width) }), 'f32')!; return { data: this.R.readF(out), w: out.w, h: out.h } } finally { g.depth = d; g.endFrame() } }
   /** Mesure l'image affichée, en petit. */
   sample(w = 480): { data: Uint8Array; w: number; h: number } | null { if (!this.last) return null; const { p, f } = this.last, tl = active(p); const { map } = this.frames(p, this.R.needs(p, tl, f), true); const out = this.R.output(tl, this.R.render(p, tl, f, map, { scale: Math.min(1, w / tl.width) }), 'u8', { preview: true })!; const r = { data: this.R.read(out), w: out.w, h: out.h }; this.R.gl.endFrame(); return r }
   thumb = async (p: Project, tl: Timeline, f: number, width = 160) => { const r = await this.grab(p, tl, f, { width }); return new ImageData(new Uint8ClampedArray(r.data.buffer as ArrayBuffer), r.w, r.h) }

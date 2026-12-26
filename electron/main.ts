@@ -208,7 +208,7 @@ const api: Record<string, (...a: any[]) => any> = {
   'project.autosave': (p: Project, f?: string) => { SAVE(p, path.join(D('sauvegardes'), `${p.id}.contrechamp`)); fs.writeFileSync(path.join(D('sauvegardes'), 'dernier.json'), JSON.stringify({ id: p.id, file: f ?? null, at: Date.now() })) },
   'project.open': openProject, 'project.relink': relink, 'dialog.folder': async (title: string) => (await dialog.showOpenDialog(win!, { title, properties: ['openDirectory'] })).filePaths[0],
   'project.recover': async () => { try { const l = JSON.parse(fs.readFileSync(path.join(D('sauvegardes'), 'dernier.json'), 'utf8')); const r = await openProject(path.join(D('sauvegardes'), `${l.id}.contrechamp`)); return { ...r, file: l.file } } catch { return null } },
-  'file.write': (name: string, text: string) => { fs.writeFileSync(name, text); return name },
+  'file.write': (name: string, text: string) => { fs.mkdirSync(path.dirname(name), { recursive: true }); fs.writeFileSync(name, text); return name },
   'jobs.list': () => [...jobs.values()].map(pub), 'jobs.cancel': (id: string) => jobs.get(id)?.ctl.abort(),
   'ai.segment': (m: Media, range: any, clicks: any, label: string) => job(`Détourage : ${label}`, async (p, s) => { const out = outFile('matte', '.mp4'), r = await compute('segment', { media: m, range, clicks, out }, p, s); allow(out); return { path: out, ...r } }).promise,
   'ai.depth': (m: Media, range: any) => job(`Profondeur de ${m.name}`, async (p, s) => { const out = outFile('profondeur', '.mp4'), r = await compute('depth', { media: m, range, out }, p, s); allow(out); return { path: out, ...r } }).promise,

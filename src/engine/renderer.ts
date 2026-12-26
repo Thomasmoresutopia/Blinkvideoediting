@@ -418,12 +418,12 @@ export class Renderer {
     return acc
   }
   /** Encode vers la cible. `present` : canevas (retourné) ; `u8` : texture lisible ; `u16` : 16 bits par canal, dans une texture 16 bits ou empaquetés sur deux texels de 8 bits. */
-  output(tl: Timeline, src: Tex, to: 'present' | 'u8' | 'u16', o: { preview?: boolean; alpha?: boolean; view?: number; cmp?: Tex; split?: number; frame?: number; bg?: [number, number, number] } = {}): Tex | null {
+  output(tl: Timeline, src: Tex, to: 'present' | 'u8' | 'u16' | 'f32', o: { preview?: boolean; alpha?: boolean; view?: number; cmp?: Tex; split?: number; frame?: number; bg?: [number, number, number] } = {}): Tex | null {
     const g = this.gl, out = OUTPUTS[tl.output], sdr = o.preview && out.hdr, sp = sdr ? OUTPUTS.rec709 : out
     g.use(fix(SH.OUTPUT, { uSpace: sp.id, uPack: to === 'u16' ? g.n16 ? 2 : 1 : 0, uAlpha: !!o.alpha, uTone: !!sdr, uDither: to === 'present', uView: o.view ?? 0, uHasCmp: !!o.cmp })).s('uTex', src).m('uM', gamutMatrix('ap1', sp.gamut)).f('uBg', ...(o.bg ?? [0, 0, 0])).f('uPeak', (tl.peak ?? 1000) / 203).i('uFlip', to === 'present' ? 1 : 0).f('uFrame', o.frame ?? 0).f('uSplit', o.split ?? 0)
     g.s('uCmp', o.cmp ?? src)
     if (to === 'present') { g.draw(null); return null }
-    const t = to === 'u16' ? g.n16 ? g.tex(src.w, src.h, 'u16') : g.tex(src.w * 2, src.h, 'u8') : g.tex(src.w, src.h, 'u8'); return g.draw(t)
+    const t = to === 'u16' ? g.n16 ? g.tex(src.w, src.h, 'u16') : g.tex(src.w * 2, src.h, 'u8') : g.tex(src.w, src.h, to); return g.draw(t)
   }
   /** Image finie (`u16`) → plans vidéo : la carte graphique fait la conversion, et trois à cinq fois moins d'octets partent vers l'encodeur. */
   planes(src: Tex, y: Planes): Tex {
@@ -434,6 +434,7 @@ export class Renderer {
   unpack(src: WebGLTexture, to: Tex, y: Planes, full: boolean, span: number) { return this.gl.use(SH.UNPACK).s('uTex', src).i2('uSize', to.w, to.h).i2('uSub', ...y.sub).f('uK', span, 0, ...y.k).i('uFull', full ? 1 : 0).draw(to) }
   /** Octets de la texture ; en 16 bits, deux par canal, le faible d'abord. */
   read(t: Tex): Uint8Array { const gl = this.gl.gl, b = new Uint8Array(t.w * t.h * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo!); if (t.fmt === 'u16') { const d = new Uint16Array(b.length); gl.readPixels(0, 0, t.w, t.h, gl.RGBA, gl.UNSIGNED_SHORT, d); return new Uint8Array(d.buffer) } gl.readPixels(0, 0, t.w, t.h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b }
+  readF(t: Tex): Float32Array { const gl = this.gl.gl, b = new Float32Array(t.w * t.h * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo!); gl.readPixels(0, 0, t.w, t.h, gl.RGBA, gl.FLOAT, b); return b }
   /** Vérifie les formules d'un nœud Expression. */
   checkExpr(params: Record<string, string>): string | null { try { this.gl.compile(nodeSource(nodeDef('expr')!.params, exprGlsl(params))); return null } catch (e: any) { return String(e.message) } }
   /** Vérifie un shader sur mesure sans l'utiliser. Renvoie le journal d'erreurs, ou null. */

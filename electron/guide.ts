@@ -50,6 +50,11 @@ Tu pilotes Contrechamp, un logiciel de montage, d'étalonnage et d'effets visuel
 3. Raccorde les plans d'une même scène : match_color, puis retouche à l'œil.
 4. Secondaires dans de nouveaux nœuds nommés : peau, ciel, visage (masque suivi ou matte).
 5. Look en dernier, dans son propre nœud ou sur un calque de réglage. Dose avec mix.
+- Lumière par plages : les six zones (noir, sombre, ombre, clair, haut, speculaire) se règlent en diaphragmes et se superposent sans marche. Préfère-les à lift, gamma, gain pour relever un visage ou retenir un ciel. logLow, logMid, logHigh touchent des plages étroites, pour colorer sans déplacer le reste.
+- Une couleur précise à garder ou à changer (peau, pelouse, robe) : pick_color sur deux ou trois points, contrôle l'image renvoyée, retire ce qui déborde avec remove:true. Le grain troue la sélection : denoise 0,3 à 0,6, puis clean.
+- Déplacer une couleur sans la sélectionner : warp. Pose aussi des points à zéro sur les couleurs voisines à protéger, la peau d'abord.
+- Nœuds : parallele quand deux corrections partent de la même image, exterieur pour traiter tout ce que la sélection précédente a laissé.
+- Série de plans : still garde le plan de référence, look compare:"still" le montre à côté, apply_still reprend son étalonnage. export_look sort une table .cube ou un CDL.
 
 ## Truquer
 - Suivre : track_motion, puis follow, un masque avec tracker, ou corner-pin.

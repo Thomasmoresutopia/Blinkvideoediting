@@ -64,6 +64,13 @@ export const OUTPUTS: Record<OutputSpace, { id: number; label: string; gamut: st
   hlg: { id: 15, label: 'Rec.2100 HLG', gamut: 'rec2020', hdr: true },
 }
 
+/** Valeur vidéo de sortie → lumière linéaire, 1 = blanc SDR. En HLG, exact pour un gris. */
+export function decodeOut(o: OutputSpace, v: number) {
+  v = Math.min(1, Math.max(0, v)); if (o === 'pq') { const p = v ** (1 / 78.84375); return 10000 / 203 * (Math.max(0, p - 0.8359375) / (18.8515625 - 18.6875 * p)) ** (1 / 0.1593017578125) }
+  return o === 'hlg' ? (v <= 0.5 ? v * v / 3 : (Math.exp((v - 0.55991073) / 0.17883277) + 0.28466892) / 12) ** 1.2 * 1000 / 203 : v ** 2.4
+}
+/** Lumière linéaire → valeur vidéo de sortie. */
+export function encodeOut(o: OutputSpace, l: number) { if (!OUTPUTS[o].hdr) return Math.max(0, l) ** (1 / 2.4); let a = 0, b = 1; for (let i = 0; i < 22; i++) { const m = (a + b) / 2; if (decodeOut(o, m) < l) a = m; else b = m } return b }
 /** Matrice de balance des blancs en AP1. temp > 0 réchauffe, tint > 0 tire vers le magenta. */
 export function whiteBalance(temp: number, tint: number) {
   if (!temp && !tint) return [1, 0, 0, 0, 1, 0, 0, 0, 1]

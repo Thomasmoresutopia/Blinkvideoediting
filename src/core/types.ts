@@ -219,6 +219,7 @@ export interface CustomShader { id: string; label: string; kind: 'effect' | 'gen
 export interface ParamDef { id: string; label: string; type: 'float' | 'color' | 'bool' | 'enum' | 'point' | 'angle' | 'text' | 'media' | 'matte' | 'tracker'; min?: number; max?: number; def: any; opts?: string[]; unit?: string }
 export interface Look { id: string; name: string; grade: Grade }
 
+export interface Still { id: string; name: string; clip: Clip; /** Image dans le plan. */ f: number; width: number; height: number }
 export interface Project {
   v: 1
   id: string
@@ -230,6 +231,8 @@ export interface Project {
   trackers: Record<string, Tracker>
   shaders: Record<string, CustomShader>
   looks: Look[]
+  /** Références d'étalonnage : un plan tel qu'il était, recalculé à la demande. */
+  stills?: Still[]
   brand?: Brand
 }
 

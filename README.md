@@ -33,6 +33,10 @@ Une règle tient l'ensemble : tout changement du projet passe par une commande d
 
 `src/engine/nodes.ts` décrit les nœuds (entrées, réglages, shaders), et tous les effets et générateurs y servent aussi de nœuds. `src/engine/graph.ts` calcule le graphe d'un plan en couleurs linéaires flottantes : les transformations qui se suivent sont réunies en un seul rééchantillonnage, une étape inutile n'est pas calculée, et une mémoire garde ce qui n'a pas changé pendant un réglage ou d'une image à l'autre. `src/engine/templates.ts` contient les graphes prêts à l'emploi. La page Composition (`src/ui/Graph.tsx`) et la commande `edit_graph` de l'agent modifient le même graphe. `tests/nodes.mjs` compare les nœuds à leurs formules ; `tests/graph.mjs` compose à la souris dans l'application, puis compare le film exporté à l'aperçu.
 
+## Étalonnage
+
+Un nœud d'étalonnage est un seul shader (`GRADE` dans `src/engine/shaders.ts`), calculé en flottants : zones d'exposition et balance en lumière linéaire, roues, courbes et maillage de couleur en valeurs vidéo. L'erreur d'aller-retour entre ces deux espaces est retirée à chaque nœud, vingt nœuds neutres rendent donc l'image intacte. `renderer.selection()` calcule la sélection (couleurs prélevées, plages, débruitage, bords) et `grade()` relie les nœuds à la suite, en parallèle, en calque ou hors de la sélection précédente. Les instruments lisent des valeurs flottantes, pas l'image à 8 bits de l'écran. `src/app/lut.ts` sort une table .cube, `src/core/cdl.ts` des valeurs ASC CDL ; tous deux nomment ce que le format ne peut pas porter.
+
 ## Agents
 
 ACP pour les agents intégrés (Claude Code, Codex, OpenCode, Gemini CLI, Hermes, Goose, Cursor, Copilot, Qwen Code, Kimi, Vibe, ou toute commande ACP). Tout autre client MCP peut se brancher sur le serveur local ; l'adresse et le jeton sont dans la fenêtre de l'agent.
@@ -52,6 +56,8 @@ Une composition est une page HTML filmée image par image. `electron/comp-page.t
     CONTRECHAMP_GL=systeme node tests/engine.mjs  # idem avec le pilote OpenGL de la machine, en textures 16 bits
     node tests/export.mjs                       # le fichier exporté est-il exactement l’aperçu ?
     node tests/nodes.mjs                        # nœuds de compositing comparés à leurs formules
+    node tests/grade.mjs                        # chaque outil d’étalonnage comparé à sa formule
+    node tests/looks.mjs                        # étalonner à la souris, relire .cube et CDL ailleurs
     node tests/graph.mjs                        # composer dans l’application, puis exporter
     node tests/search.mjs                       # recherche de fichiers ; CONTRECHAMP_MODELS=<dossier> ajoute le contenu
     OPENMOTION=<dossier d'un projet> node tests/compositions.mjs  # compositions, charte, versions, archive
