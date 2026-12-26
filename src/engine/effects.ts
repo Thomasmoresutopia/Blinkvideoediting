@@ -3,7 +3,7 @@
 // Couleurs en linéaire (Rec.709 ou AP1 selon l'effet : ici AP1), alpha prémultiplié, uv (0,0) en haut à gauche.
 import type { ParamDef } from '../core/types'
 
-import { amt, an, b, c, e, f, gauss, main, pt, type Pass } from './define'
+import { amt, an, b, blur, c, e, f, gauss, main, pt, type Pass } from './define'
 
 export interface EffectDef { id: string; label: string; cat: string; doc: string; params: ParamDef[]; passes: Pass[]; stage?: 'pre' | 'post'; needs?: ('depth' | 'matte' | 'tracker')[]; kind?: 'effect' | 'generator' }
 
@@ -27,7 +27,7 @@ export const EFFECTS: EffectDef[] = [
     { scale: 0.5, glsl: main(`float t=radians(p_angle); o=vec4(S(uv-vec2(cos(t),sin(t))*p_distance*uPx/uRes*uScale).a);`) }, { scale: 0.5, glsl: gauss('x', 'p_blur*uPx*.5') }, { scale: 0.5, glsl: gauss('y', 'p_blur*uPx*.5') }, { glsl: main(`vec4 s=S(uv); float a=P(uv).r*p_opacity; o=s+vec4(p_color,1.)*a*(1.-s.a);`) }] },
 
   // ——— Flous et netteté
-  { id: 'blur', label: 'Flou gaussien', cat: 'Flou et netteté', doc: "Flou lisse. Avec un masque suivi : anonymiser un visage ou une plaque.", params: [f('radius', 'Rayon', 0, 120, 12, 'px')], passes: [{ glsl: gauss('x', 'p_radius*uPx*.6', 'S') }, { glsl: gauss('y', 'p_radius*uPx*.6') }] },
+  { id: 'blur', label: 'Flou gaussien', cat: 'Flou et netteté', doc: "Flou lisse. Avec un masque suivi : anonymiser un visage ou une plaque.", params: [f('radius', 'Rayon', 0, 120, 12, 'px')], passes: blur('radius', 0.6, 'S') },
   { id: 'directional-blur', label: 'Flou directionnel', cat: 'Flou et netteté', doc: 'Filé dans une direction.', params: [f('length', 'Longueur', 0, 300, 50, 'px'), an('angle', 'Angle', 0)], passes: [{ glsl: main(`vec2 d=vec2(cos(radians(p_angle)),sin(radians(p_angle)))*p_length*uPx/uRes; vec4 a=vec4(0.); float j=hash(gl_FragCoord.xy)-.5; for(int i=0;i<40;i++) a+=S(uv+d*((float(i)+j)/39.-.5)); o=a/40.;`) }] },
   { id: 'zoom-blur', label: 'Flou radial', cat: 'Flou et netteté', doc: "Filé de zoom depuis un centre.", params: [f('strength', 'Force', 0, 1, 0.25), pt('center', 'Centre', [0.5, 0.5])], passes: [{ glsl: main(`vec4 a=vec4(0.); float j=hash(gl_FragCoord.xy); for(int i=0;i<40;i++){float t=1.-p_strength*(float(i)+j)/40.; a+=S(p_center+(uv-p_center)*t);} o=a/40.;`) }] },
   { id: 'lens-blur', label: 'Flou de focale', cat: 'Flou et netteté', needs: ['depth'], doc: "Profondeur de champ optique avec bokeh. Lié à une carte de profondeur (estimate_depth), focus choisit la distance nette ; sans carte, tout devient flou.", params: [f('radius', 'Ouverture', 0, 60, 14, 'px'), f('focus', 'Mise au point (0 loin, 1 proche)', 0, 1, 0.8), f('range', 'Zone nette', 0, 1, 0.15), f('bokeh', 'Éclat du bokeh', 0, 1, 0.4)], passes: [{ glsl: main(`

@@ -126,6 +126,17 @@ W.wide = () => {
   let trou = 1, noir = 1, magenta = 0; for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) { const i = (y * w + x) * 4, a = al((x + 0.5) / w, (y + 0.5) / h); noir = Math.min(noir, k[i + 1]); if (a === 1) trou = Math.min(trou, d[i + 3]); else if (a > 0.02) magenta = Math.max(magenta, Math.min(d[i], d[i + 2]) - d[i + 1]) }
   return { trou, noir, magenta }
 }
+/** Le flou large, calculé en petit, contre la gaussienne exacte : un bord net au milieu d'une image, en nœud puis en effet. */
+W.blur = () => {
+  const w = 1920, h = 1080, edge = 961, pic: Pic = (u, v) => { const x = u * w > edge ? 0.9 : 0.1; return [x, x, x, 1] }, lin = (x: number) => x ** 2.4
+  const erf = (x: number) => { const t = 1 / (1 + 0.3275911 * Math.abs(x)), y = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x); return x < 0 ? -y : y }
+  return [6, 9.9, 10, 15, 19.9, 20, 33, 60, 110].map(radius => {
+    const s = radius * 0.6, [p, tl] = proj(w, h, [N('p', 'plan'), N('f', 'blur', { image: 'p' }, { radius }), N('o', 'sortie', { image: 'f' })]), n = shot(p, tl, 0, { m: pic, n: pic }).d
+    delete (tl.clips.a as any).graph; (tl.clips.a as any).fx = [{ id: 'f', type: 'blur', on: true, params: { radius } }]; const e = shot(p, tl, 0, { m: pic, n: pic }).d
+    let max = 0, ecart = 0; for (const y of [3, 540, 1077]) for (let x = 400; x < 1520; x++) { const i = (y * w + x) * 4, k = lin(0.1) + (lin(0.9) - lin(0.1)) * (0.5 + 0.5 * erf((x + 0.5 - edge) / s / Math.SQRT2)); max = Math.max(max, Math.abs(n[i + 1] - k)); ecart = Math.max(ecart, Math.abs(n[i + 1] - e[i + 1])) }
+    return [radius, +max.toFixed(5), +ecart.toFixed(5)]
+  })
+}
 /** Le dessous vu depuis un plan déplacé doit rester à sa place. */
 W.below = () => {
   const w = 160, h = 90, [p, tl] = proj(w, h, [N('b', 'below'), N('o', 'sortie', { image: 'b' })]); tl.clips.z = { id: 'z', kind: 'media', media: 'n', name: 'z', track: 'v1', start: 0, dur: 50, in: 1 } as any

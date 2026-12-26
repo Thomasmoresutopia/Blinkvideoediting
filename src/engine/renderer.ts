@@ -307,7 +307,9 @@ export class Renderer {
     if (d.needs?.includes('depth')) { const r = this.depthOf(p, tl, c, f), x = r && p.mattes[r.id]; if (r && x) { ref = r.M; depth = frames.get(needKey('matte', x.id, Math.min(Math.max(r.t, x.from), x.to - 0.5 / x.fps) - x.from, x.fps)) } }
     if (d.needs?.includes('matte') && !matte) return src
     let prev = src
+    const v = (id: string) => at(fx.params[id], lf, d.params.find(x => x.id === id)?.def) as number
     for (const ps of d.passes) {
+      if (ps.when && !ps.when(v)) continue
       const sc = ps.scale ?? 1, out = g.tex(src.w * sc, src.h * sc)
       g.use(effectSource(d.params, ps.glsl)).s('uSrc', src).s('uPrev', prev).f('uRes', out.w, out.h).f('uTime', toSec(tl, lf)).f('uFrame', lf).f('uDur', toSec(tl, c.dur)).f('uPx', out.h / 1080).f('uScale', 1).m('uTrack', track).m('uRef', ref).i('uHasDepth', depth ? 1 : 0)
       if (matte) g.s('uMatte', matte.tex); if (depth) g.s('uDepth', depth.tex)

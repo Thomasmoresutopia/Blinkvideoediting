@@ -11,6 +11,7 @@ const J = JSON.stringify, run = (k, ...a) => p.evaluate(([k, a]) => window[k](..
 { const r = await run('roto'); ok('rotoscopie de Bézier', Math.abs(r.aire - 1) < 0.002 && r.bord < 0.01 && r.adouciGauche > 0.99 && r.adouciDroite < 0.9 && r.flouMouvement > 6, J(r)) }
 { const r = await run('key'); ok('incrustation par différence d’écran', r.alpha < 0.012 && r.couleur < 0.01 && r.ecran < 0.03, J(r)) }
 { const r = await run('wide'); ok('sujet plus large que le remplissage', r.trou > 0.99 && r.noir > 0.1 && r.magenta < 0.001, J(r)) }
+{ const r = await run('blur'); ok('flou large exact', r.every(([, x, e]) => x < 0.004 && e < 1e-4), J(r)) }
 { const r = await run('below'); ok('pistes du dessous à leur place', r < 0.03, r) }
 { const r = await run('broken'); ok('graphes incomplets ou bouclés', r.every(x => x === 'ok'), J(r)) }
 await b.close(); process.exit(bad ? 1 : 0)

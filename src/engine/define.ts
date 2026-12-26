@@ -16,6 +16,17 @@ export const gauss = (dir: 'x' | 'y', r: string, src = 'P') => main(`
   float r=${r}; vec2 d=${dir === 'x' ? 'vec2(1.,0.)' : 'vec2(0.,1.)'}/uRes; if(r<.3){o=${src}(uv);return;}
   float st=max(1.,r*3./24.),w=0.; vec4 a=vec4(0.); for(int i=-24;i<=24;i++){float x=float(i)*st; float g=exp(-x*x/(2.*r*r)); a+=${src}(uv+d*x)*g; w+=g;} o=a/w;`)
 
+/** Flou gaussien dont l'écart type vaut `k` fois le réglage `id`, en pixels d'une image de 1080 lignes. Un rayon large se calcule au quart ou à la moitié de la définition, puis remonte par une spline : le même flou, à un pixel de moins de 0,4 % près, pour le vingtième du travail. */
+export const blur = (id: string, k: number, src = 'P'): Pass[] => {
+  const r = `p_${id}*uPx*${k}`, tiers: [number, number, number][] = [[0.25, 12, 1e9], [0.5, 6, 12]]
+  return [
+    ...tiers.flatMap(([scale, lo, hi]): Pass[] => { const when = (v: (id: string) => number) => v(id) * k >= lo && v(id) * k < hi, s = `sqrt(max(${r}*(${r})-.4,.01))`; return [
+      { scale, when, glsl: main(`vec2 h=.25/uRes; o=.25*(${src}(uv+h)+${src}(uv-h)+${src}(uv+vec2(h.x,-h.y))+${src}(uv+vec2(-h.x,h.y)));`) }, { scale, when, glsl: gauss('x', s) }, { scale, when, glsl: gauss('y', s) }] }),
+    { when: v => v(id) * k >= 6, glsl: main(`vec2 z=vec2(textureSize(uPrev,0)),q=uv*z-.5,i=floor(q),f=q-i,g=1.-f; vec2 w0=g*g*g/6.,w1=(4.-6.*f*f+3.*f*f*f)/6.,w3=f*f*f/6.,w2=1.-w0-w1-w3; vec2 a=w0+w1,c=w2+w3,l=(i-.5+w1/a)/z,m=(i+1.5+w3/c)/z; o=(P(l)*a.x+P(vec2(m.x,l.y))*c.x)*a.y+(P(vec2(l.x,m.y))*a.x+P(m)*c.x)*c.y;`) },
+    { when: v => v(id) * k < 6, glsl: gauss('x', r, src) }, { when: v => v(id) * k < 6, glsl: gauss('y', r) },
+  ]
+}
+
 const LUMAS = 'vec2 L4(vec2 u,vec2 h){return .25*(Q(u+h*vec2(.22,.22)).xy+Q(u+h*vec2(-.22,.22)).xy+Q(u+h*vec2(.22,-.22)).xy+Q(u-h*vec2(.22,.22)).xy);}\n'
 /** Flot optique symétrique entre deux images, du grossier au fin : v tel que A(x − v/2) = B(x + v/2). Q contient les deux luminances ; p_smooth règle la souplesse. */
 export const FLOW: Pass[] = [
