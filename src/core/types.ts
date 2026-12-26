@@ -67,9 +67,10 @@ export interface Shape {
   op?: 'add' | 'sub' | 'inter'
   /** Centre et demi-axes en coordonnées normalisées de l'image (0-1, origine en haut à gauche). */
   x?: Anim; y?: Anim; w?: Anim; h?: Anim; rot?: Anim
-  /** Sommets normalisés, avec poignées de Bézier facultatives. */
+  /** Sommets normalisés : [x, y], puis au besoin les poignées de Bézier entrante et sortante [dx, dy, dx, dy], puis l'adoucissement propre au point, en pixels pour 1080 lignes. */
   pts?: Anim<number[][]>
   soft?: Anim
+  opacity?: Anim
 }
 export interface Mask {
   shapes: Shape[]
@@ -80,6 +81,11 @@ export interface Mask {
   grow?: number
   feather?: number
 }
+
+/** Un nœud de composition. `in` : entrée → nœud branché. `mask` : contenu d'une rotoscopie, ou zone qui limite l'action du nœud. */
+export interface GraphNode { id: string; type: string; name?: string; on?: boolean; in: Record<string, string>; params: Record<string, Anim<any>>; mask?: Mask; mix?: Anim; /** Place dans le graphe. */ x?: number; y?: number }
+/** Composition par nœuds d'un plan, calculée avant ses effets et son étalonnage. Le nœud de type « sortie » en donne le résultat. */
+export interface Graph { on?: boolean; nodes: GraphNode[] }
 
 export interface Effect { id: string; type: string; on: boolean; params: Record<string, Anim<any>>; mask?: Mask; mix?: Anim }
 
@@ -156,6 +162,8 @@ export interface Clip {
   link?: string
   tf?: Transform
   blend?: Blend
+  /** Composition par nœuds. */
+  graph?: Graph
   fx?: Effect[]
   grade?: Grade
   mask?: Mask
@@ -188,7 +196,7 @@ export interface Timeline {
 export interface Matte { id: string; media: string; label: string; kind: 'object' | 'depth'; path: string; from: number; to: number; fps: number; width: number; height: number }
 export interface Tracker { id: string; media: string; label: string; from: number; fps: number; /** Homographies 3×3 (coordonnées normalisées) de l'image de référence vers chaque image. */ m: number[][]; ref: number; quality: number }
 export interface CustomShader { id: string; label: string; kind: 'effect' | 'generator' | 'transition'; glsl: string; params: ParamDef[]; doc?: string }
-export interface ParamDef { id: string; label: string; type: 'float' | 'color' | 'bool' | 'enum' | 'point' | 'angle' | 'text'; min?: number; max?: number; def: any; opts?: string[]; unit?: string }
+export interface ParamDef { id: string; label: string; type: 'float' | 'color' | 'bool' | 'enum' | 'point' | 'angle' | 'text' | 'media' | 'matte' | 'tracker'; min?: number; max?: number; def: any; opts?: string[]; unit?: string }
 export interface Look { id: string; name: string; grade: Grade }
 
 export interface Project {

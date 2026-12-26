@@ -2,7 +2,7 @@
 // Dans le GLSL : A(uv) plan sortant, B(uv) plan entrant, uT de 0 à 1, P(uv) passe précédente, Q(uv) passe gardée (`keep`), uI tour de la passe.
 // Couleurs en lumière linéaire, alpha prémultiplié, uv (0,0) en haut à gauche. À uT = 0 on ne voit que A, à uT = 1 que B.
 import type { ParamDef } from '../core/types'
-import { an, b, c, e, f, gauss, main, pt, type Pass } from './define'
+import { an, b, c, e, f, gauss, main, pt, FLOW, type Pass } from './define'
 
 /** `ease` : allure par défaut. `sharp` : la transition cache la coupe, elle n'a donc pas besoin de raccord de mouvement. */
 export interface TransitionDef { id: string; label: string; cat: string; doc: string; params: ParamDef[]; glsl: string; passes?: Pass[]; ease?: string }
@@ -35,7 +35,6 @@ const relief = (body: string, more = '') => `${more}vec4 F(vec2 uv){vec2 as=vec2
 void main(){vec2 d=1./uRes;o=(F(vUv+d*vec2(-.125,-.375))+F(vUv+d*vec2(.375,-.125))+F(vUv+d*vec2(.125,.375))+F(vUv+d*vec2(-.375,.125)))*.25;}`
 const smear = (n: number, body: string) => main(`float S=sin(uT*PI); vec4 a=vec4(0.); float j=hash(gl_FragCoord.xy); for(int n_=0;n_<${n};n_++){float x=(float(n_)+j)/${n}.-.5; ${body}} o=a/${n}.;`)
 const blur2 = (r: string): Pass[] => [{ glsl: gauss('x', r) }, { glsl: gauss('y', r) }]
-const LUMAS = 'vec2 L4(vec2 u,vec2 h){return .25*(Q(u+h*vec2(.22,.22)).xy+Q(u+h*vec2(-.22,.22)).xy+Q(u+h*vec2(.22,-.22)).xy+Q(u-h*vec2(.22,.22)).xy);}\n'
 const family = (cat: string, l: Omit<TransitionDef, 'cat'>[]): TransitionDef[] => l.map(d => ({ ...d, cat }))
 
 export const TRANSITIONS: TransitionDef[] = [
@@ -136,11 +135,7 @@ export const TRANSITIONS: TransitionDef[] = [
   ...family('Raccords invisibles', [
     { id: 'morph', label: 'Raccord lissé (morph)', doc: 'Répare une coupe dans le même plan (entretien, hésitation retirée) : le visage glisse d’une position à l’autre. Même cadre des deux côtés, 6 à 12 images.', params: [f('smooth', 'Souplesse', 0, 1, 0.5)], glsl: main(`o=P(uv);`), passes: [
       { scale: 0.25, glsl: main(`vec4 a=vec4(0.); for(int y=0;y<4;y++)for(int x=0;x<4;x++){vec2 d=(vec2(x,y)-1.5)*.25/uRes; vec4 p=A(uv+d),q=B(uv+d); a+=vec4(dot(toCode(p.rgb),LUM),dot(toCode(q.rgb),LUM),p.a,q.a);} o=a/16.;`), keep: true },
-      // Flot symétrique, du grossier au fin : v tel que A(x − v/2) = B(x + v/2).
-      ...[1 / 48, 1 / 48, 1 / 24, 1 / 24, 1 / 12, 1 / 12, 1 / 8].map((s, i): Pass => ({ scale: s, n: 3, glsl: LUMAS + main(`vec2 v0=vec2(0.); ${i ? '' : 'if(uI>0)'}{vec4 z=vec4(0.);float w=0.;for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){vec4 q=P(uv+vec2(x,y)/uRes);float k=(x==0?2.:1.)*(y==0?2.:1.)*(q.z+.02);z+=q*k;w+=k;}v0=z.xy/w;} vec2 h=1./uRes; float a11=0.,a12=0.,a22=0.,b1=0.,b2=0.; for(int y=-2;y<=2;y++)for(int x=-2;x<=2;x++){vec2 u=uv+vec2(x,y)*h*.8,p=u-v0*.5,q=u+v0*.5; float g=exp(-float(x*x+y*y)*.22); vec2 e1=vec2(h.x*.5,0.),e2=vec2(0.,h.y*.5); float gx=(L4(p+e1,h).x-L4(p-e1,h).x+L4(q+e1,h).y-L4(q-e1,h).y)*.5,gy=(L4(p+e2,h).x-L4(p-e2,h).x+L4(q+e2,h).y-L4(q-e2,h).y)*.5,d=L4(q,h).y-L4(p,h).x; a11+=g*gx*gx;a12+=g*gx*gy;a22+=g*gy*gy;b1+=g*gx*d;b2+=g*gy*d;} float l=mix(.0004,.006,p_smooth),D=(a11+l)*(a22+l)-a12*a12; vec2 dv=-vec2((a22+l)*b1-a12*b2,(a11+l)*b2-a12*b1)/D; float m=length(dv);if(m>1.)dv/=m; vec2 v=clamp(v0+dv*h,-.3,.3); o=vec4(v,min(1.,(a11+a22)*40.),1.);`) })),
-      // Ce qui n'a pas bougé reste en place : le décor n'est pas entraîné par le sujet.
-      { scale: 1 / 8, glsl: LUMAS + main(`vec2 h=1./uRes; vec3 v=P(uv).xyz; float m=0.,z=0.; for(int y=-2;y<=2;y++)for(int x=-2;x<=2;x++){vec2 u=uv+vec2(x,y)*h*.7; float g=exp(-float(x*x+y*y)*.25); m+=g*abs(L4(u+v.xy*.5,h).y-L4(u-v.xy*.5,h).x); vec2 s=L4(u,h).xy; z+=g*abs(s.y-s.x);} o=vec4(v.xy*smoothstep(.42,.62,(z+1e-4)/(z+m+2e-4)),v.z,1.);`) },
-      { scale: 1 / 8, glsl: gauss('x', '.5+p_smooth*1.6') }, { scale: 1 / 8, glsl: gauss('y', '.5+p_smooth*1.6') },
+      ...FLOW,
       { glsl: main(`vec2 v=P(uv).xy; float t=uT*uT*(3.-2.*uT); o=mix(A(uv-v*t),B(uv+v*(1.-t)),t);`) }] },
     { id: 'match', label: 'Raccord de forme', doc: 'Un élément du plan sortant se superpose à un élément du suivant (l’os et le vaisseau, l’œil et la lune) : donnez son point et sa taille dans chaque plan.', params: [pt('from', 'Point sortant', [0.5, 0.5]), pt('to', 'Point entrant', [0.5, 0.5]), f('size_from', 'Taille sortante', 0.02, 1, 0.3), f('size_to', 'Taille entrante', 0.02, 1, 0.3), f('rot', 'Rotation', -180, 180, 0, '°'), f('soft', 'Fondu', 0, 1, 0.35)], ease: 'douce', glsl: main(`vec2 as=vec2(uRes.x/uRes.y,1.); float r=p_size_to/max(p_size_from,.01),sa=pow(r,uT),sb=sa/r,w=max(p_soft*.5,.001),ta=-radians(p_rot)*uT,tb=radians(p_rot)*(1.-uT); vec2 q=(uv-mix(p_from,p_to,uT))*as; vec2 ua=p_from+mat2(cos(ta),sin(ta),-sin(ta),cos(ta))*q/sa/as,ub=p_to+mat2(cos(tb),sin(tb),-sin(tb),cos(tb))*q/sb/as; o=mix(A(mir(ua)),B(mir(ub)),smoothstep(.5-w,.5+w,uT));`) },
     { id: 'passing', label: 'Passage devant l’objectif', doc: 'Une silhouette floue traverse le cadre et cache la coupe : foule, mur, dos de comédien. Le faux plan-séquence.', params: [black, an('angle', 'Sens', 0), f('soft', 'Flou', 0.02, 0.6, 0.25)], glsl: main(`float t=radians(p_angle); vec2 d=vec2(cos(t),sin(t)); float x=dot(uv-.5,d)/(abs(d.x)+abs(d.y))+.5,y=dot(uv-.5,vec2(-d.y,d.x)),w=(noise(vec3(y*2.2,1.,uT))-.5)*.16,s=p_soft,L=1.1+s*2.; float hd=mix(-s,1.+L+s,uT)+w*step(1e-4,uT)*step(uT,.9999); float m=(1.-smoothstep(hd-s,hd,x))*smoothstep(hd-L-s,hd-L,x); vec4 q=uT<.5?A(uv):B(uv); float tx=.6+.8*fbm(vec3((uv-vec2(uT*2.,0.))*vec2(2.,5.),1.)); o=mix(q,vec4(p_color*tx,1.),m);`) },

@@ -1,7 +1,7 @@
 // Vocabulaire commun aux effets et aux transitions : réglages, passes, flou gaussien.
 import type { ParamDef } from '../core/types'
 
-export interface Pass { glsl: string; scale?: number; /** Répète la passe, uI donne le tour. */ n?: number; /** Garde le résultat : Q(uv) le relit dans toutes les passes suivantes. */ keep?: boolean }
+export interface Pass { glsl: string; scale?: number; /** Répète la passe, uI donne le tour. */ n?: number; /** Garde le résultat : Q(uv) le relit dans toutes les passes suivantes. */ keep?: boolean; /** Garde le résultat sous ce nom : les passes suivantes le lisent dans l'échantillonneur `u_<nom>`. */ tag?: string }
 
 export const f = (id: string, label: string, min: number, max: number, def: number, unit?: string): ParamDef => ({ id, label, type: 'float', min, max, def, unit })
 export const c = (id: string, label: string, def: string): ParamDef => ({ id, label, type: 'color', def })
@@ -15,3 +15,12 @@ export const main = (body: string) => `void main(){vec2 uv=vUv;${body}}`
 export const gauss = (dir: 'x' | 'y', r: string, src = 'P') => main(`
   float r=${r}; vec2 d=${dir === 'x' ? 'vec2(1.,0.)' : 'vec2(0.,1.)'}/uRes; if(r<.3){o=${src}(uv);return;}
   float st=max(1.,r*3./24.),w=0.; vec4 a=vec4(0.); for(int i=-24;i<=24;i++){float x=float(i)*st; float g=exp(-x*x/(2.*r*r)); a+=${src}(uv+d*x)*g; w+=g;} o=a/w;`)
+
+const LUMAS = 'vec2 L4(vec2 u,vec2 h){return .25*(Q(u+h*vec2(.22,.22)).xy+Q(u+h*vec2(-.22,.22)).xy+Q(u+h*vec2(.22,-.22)).xy+Q(u-h*vec2(.22,.22)).xy);}\n'
+/** Flot optique symétrique entre deux images, du grossier au fin : v tel que A(x − v/2) = B(x + v/2). Q contient les deux luminances ; p_smooth règle la souplesse. */
+export const FLOW: Pass[] = [
+  ...[1 / 48, 1 / 48, 1 / 24, 1 / 24, 1 / 12, 1 / 12, 1 / 8].map((s, i): Pass => ({ scale: s, n: 3, glsl: LUMAS + main(`vec2 v0=vec2(0.); ${i ? '' : 'if(uI>0)'}{vec4 z=vec4(0.);float w=0.;for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){vec4 q=P(uv+vec2(x,y)/uRes);float k=(x==0?2.:1.)*(y==0?2.:1.)*(q.z+.02);z+=q*k;w+=k;}v0=z.xy/w;} vec2 h=1./uRes; float a11=0.,a12=0.,a22=0.,b1=0.,b2=0.; for(int y=-2;y<=2;y++)for(int x=-2;x<=2;x++){vec2 u=uv+vec2(x,y)*h*.8,p=u-v0*.5,q=u+v0*.5; float g=exp(-float(x*x+y*y)*.22); vec2 e1=vec2(h.x*.5,0.),e2=vec2(0.,h.y*.5); float gx=(L4(p+e1,h).x-L4(p-e1,h).x+L4(q+e1,h).y-L4(q-e1,h).y)*.5,gy=(L4(p+e2,h).x-L4(p-e2,h).x+L4(q+e2,h).y-L4(q-e2,h).y)*.5,d=L4(q,h).y-L4(p,h).x; a11+=g*gx*gx;a12+=g*gx*gy;a22+=g*gy*gy;b1+=g*gx*d;b2+=g*gy*d;} float l=mix(.0004,.006,p_smooth),D=(a11+l)*(a22+l)-a12*a12; vec2 dv=-vec2((a22+l)*b1-a12*b2,(a11+l)*b2-a12*b1)/D; float m=length(dv);if(m>1.)dv/=m; vec2 v=clamp(v0+dv*h,-.3,.3); o=vec4(v,min(1.,(a11+a22)*40.),1.);`) })),
+  // Ce qui n'a pas bougé reste en place : le décor n'est pas entraîné par le sujet.
+  { scale: 1 / 8, glsl: LUMAS + main(`vec2 h=1./uRes; vec3 v=P(uv).xyz; float m=0.,z=0.; for(int y=-2;y<=2;y++)for(int x=-2;x<=2;x++){vec2 u=uv+vec2(x,y)*h*.7; float g=exp(-float(x*x+y*y)*.25); m+=g*abs(L4(u+v.xy*.5,h).y-L4(u-v.xy*.5,h).x); vec2 s=L4(u,h).xy; z+=g*abs(s.y-s.x);} o=vec4(v.xy*smoothstep(.42,.62,(z+1e-4)/(z+m+2e-4)),v.z,1.);`) },
+  { scale: 1 / 8, glsl: gauss('x', '.5+p_smooth*1.6') }, { scale: 1 / 8, glsl: gauss('y', '.5+p_smooth*1.6') },
+]

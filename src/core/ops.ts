@@ -59,7 +59,7 @@ const shiftKeys = (o: any, d: number): any => {
   for (const v of Object.values(o)) shiftKeys(v, d)
   return o
 }
-const animated = (c: Clip) => [c.tf, c.fx, c.grade, c.mask, c.title, c.gen, c.audio]
+const animated = (c: Clip) => [c.tf, c.fx, c.grade, c.mask, c.title, c.gen, c.audio, c.graph]
 
 /** Coupe un plan à l'image f (timeline). Les images clés sont conservées des deux côtés. */
 export function splitClip(tl: Timeline, c: Clip, f: number, link?: string): Clip | null {

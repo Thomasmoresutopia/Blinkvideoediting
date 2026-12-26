@@ -65,6 +65,8 @@ export class GL {
   endFrame() { this.free(...this.live); let n = 0; for (const l of this.pool.values()) n += l.length; if (n > 60) { for (const l of this.pool.values()) while (l.length > 2) this.drop(l.pop()!); if (this.pool.size > 24) { for (const [k, l] of [...this.pool].slice(0, 8)) { l.forEach(t => this.drop(t)); this.pool.delete(k) } } } }
   /** Garde une texture d'une image à l'autre : c'est à l'appelant de la rendre avec `drop`. */
   keep(t: Tex) { this.live.delete(t); return t }
+  /** Rend une texture gardée par `keep` à la réserve. */
+  adopt(t: Tex) { this.live.add(t); this.free(t) }
   drop(t: Tex) { this.gl.deleteTexture(t.t); if (t.fbo) this.gl.deleteFramebuffer(t.fbo) }
   use(frag: string) { this.cur = this.compile(frag); this.gl.useProgram(this.cur.p); this.unit = 0; return this }
   loc(n: string) { let l = this.cur.u.get(n); if (l === undefined) { l = this.gl.getUniformLocation(this.cur.p, n); this.cur.u.set(n, l) } return l }
