@@ -1,6 +1,7 @@
 // Essais du compositing par nœuds : calculs comparés à des références écrites à part, mémoire, enchaînements, temps.
 import { Renderer } from '../src/engine/renderer'
 import { allNodes, MERGE, nodeDef, NODES } from '../src/engine/nodes'
+import * as SH from '../src/engine/shaders'
 import type { Graph, GraphNode, Project, Timeline } from '../src/core/types'
 const W = window as any, R = new Renderer(document.createElement('canvas')), g = R.gl, gl = g.gl; g.depth = 'f32'
 const texF = (d: Float32Array, w: number, h: number, r = R) => { const l = r.gl.gl, t = l.createTexture()!; l.bindTexture(l.TEXTURE_2D, t); l.texImage2D(l.TEXTURE_2D, 0, l.RGBA32F, w, h, 0, l.RGBA, l.FLOAT, d); r.gl.params(l.LINEAR); return t }
@@ -23,6 +24,12 @@ const far = (a: Float32Array, b: Float32Array) => { let m = 0; for (let i = 0; i
 const rnd: Pic = (u, v, f) => { const h = (n: number) => { const s = Math.sin(u * 127.1 + v * 311.7 + n * 74.7 + f * 3.3) * 43758.5453; return s - Math.floor(s) }; const a = v < 0.2 ? 0 : v > 0.8 ? 1 : h(9); return [h(1) * a, h(2) * a, h(3) * a, a] }
 const photo: Pic = (u, v, f) => { const q = u + f * 0.01, a = 1, s = (x: number) => 0.5 + 0.5 * Math.sin(x); return [0.1 + 0.8 * s(q * 21 + v * 5), 0.1 + 0.7 * s(v * 17 - q * 4), 0.1 + 0.6 * s((q + v) * 11), a] }
 
+/** Une texture recyclée, encore posée sur une unité, reçoit un masque : la passe doit se dessiner et non garder l'ancienne image. */
+W.stale = () => {
+  const a = g.tex(16, 16), b = g.tex(16, 16), I = [1, 0, 0, 0, 1, 0, 0, 0, 1]; while (gl.getError()); g.clear(a, [1, 1, 1, 1]); const out: any = {}
+  for (const type of [0, 1, 3]) { g.clear(a, [1, 1, 1, 1]); g.use(SH.BLUR).s('uTex', a).f('uD', 0, 0).f('uR', 1).i('uInv', 0).draw(b); g.use(SH.MASK_SHAPE).i('uType', type).i('uOp', 0).i('uFirst', 1).f('uBox', 0.5, 0.5, 0.2, 0.2).f('uRot', 0).f('uSoft', 0.01).f('uAsp', 1).f('uOpa', type === 3 ? 0 : 1).m('uInv', I).draw(a); out[type] = pix(a)[0] }
+  g.free(a, b); return { coins: out, erreur: gl.getError() }
+}
 /** Chaque nœud se calcule, sans valeur folle, et change l'image quand il le doit. */
 W.every = () => {
   const bad: string[] = [], w = 160, h = 90, extra: any = { transform: { rot: 12, scale: 0.8 }, pin: { tl: [0.1, 0.1], tr: [0.9, 0.2] }, crop: { left: 0.2 }, grade: { gain: 1.4 }, 'color-correct': { exposure: 1, hue: 20 }, clamp: { max: 0.3 }, 'time-offset': { offset: 3 }, hold: { frame: 8 }, 'matte-clean': { black: 0.3, grow: 3, blur: 4 }, shuffle: { r: 'b' }, expr: { r: 'g*2', a: 'smoothstep(0.1,0.4,r)' }, switch: { which: 1.5 }, 'edge-extend': { core: 0.9 }, 'light-wrap': { amount: 2 }, roto: {}, 'edge-blur': { radius: 40, width: 40 } }
@@ -110,6 +117,14 @@ W.key = () => {
   const d = shot(p, tl, 0, { m: pic, n: fgp }).d, plate = shot(p, tl, 0, { m: pic, n: clean }, 'c').d, truth = shot(p, tl, 0, { m: pic, n: clean }, 'q').d, F = shot(p, tl, 0, { m: pic, n: fgp }, 'q').d
   let ea = 0, ec = 0, ep = 0, worst = 0, n = 0, where: any; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (y * w + x) * 4, a = alpha((x + 0.5) / w, (y + 0.5) / h); ea += Math.abs(d[i + 3] - a); if (Math.abs(d[i + 3] - a) > worst) { worst = Math.abs(d[i + 3] - a); where = [x, y, a, d[i + 3], fg((x + 0.5) / w, (y + 0.5) / h), grn((x + 0.5) / w, (y + 0.5) / h)] } ec += Math.abs(d[i] - F[i] * a) + Math.abs(d[i + 1] - F[i + 1] * a) + Math.abs(d[i + 2] - F[i + 2] * a); ep += Math.abs(plate[i + 1] - truth[i + 1]) / truth[i + 1]; n++ }
   return { alpha: ea / n, pire: worst, where, couleur: ec / n / 3, ecran: ep / n }
+}
+/** Sujet gris-vert presque aussi large que l'image, au bord très flou : aucun trou au milieu, aucun liseré magenta. */
+W.wide = () => {
+  const w = 1920, h = 804, code = (x: number) => x ** (1 / 2.4), al = (u: number, v: number) => Math.min(1, Math.max(0, (0.72 - Math.hypot((u - 0.5) * 1.6, (v - 0.8) * 0.8)) / 0.08)), F = [0.05, 0.062, 0.05], K = [0.08, 0.42, 0.12]
+  const pic: Pic = (u, v) => { const a = al(u, v); return [0, 1, 2].map(i => code(F[i] * a + K[i] * (1 - a))).concat(1) as any }
+  const [p, tl] = proj(w, h, [N('p', 'plan'), N('c', 'clean-plate', { image: 'p' }), N('x', 'screen-key', { image: 'p', A: 'c' }), N('o', 'sortie', { image: 'x' })]), d = shot(p, tl, 0, { m: pic, n: pic }).d, k = shot(p, tl, 0, { m: pic, n: pic }, 'c').d
+  let trou = 1, noir = 1, magenta = 0; for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) { const i = (y * w + x) * 4, a = al((x + 0.5) / w, (y + 0.5) / h); noir = Math.min(noir, k[i + 1]); if (a === 1) trou = Math.min(trou, d[i + 3]); else if (a > 0.02) magenta = Math.max(magenta, Math.min(d[i], d[i + 2]) - d[i + 1]) }
+  return { trou, noir, magenta }
 }
 /** Le dessous vu depuis un plan déplacé doit rester à sa place. */
 W.below = () => {

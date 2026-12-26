@@ -128,9 +128,15 @@ export class Player {
   }
   private stop() { cancelAnimationFrame(this.raf); this.audio.stop(); this.draw() }
 
+  /** Attend la copie de travail des rushes en préparation : une image noire tromperait l'agent et fausserait les mesures. */
+  private async prepared(p: Project, ns: Need[]): Promise<Project> {
+    const ids = [...new Set(ns.filter(n => n.kind === 'media' && !p.media[n.id]?.proxy).map(n => n.id))], late = () => ids.map(id => get().project.media[id]).filter(m => m && !m.proxy && m.status === 'pending'), end = Date.now() + 90000
+    for (let l = late(); l.length; l = late()) { if (Date.now() > end) throw new Error(`${l.map(m => `« ${m.name} »`).join(', ')} : la copie de travail est encore en préparation. Réessaie dans un instant.`); await new Promise(r => setTimeout(r, 200)) }
+    return ids.length ? { ...p, media: { ...p.media, ...Object.fromEntries(ids.map(id => [id, get().project.media[id] ?? p.media[id]]).filter(x => x[1])) } } : p
+  }
   /** Rend une image quelconque sans toucher à l'affichage (regards de l'agent, vignettes, mesures). */
-  async grab(p: Project, tl: Timeline, f: number, o: RenderOpts & { width?: number; view?: number } = {}): Promise<{ data: Uint8Array; w: number; h: number }> {
-    await needLuts(p); const ns = this.R.needs(p, tl, f, o); await this.ask(p, ns, true); const { map } = this.frames(p, ns, true), scale = Math.min(1, (o.width ?? 960) / tl.width), g = this.R.gl
+  async grab(p: Project, tl: Timeline, f: number, o: RenderOpts & { width?: number; view?: number; now?: boolean } = {}): Promise<{ data: Uint8Array; w: number; h: number }> {
+    await needLuts(p); const ns = this.R.needs(p, tl, f, o); if (!o.now) p = await this.prepared(p, ns); await this.ask(p, ns, true); const { map } = this.frames(p, ns, true), scale = Math.min(1, (o.width ?? 960) / tl.width), g = this.R.gl
     const out = this.R.output(tl, this.R.render(p, tl, f, map, { ...o, scale }), 'u8', { preview: true, view: o.view })!, data = this.R.read(out), r = { data, w: out.w, h: out.h }; g.endFrame(); return r
   }
   /** Couleurs qui arrivent à un nœud d'étalonnage, aux points donnés (coordonnées du plan), dans l'espace de ce nœud. */
@@ -145,7 +151,7 @@ export class Player {
   measure(w = 480): { data: Float32Array; w: number; h: number } | null { if (!this.last) return null; const { p, f } = this.last, tl = active(p); const { map } = this.frames(p, this.R.needs(p, tl, f), true), g = this.R.gl, d = g.depth; g.depth = 'f32'; try { const out = this.R.output(tl, this.R.render(p, tl, f, map, { scale: Math.min(1, w / tl.width) }), 'f32')!; return { data: this.R.readF(out), w: out.w, h: out.h } } finally { g.depth = d; g.endFrame() } }
   /** Mesure l'image affichée, en petit. */
   sample(w = 480): { data: Uint8Array; w: number; h: number } | null { if (!this.last) return null; const { p, f } = this.last, tl = active(p); const { map } = this.frames(p, this.R.needs(p, tl, f), true); const out = this.R.output(tl, this.R.render(p, tl, f, map, { scale: Math.min(1, w / tl.width) }), 'u8', { preview: true })!; const r = { data: this.R.read(out), w: out.w, h: out.h }; this.R.gl.endFrame(); return r }
-  thumb = async (p: Project, tl: Timeline, f: number, width = 160) => { const r = await this.grab(p, tl, f, { width }); return new ImageData(new Uint8ClampedArray(r.data.buffer as ArrayBuffer), r.w, r.h) }
+  thumb = async (p: Project, tl: Timeline, f: number, width = 160) => { const r = await this.grab(p, tl, f, { width, now: true }); return new ImageData(new Uint8ClampedArray(r.data.buffer as ArrayBuffer), r.w, r.h) }
 }
 
 /** Son de la timeline, programmé par blocs depuis le PCM préparé. */

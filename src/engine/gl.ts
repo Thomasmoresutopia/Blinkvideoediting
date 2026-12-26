@@ -12,6 +12,7 @@ export class GL {
   private live = new Set<Tex>()
   private cur!: { p: WebGLProgram; u: Map<string, WebGLUniformLocation | null> }
   private unit = 0
+  private bound: unknown[] = []; private none?: WebGLTexture
   maxTex: number
   /** Textures entières normalisées sur 16 bits, quand la carte sait y dessiner. */
   n16: EXT_texture_norm16 | null = null
@@ -77,9 +78,11 @@ export class GL {
   m(n: string, v: number[]) { const l = this.loc(n); if (l) this.gl.uniformMatrix3fv(l, true, v); return this }
   s(n: string, t: Tex | WebGLTexture | null, target: number = this.gl.TEXTURE_2D) {
     const l = this.loc(n); if (!l) return this
-    const gl = this.gl; gl.activeTexture(gl.TEXTURE0 + this.unit); gl.bindTexture(target, t && 't' in (t as any) ? (t as Tex).t : t as WebGLTexture); gl.uniform1i(l, this.unit++); return this
+    const gl = this.gl; gl.activeTexture(gl.TEXTURE0 + this.unit); const x = t && 't' in (t as any) ? (t as Tex).t : t as WebGLTexture; gl.bindTexture(target, x); if (target === gl.TEXTURE_2D) this.bound[this.unit] = x; gl.uniform1i(l, this.unit++); return this
   }
   draw(to: Tex | null, w?: number, h?: number) {
+    // Une texture recyclée peut être restée sur une unité que le programme déclare sans s'en servir. WebGL refuserait alors le dessin et la passe garderait une image périmée.
+    if (to) for (let u = 0; u < this.bound.length; u++) if (this.bound[u] === to.t) { this.none ??= this.scratch(); this.gl.activeTexture(this.gl.TEXTURE0 + u); this.gl.bindTexture(this.gl.TEXTURE_2D, this.none); this.bound[u] = this.none }
     const gl = this.gl; gl.bindFramebuffer(gl.FRAMEBUFFER, to?.fbo ?? null); gl.viewport(0, 0, to?.w ?? w ?? gl.drawingBufferWidth, to?.h ?? h ?? gl.drawingBufferHeight)
     gl.drawArrays(gl.TRIANGLES, 0, 3); return to!
   }

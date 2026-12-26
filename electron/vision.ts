@@ -7,7 +7,7 @@ import type { Media } from '../src/core/types'
 import { app3, inv3, mul3 } from '../src/core/util'
 import { ffmpegPath, mediaReader, probe, rat } from './ffmpeg'
 import SAMC from './sam-constants.json'
-import { RegionTracker, toImg, type Model } from './track'
+import { PatternTracker, RegionTracker, contrast, toImg, type Model } from './track'
 
 const HF = 'https://huggingface.co/'
 export const MODELS: Record<string, { label: string; files: Record<string, string>; mb: number; licence: string }> = {
@@ -148,15 +148,22 @@ export function inside(s?: RegionSpec) {
   if (s.type === 'poly') { const p = s.pts!; return (x: number, y: number) => { let c = false; for (let i = 0, j = p.length - 1; i < p.length; j = i++) if ((p[i][1] > y) !== (p[j][1] > y) && x < (p[j][0] - p[i][0]) * (y - p[i][1]) / (p[j][1] - p[i][1]) + p[i][0]) c = !c; return c } }
   const { x: X = 0.5, y: Y = 0.5, w: W = 0.1, h: H = 0.1 } = s; return s.type === 'rect' ? (x: number, y: number) => Math.abs(x - X) <= W && Math.abs(y - Y) <= H : (x: number, y: number) => ((x - X) / W) ** 2 + ((y - Y) / H) ** 2 <= 1
 }
-export async function track(m: Media, r: Range, ref: number, model: Model, region: RegionSpec | undefined, onP: P, signal?: AbortSignal, exclude?: (i: number) => ((x: number, y: number) => boolean) | undefined) {
-  const [a, b] = frames(m, r), k = Math.min(1, 800 / Math.max(m.width, m.height)), w = even(m.width * k), h = even(m.height * k), rd = mediaReader(m, (await probe(m.path)).video!.pix, { w, h, fmt: 'gray' }), R = Math.min(b - 1, Math.max(a, Math.round(ref * m.fps))), H: number[][] = new Array(b - a); let q = 0, lost = -1, n = 0
+/** Rectangle qui contient la zone à suivre. */
+const box = (s: RegionSpec) => s.type === 'poly' ? [Math.min(...s.pts!.map(p => p[0])), Math.min(...s.pts!.map(p => p[1])), Math.max(...s.pts!.map(p => p[0])), Math.max(...s.pts!.map(p => p[1]))] : [(s.x ?? 0.5) - (s.w ?? 0.1), (s.y ?? 0.5) - (s.h ?? 0.1), (s.x ?? 0.5) + (s.w ?? 0.1), (s.y ?? 0.5) + (s.h ?? 0.1)]
+export async function track(m: Media, r: Range, ref: number, model: Model, region: RegionSpec | undefined, onP: P, signal?: AbortSignal) {
+  // Une petite zone se suit dans une image plus grande, pour garder assez de pixels sur le motif.
+  const [a, b] = frames(m, r), B = region && box(region), L = Math.max(m.width, m.height), side = B ? Math.max((B[2] - B[0]) * m.width, (B[3] - B[1]) * m.height) / L : 1, k = Math.min(1, Math.min(1920, Math.max(800, 48 / side)) / L), w = even(m.width * k), h = even(m.height * k), rd = mediaReader(m, (await probe(m.path)).video!.pix, { w, h, fmt: 'rgb24' }), R = Math.min(b - 1, Math.max(a, Math.round(ref * m.fps))), H: number[][] = new Array(b - a); let q = 0, lost = -1, n = 0
   const go = async (dir: 1 | -1) => {
-    const t = new RegionTracker(model, inside(region)); const pts = t.start(toImg((await rd.frame(R))!, w, h)); if (pts < 4) throw new Error('Trop peu de détails à suivre ici : choisissez une zone plus contrastée ou plus large.'); H[R - a] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
-    const one = (i: number, d: Uint8Array) => { if (signal?.aborted) throw new Error('Annulé'); H[i - a] = t.step(toImg(d, w, h)); q += t.quality; n++; if (t.lost === 3 && lost < 0) lost = i - 3; onP(n / (b - a), `Suivi ${n}/${b - a}`) }
+    const first = Uint8Array.from((await rd.frame(R))!), gray = contrast(first, w, h, inside(region)), im = gray(first); let t: RegionTracker | PatternTracker = new RegionTracker(model, inside(region))
+    if (t.start(im) < (model === 'translation' ? 12 : 4)) {
+      const p = B && side < 0.35 ? new PatternTracker([(B[0] + B[2]) / 2 * w - 0.5, (B[1] + B[3]) / 2 * h - 0.5], (B[2] - B[0]) / 2 * w, (B[3] - B[1]) / 2 * h) : undefined
+      if (p?.start(im)) t = p; else throw new Error('Trop peu de détails à suivre ici : choisissez une zone plus contrastée ou plus large, ou un seul repère serré avec model position.')
+    }
+    H[R - a] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+    const one = (i: number, d: Uint8Array) => { if (signal?.aborted) throw new Error('Annulé'); H[i - a] = t.step(gray(d)); q += t.quality; n++; if (t.lost === 3 && lost < 0) lost = i - 3; onP(n / (b - a), `Suivi ${n}/${b - a}`) }
     if (dir > 0) for (let i = R + 1; i < b; i++) one(i, (await rd.frame(i))!)
     else for (let hi = R; hi > a;) { const lo = Math.max(a, hi - 24), blk: Uint8Array[] = []; for (let i = lo; i < hi; i++) blk.push(Uint8Array.from((await rd.frame(i))!)); for (let i = hi - 1; i >= lo; i--) one(i, blk[i - lo]); hi = lo }
   }
-  void exclude
   try { await go(1); if (R > a) await go(-1) } finally { rd.close() }
   return { from: a / m.fps, fps: m.fps, m: H, ref: R - a, quality: +(n ? q / n : 1).toFixed(3), lostAt: lost < 0 ? undefined : lost / m.fps }
 }

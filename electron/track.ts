@@ -91,3 +91,43 @@ export class RegionTracker {
   }
   private norm(S: number[]) { const N = mul3(inv3(S), mul3(this.H, S)); return N.map(v => v / N[8]) }
 }
+
+/** Couche de gris la plus utile au suivi d'une zone : la direction de couleur qui y varie le plus, étirée. Un repère rouge sur fond vert a la même luminance que lui, et disparaîtrait d'un gris ordinaire. */
+export function contrast(rgb: Uint8Array, w: number, h: number, inside?: (x: number, y: number) => boolean): (rgb: Uint8Array) => Img {
+  const luma = [0.2126, 0.7152, 0.0722]; let v = luma, mean = [0, 0, 0], gain = 1
+  if (inside) {
+    const C = [0, 0, 0, 0, 0, 0], idx: number[] = []; let n = 0; const S = 2
+    for (let y = S; y < h - S; y++) for (let x = S; x < w - S; x++) { if (!inside((x + 0.5) / w, (y + 0.5) / h)) continue; const i = (y * w + x) * 3; idx.push(i); n++; for (let c = 0; c < 3; c++) mean[c] += rgb[i + c]; for (const o of [S * 3, S * w * 3]) { const a = rgb[i + o] - rgb[i - o], b = rgb[i + o + 1] - rgb[i - o + 1], c = rgb[i + o + 2] - rgb[i - o + 2]; C[0] += a * a; C[1] += a * b; C[2] += a * c; C[3] += b * b; C[4] += b * c; C[5] += c * c } }
+    if (n > 8) {
+      mean = mean.map(q => q / n); let u = luma; for (let k = 0; k < 40; k++) { const a = [C[0] * u[0] + C[1] * u[1] + C[2] * u[2], C[1] * u[0] + C[3] * u[1] + C[4] * u[2], C[2] * u[0] + C[4] * u[1] + C[5] * u[2]], l = Math.hypot(...a); if (l < 1e-6) break; u = a.map(q => q / l) }
+      v = u; const d = Float32Array.from(idx, i => Math.abs((rgb[i] - mean[0]) * v[0] + (rgb[i + 1] - mean[1]) * v[1] + (rgb[i + 2] - mean[2]) * v[2])).sort(); gain = Math.min(4, Math.max(1, 90 / Math.max(1, d[Math.floor(d.length * 0.99)])))
+    } else mean = [0, 0, 0]
+  }
+  return q => { const d = new Float32Array(w * h); for (let i = 0, j = 0; i < d.length; i++, j += 3) d[i] = ((q[j] - mean[0]) * v[0] + (q[j + 1] - mean[1]) * v[1] + (q[j + 2] - mean[2]) * v[2]) * gain + (inside ? 128 : 0); return { w, h, d } }
+}
+/** Ressemblance de deux fenêtres, de -1 à 1, sans tenir compte de la lumière ni du contraste. */
+function likeness(A: Img, a: Pt, B: Img, b: Pt, rx: number, ry: number, st = 1) {
+  let n = 0, sa = 0, sb = 0, aa = 0, bb = 0, ab = 0; for (let j = -ry; j <= ry; j += st) for (let i = -rx; i <= rx; i += st) { const p = samp(A, a[0] + i, a[1] + j), q = samp(B, b[0] + i, b[1] + j); n++; sa += p; sb += q; aa += p * p; bb += q * q; ab += p * q }
+  const va = aa - sa * sa / n, vb = bb - sb * sb / n; return va < n || vb < n * 0.2 ? 0 : (ab - sa * sb / n) / Math.sqrt(va * vb)
+}
+/** Variance d'une fenêtre. */
+function spread(A: Img, a: Pt, rx: number, ry: number) { let n = 0, m = 0, q = 0; for (let j = -ry; j <= ry; j++) for (let i = -rx; i <= rx; i++) { const v = samp(A, a[0] + i, a[1] + j); n++; m += v; q += v * v } return q / n - (m / n) ** 2 }
+/** Suit un seul motif, comme un repère collé sur un fond vert : recherche alentour puis calage plus fin que le pixel, toujours sur l'image de départ pour ne pas dériver. */
+export class PatternTracker {
+  private ref!: Img[]; private last!: Img[]; private lastAt: Pt; private v: Pt = [0, 0]; private at: Pt; lost = 0; quality = 1
+  constructor(private c: Pt, private rx: number, private ry: number) { this.at = this.lastAt = c }
+  /** Vrai si le motif se distingue assez de ce qui l'entoure. */
+  start(a: Img) { this.ref = this.last = pyramid(a); const { c, rx, ry } = this; let far = -1; for (const [x, y] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) far = Math.max(far, likeness(a, c, a, [c[0] + x * rx * 0.7, c[1] + y * ry * 0.7], rx, ry)); 
+    // Le grain disparaît quand on réduit l'image, un vrai motif reste.
+    const l = Math.min(rx, ry) >= 8 && this.ref.length > 2 ? 2 : 1, s = 1 / (1 << l), keep = spread(this.ref[l], [(c[0] + 0.5) * s - 0.5, (c[1] + 0.5) * s - 0.5], rx * s, ry * s) / Math.max(1e-6, spread(this.ref[0], c, rx, ry))
+    return far > -1 && far < 0.96 && keep > (l === 2 ? 0.25 : 0.6) }
+  step(a: Img): number[] {
+    const cur = pyramid(a), { c, rx, ry } = this, g: Pt = [this.at[0] + this.v[0], this.at[1] + this.v[1]]; let l = 0; while (l < cur.length - 1 && Math.min(rx, ry) / (1 << (l + 1)) >= 4) l++
+    const s = 1 / (1 << l), T: Pt = [(c[0] + 0.5) * s - 0.5, (c[1] + 0.5) * s - 0.5], G: Pt = [(g[0] + 0.5) * s - 0.5, (g[1] + 0.5) * s - 0.5], X = Math.max(2, rx * s), Y = Math.max(2, ry * s), D = Math.ceil(Math.max(6, Math.max(X, Y) * 1.5)); let best = -2, bp = G
+    for (let j = -D; j <= D; j++) for (let i = -D; i <= D; i++) { const q: Pt = [G[0] + i, G[1] + j]; if (q[0] < 0 || q[1] < 0 || q[0] > cur[l].w - 1 || q[1] > cur[l].h - 1) continue; const z = likeness(this.ref[l], T, cur[l], q, X, Y) - 0.02 * Math.hypot(i, j) / D; if (z > best) { best = z; bp = q } }
+    const near: Pt = [(bp[0] + 0.5) / s - 0.5, (bp[1] + 0.5) / s - 0.5], R = Math.min(24, Math.max(5, Math.round(Math.max(rx, ry)))), lv = Math.min(2, l + 1), st = Math.max(1, Math.round(Math.max(rx, ry) / 16)); let p = near, q = likeness(this.ref[0], c, cur[0], near, rx, ry, st)
+    for (const [A, o] of [[this.ref, c], [this.last, this.lastAt]] as const) { const f = lk(A.slice(0, lv), cur.slice(0, lv), o, near, R); if (!f || Math.hypot(f.p[0] - near[0], f.p[1] - near[1]) > Math.max(rx, ry)) continue; const z = likeness(this.ref[0], c, cur[0], f.p, rx, ry, st); if (z > q + (A === this.ref ? 0 : 0.03)) { q = z; p = f.p } }
+    if (q > 0.5) { this.v = this.lost ? [0, 0] : [p[0] - this.at[0], p[1] - this.at[1]]; this.at = p; this.lost = 0; this.last = cur; this.lastAt = p } else { this.lost++; this.v = [0, 0] }
+    this.quality = Math.max(0, q); return [1, 0, (this.at[0] - c[0]) / a.w, 0, 1, (this.at[1] - c[1]) / a.h, 0, 0, 1]
+  }
+}
