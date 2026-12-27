@@ -13,7 +13,7 @@ Montage, étalonnage et effets visuels pilotés à la voix par l'agent IA de vot
 
 | Dossier | Rôle |
 |---|---|
-| `src/core` | Modèle de projet, 49 commandes, opérations de montage, échanges FCPXML / EDL / OTIO / SRT |
+| `src/core` | Modèle de projet, 58 commandes, opérations de montage, échanges FCPXML / XML de Premiere / EDL / OTIO / SRT |
 | `src/engine` | Rendu WebGL2 en flottants, ACEScg linéaire : couleur, effets, transitions, titres |
 | `src/audio` | Graphe de mixage et mesure de sonie BS.1770 |
 | `src/agent` | Outils donnés à l'agent, tours de dialogue |
@@ -46,6 +46,12 @@ ACP pour les agents intégrés (Claude Code, Codex, OpenCode, Gemini CLI, Hermes
 
 `electron/library.ts` tient l'index (SQLite sur disque, colonnes typées en mémoire) et `electron/library-worker.ts` le fait vivre dans son propre processus : parcours, surveillance, analyse de fond. Le texte se balaie dans un seul tampon (`src/core/search.ts`), les vecteurs d'image et de son en WebAssembly SIMD (`src/core/vectors.ts`, module fabriqué par `node build/dot.mjs`). Rien n'est parcouru avant l'accord de l'utilisateur, et rien ne quitte la machine.
 
+## Son à part, plusieurs caméras, livraison
+
+`electron/sync.ts` cale deux enregistrements d'une même scène à l'oreille : enveloppe d'abord, puis corrélation fine, décalage et dérive d'horloge compris, et un score qui préfère se taire. `src/core/post.ts` en tire les scènes à plusieurs caméras, `src/voice/record.ts` les prises de voix. `src/core/conform.ts` relit un montage fait ailleurs ; un rush absent garde sa place.
+
+`electron/dcp.ts` écrit la copie cinéma sans outil extérieur : images JPEG 2000 de FFmpeg, son 24 bits, deux fichiers MXF, listes et empreintes. Le générique (`src/core/credits.ts`) avance d'un nombre entier de pixels par image.
+
 ## Compositions animées
 
 Une composition est une page HTML filmée image par image. `electron/comp-page.ts` remplace l'horloge de la page (dates, minuteries, animations CSS, WAAPI, GSAP, anime.js, vidéos), `electron/comp.ts` la fait avancer et écrit un fichier avec transparence, que le reste de l'application monte comme un rush. La page n'a pas accès au réseau. `src/app/comps.ts` refait le rendu quand le code, un réglage ou la charte change. Les projets OpenMotion et HyperFrames s'importent en ZIP, en dossier ou par leur page (`electron/motion.ts`). Un nouveau modèle est un fichier de plus dans `modeles/`, avec sa planche `.webp` de huit images.
@@ -62,6 +68,8 @@ Une composition est une page HTML filmée image par image. `electron/comp-page.t
     node tests/graph.mjs                        # composer dans l’application, puis exporter
     node tests/search.mjs                       # recherche de fichiers ; CONTRECHAMP_MODELS=<dossier> ajoute le contenu
     CONTRECHAMP_MODELS=<dossier avec ears, mouth et vad> node tests/voice.mjs  # l'application pilotée par du son dans le micro, rien d'autre
+    node tests/scene.mjs <dossier>              # fabrique une scène à trois caméras et une perche
+    SCENE=<dossier> node tests/post.mjs [son|cam|prise|pistes|reprise|generique|salle]  # toute la postproduction ; CLAIRMETA=<script> fait contrôler la copie cinéma
     OPENMOTION=<dossier d'un projet> node tests/compositions.mjs  # compositions, charte, versions, archive
     CONTRECHAMP_CLIPS=a.mp4,b.mp4 node tests/agent.mjs [--http]   # chaîne complète avec un agent factice
     CONTRECHAMP_CLIPS=a.mp4 node tests/cloud.mjs                  # modèles en ligne contre un faux serveur

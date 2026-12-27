@@ -22,7 +22,7 @@ const HOMO: Record<string, string> = { set: '7', cet: '7', cette: '7', de: '2', 
 export const norm = (s: string) => {
   let t = s.toLowerCase().replace(/œ/g, 'oe').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/(\d)[.,](\d)/g, '$1virgule$2').replace(/(\d):(\d)/g, '$1 minutes $2').replace(/%|pour[ -]?cents?\b/g, ' pourcent ').replace(/[^a-z0-9]/g, ' ').replace(/(\d)([a-z])/g, (m, a, b) => b === 'v' ? m : `${a} ${b}`).replace(/\s+/g, ' ').trim()
   t = t.replace(FILL, ' ').replace(/\s+/g, ' ').trim(); for (const [a, b] of ALIKE) t = t.replace(a, b)
-  t = t.replace(/^(garde|prends|choisis|remets)(?: la| a| l)? pris(?:es?)? /, '$1 la prise ')
+  t = t.replace(/^(garde|prends|choisis|remets)(?: la| a| l)? prison$/, '$1 la prise 1').replace(/^(garde|prends|choisis|remets)(?: la| a| l)? pris(?:es?)? /, '$1 la prise ')
   // Après « clique sur », « caméra » ou « prise », un nombre est attendu : ses homophones en sont un.
   t = t.replace(/^(.*\b(?:camera|angle|prise)(?: numero)?) (\S+)$/, (m, a, b) => HOMO[b] ? `${a} ${HOMO[b]}` : m)
   t = t.replace(/^((?:clique|clic|clics|cliques|appuie)(?: sur)?(?: le)?(?: numero)?) (\S+)$/, (m, a, b) => HOMO[b] ? `${a} ${HOMO[b]}` : m).replace(/^(clic|clics|cliques|cliquez)\b/, 'clique')
