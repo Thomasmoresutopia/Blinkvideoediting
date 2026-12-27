@@ -57,7 +57,7 @@ export const srcSpan = (tl: Timeline, c: Clip) => toSec(tl, c.dur) * Math.abs(sp
 export const tracksOf = (tl: Timeline, k?: Track['kind']) => k ? tl.tracks.filter(t => t.kind === k) : tl.tracks
 export const clipsOn = (tl: Timeline, track: string) => Object.values(tl.clips).filter(c => c.track === track).sort((a, b) => a.start - b.start)
 /** Plans d'une piste, dans l'ordre. Le calcul est gardé tant que la timeline ne change pas : réservé à la lecture d'un état validé, jamais à un brouillon en cours de modification. */
-const laneCache = new WeakMap<object, { byTrack: Map<string, Clip[]>; end: number; groups: Map<string, Clip[]> }>()
+const laneCache = new WeakMap<object, { byTrack: Map<string, Clip[]>; end: number; groups: Map<string, Clip[]>; shots?: Clip[]; numbers?: Map<string, number> }>()
 function lanes(tl: Timeline) {
   let l = laneCache.get(tl.clips); if (l) return l
   l = { byTrack: new Map(), end: 0, groups: new Map() }
@@ -76,6 +76,9 @@ export function rankAt(cs: Clip[], f: number) { let lo = 0, hi = cs.length; whil
 /** Plans d'une piste qui touchent [from, to[. */
 export function laneBetween(tl: Timeline, track: string, from: number, to: number): Clip[] { const cs = lane(tl, track); let a = Math.max(0, rankAt(cs, from)); if (cs[a] && clipEnd(cs[a]) <= from) a++; const b = rankAt(cs, to - 1); return b < a ? NONE : cs.slice(a, b + 1) }
 export const active = (p: Project) => p.timelines[p.active]
+/** Plans du film dans l'ordre où ils se numérotent : « plan 12 » désigne le même pour la voix, l'agent et la timeline. */
+export function shots(tl: Timeline): Clip[] { const c = lanes(tl); return c.shots ??= tl.tracks.filter(t => t.kind === 'video').flatMap((t, i) => (c.byTrack.get(t.id) ?? NONE).filter(x => x.kind === 'media').map(x => [x, i] as const)).sort((a, b) => a[0].start - b[0].start || a[1] - b[1]).map(x => x[0]) }
+export const shotNo = (tl: Timeline, id: string): number => { const c = lanes(tl); c.numbers ??= new Map(shots(tl).map((x, i) => [x.id, i + 1])); return c.numbers.get(id) ?? 0 }
 export const prevClip = (tl: Timeline, c: Clip) => Object.values(tl.clips).find(o => o.track === c.track && o.id !== c.id && clipEnd(o) === c.start)
 export const nextClip = (tl: Timeline, c: Clip) => Object.values(tl.clips).find(o => o.track === c.track && o.id !== c.id && o.start === clipEnd(c))
 

@@ -6,7 +6,7 @@ import { attempt, commit, current, dirty, dispatch, finder, get, importPaths, ju
 import { newProject } from '../core/commands'
 import type { Media } from '../core/types'
 import { clipEnd, fpsOf, lastFrame as duration } from '../core/util'
-import { handsFree, talk } from '../voice/mic'
+import { talk, wakeUp } from '../voice/mic'
 import { Dialogs } from './Dialogs'
 import { Finder } from './Finder'
 import { GradeDeck, Scopes } from './Grade'
@@ -18,6 +18,7 @@ import { Side } from './Side'
 import { Talk } from './Talk'
 import { Timeline } from './Timeline'
 import { Viewer } from './Viewer'
+import { Help, Numbers } from './Voice'
 
 const PAGES: [Page, string][] = [['montage', 'Montage'], ['etalonnage', 'Étalonnage'], ['effets', 'Effets'], ['composition', 'Composition'], ['son', 'Son'], ['livraison', 'Livraison']]
 let booted = false
@@ -27,7 +28,7 @@ async function boot() {
   native.on.library((x: any) => set({ library: x })); useStore.subscribe((s, o) => { if (s.playing !== o.playing) call('playing', s.playing).catch(() => {}) })
   native.on.closing(async () => { const s = get(); if (Object.keys(s.project.media).length || Object.keys(tlOf(s).clips).length) await call('project.autosave', s.project, s.file ?? undefined).catch(() => {}); if (s.file && dirty(s)) await call('project.save', s.project, s.file).catch(() => {}); native.closed() })
   await registerTools(); const b = await call('boot'); set({ boot: b, settings: b.settings, agent: { ...get().agent, id: b.settings.agent } }); call('library.status').then(x => set({ library: x })).catch(() => {}); if (b.open) await attempt(() => open(b.open)); else { const r = await call('project.recover'); if (r && Object.keys(r.project.media).length) { if (r.file) load(r); else { (set as any)({ recover: r }); set({ dialog: 'recover' }) } } }
-  const l = await detectAgents(); if (b.settings.agent && l.some(a => a.id === b.settings.agent && a.path)) startAgent(b.settings.agent); else { const f = l.filter(a => a.path); if (f.length === 1) startAgent(f[0].id) } if (b.settings.handsFree) handsFree(true)
+  const l = await detectAgents(); if (b.settings.agent && l.some(a => a.id === b.settings.agent && a.path)) startAgent(b.settings.agent); else { const f = l.filter(a => a.path); if (f.length === 1) startAgent(f[0].id) } if (!b.mute) void wakeUp()
   let last = get().project; setInterval(() => { const s = get(); if (s.project !== last) { last = s.project; call('project.autosave', s.project, s.file ?? undefined).catch(() => {}) } }, 8000)
 }
 let shuttle = 0
@@ -51,5 +52,5 @@ export function App() {
   return <div className={`app ${s.page} ${s.boot?.platform ?? ''}`} onDragEnter={e => { if (e.dataTransfer.types.includes('Files')) setOver(true) }} onDragOver={e => e.preventDefault()} onDrop={async e => { e.preventDefault(); setOver(false); if ((e.target as HTMLElement).closest('.tl-cv')) return; const p = [...e.dataTransfer.files].map(f => native.pathOf(f)).filter(Boolean); const pr = p.find(x => /\.contrechamp$/i.test(x)); const zip = p.find(x => /\.contrechamp\.zip$/i.test(x)), web = p.filter(x => /\.(zip|html?)$/i.test(x)); if (pr) attempt(() => open(pr)); else if (zip) attempt(() => openPack(zip)); else if (web.length) attempt(async () => { for (const f of web) await bring(f); const l = p.filter(x => !web.includes(x)); if (l.length) await importPaths(l) }); else if (p.length) attempt(() => importPaths(p)) }}>
     <header className="top"><button type="button" className="proj" onClick={files} aria-haspopup="menu"><b>{s.project.name}</b>{s.project !== s.saved && <i aria-label="Modifications non enregistrées" />}</button><IconBtn icon={Undo2} label={s.past.length ? `Annuler : ${s.past[s.past.length - 1].label}` : 'Annuler'} hint={`${MOD} Z`} disabled={!s.past.length} onClick={() => undo()} /><IconBtn icon={Redo2} label={s.future.length ? `Rétablir : ${s.future[0].label}` : 'Rétablir'} disabled={!s.future.length} onClick={() => redo()} /><span className="grow" />
       <nav aria-label="Pages">{PAGES.map(([p, l], i) => <button type="button" key={p} aria-current={p === s.page ? 'page' : undefined} className={p === s.page ? 'on' : ''} title={`${l}  (${i + 1})`} onClick={() => set({ page: p, overlay: 'none' })}>{l}</button>)}</nav><span className="grow" />{prep.length > 0 && <span className="prep" title={prep.map(j => `${j.label} ${j.message}`).join('\n')}><i style={{ width: `${prep.reduce((a, j) => a + j.progress, 0) / prep.length * 100}%` }} />{prep.length > 1 ? `${prep.length} tâches` : prep[0].label}</span>}<IconBtn icon={Search} label="Rechercher un fichier" hint={`${MOD} F`} on={s.finder.open} onClick={() => s.finder.open ? set({ finder: { open: false, n: s.finder.n } }) : finder()} /><IconBtn icon={Settings2} label="Réglages" onClick={() => set({ dialog: 'settings' })} /></header>
-    <Talk /><Viewer />{s.page === 'etalonnage' ? <Scopes /> : <Side />}{s.finder.open && <Finder />}{s.page === 'etalonnage' ? <GradeDeck /> : s.page === 'composition' ? <GraphDeck /> : <Timeline />}<Dialogs />{menu.node}{over && <div className="over" onDragLeave={() => setOver(false)}><p>Déposez pour importer</p></div>}{s.toast && <div className={`toast ${s.toast.bad ? 'bad' : ''}`} role={s.toast.bad ? 'alert' : 'status'}>{s.toast.text}</div>}</div>
+    <Talk /><Viewer />{s.page === 'etalonnage' ? <Scopes /> : <Side />}{s.finder.open && <Finder />}{s.page === 'etalonnage' ? <GradeDeck /> : s.page === 'composition' ? <GraphDeck /> : <Timeline />}<Dialogs />{menu.node}<Numbers /><Help />{over && <div className="over" onDragLeave={() => setOver(false)}><p>Déposez pour importer</p></div>}{s.toast && <div className={`toast ${s.toast.bad ? 'bad' : ''}`} role={s.toast.bad ? 'alert' : 'status'}>{s.toast.text}</div>}</div>
 }

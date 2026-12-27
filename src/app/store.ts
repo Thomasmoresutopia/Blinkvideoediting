@@ -23,13 +23,14 @@ export interface UI {
   /** Nœuds de composition choisis, et celui dont la visionneuse montre la sortie. */ gsel: string[]; gview: string | null
   /** Masque en cours d'édition : clip, fx:<id>, grade:<id> ou node:<id>. */ maskAt: string
   jobs: Record<string, Job>; turns: Turn[]; agent: { id: string; state: 'off' | 'starting' | 'ready' | 'busy' | 'error'; error?: string; options: any[]; list: { id: string; label: string; path?: string; install: string; url: string }[] }
-  asks: Ask[]; toast: { text: string; bad?: boolean; at: number } | null; settings: any; boot: any; dialog: 'settings' | 'agent' | 'keys' | 'recover' | 'versions' | null; mediaSel: string[]; voice: { state: 'off' | 'listen' | 'hear' | 'think'; level: number; partial?: string; error?: string }; picks: { x: number; y: number; add: boolean }[]
+  asks: Ask[]; toast: { text: string; bad?: boolean; at: number } | null; settings: any; boot: any; dialog: 'settings' | 'agent' | 'keys' | 'recover' | 'versions' | null; mediaSel: string[]; voice: { state: 'off' | 'listen' | 'hear' | 'think'; level: number; partial?: string; error?: string; /** Conversation ouverte : inutile de rappeler l'application. */ open?: boolean; /** Phrase que dit la voix. */ saying?: string; /** Sort de la dernière phrase entendue. */ last?: { text: string; act: string; at: number }; /** Écoute prête, à télécharger, ou en téléchargement. */ ears?: 'yes' | 'no' | 'wait' };
+  /** Numéros affichés sur tout ce qui se commande. */ numbers: boolean; help: boolean; picks: { x: number; y: number; add: boolean }[]
   /** Recherche de fichiers ouverte par-dessus la visionneuse ; `q` est la demande à lancer. */ finder: { open: boolean; q?: string; like?: { path: string; t?: number }; n: number }; library: Status | null
 }
 const p0 = newProject('Sans titre')
 export const useStore = create<UI>(() => ({
   project: p0, file: null, saved: p0, past: [], future: [], playhead: 0, playing: false, selection: [], inOut: null, hover: null, page: 'montage', tab: 'medias', tool: 'select', snap: true, zoom: 4, node: null, fx: null, gsel: [], gview: null, view: 0, compare: null, overlay: 'none', loop: false, trans: null, maskAt: 'clip', jobs: {}, turns: [],
-  agent: { id: '', state: 'off', options: [], list: [] }, asks: [], toast: null, settings: { keys: {}, recent: [] }, boot: null, dialog: null, mediaSel: [], voice: { state: 'off', level: 0 }, picks: [], finder: { open: false, n: 0 }, library: null,
+  agent: { id: '', state: 'off', options: [], list: [] }, asks: [], toast: null, settings: { keys: {}, recent: [] }, boot: null, dialog: null, mediaSel: [], voice: { state: 'off', level: 0 }, numbers: false, help: false, picks: [], finder: { open: false, n: 0 }, library: null,
 }))
 export const get = useStore.getState, set = useStore.setState
 /** Abonnement à quelques champs seulement : un panneau ne se redessine pas quand la tête de lecture avance s'il ne la montre pas. */
@@ -117,6 +118,13 @@ export async function relink(folder?: string) {
   resource(p => { for (const m of r.media) p.media[m.id] = { ...m, ...pendingUpd.get(m.id) } }); usedKey = ''; sayUsed(); return { found: r.media.length, missing: lost.length - r.media.length, different: r.other }
 }
 export async function save(as = false) { const s = get(); let f = s.file; if (!f || as) { f = await call('dialog.save', `${s.project.name === 'Sans titre' ? 'Mon film' : s.project.name}.contrechamp`, 'contrechamp', 'Projet Contrechamp'); if (!f) return false } const name = f.split(/[\\/]/).pop()!.replace(/\.contrechamp$/i, ''); if (s.project.name === 'Sans titre' || as) resource(p => { p.name = name }); const p = get().project; f = await call<string>('project.save', p, f); set({ file: f, saved: p }); return true }
+/** Enregistre sans aucune fenêtre : à sa place, ou sous un nom dans Documents/Contrechamp. */
+export async function saveAs(name?: string, folder?: string) {
+  const s = get(); if (!name && !folder && s.file) { await save(); return get().file! } const n = name ?? (s.project.name === 'Sans titre' ? 'Mon film' : s.project.name), f = await call<string>('project.place', n, folder), base = f.split(/[\\/]/).pop()!.replace(/\.contrechamp$/i, '')
+  resource(p => { p.name = base }); const p = get().project, file = await call<string>('project.save', p, f); set(x => ({ file, saved: p, settings: { ...x.settings, recent: [file, ...(x.settings.recent ?? []).filter((q: string) => q !== file)].slice(0, 12) } })); return file
+}
+/** Projet vierge, après avoir mis le précédent à l'abri. */
+export async function fresh(name?: string) { const s = get(); if (dirty(s) && (Object.keys(s.project.media).length || Object.keys(tlOf(s).clips).length)) await saveAs(); load({ project: newProject(name ?? 'Sans titre'), file: null }); if (name) await saveAs(name); return get().file }
 export async function open(f?: string) { f ??= await call('dialog.open'); if (f) load(await call('project.open', f)) }
 /** Importe des fichiers ou des dossiers. Les médias apparaissent par paquets, sans attendre la fin d'un gros dossier. */
 export async function importPaths(paths: string[]): Promise<{ media: Media[]; errors: string[] }> {

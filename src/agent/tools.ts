@@ -19,9 +19,10 @@ import { INTERCHANGE } from '../core/interchange'
 import { drift, getClip, getTrack, invariants, isBed, linked } from '../core/ops'
 import type { Found, Status, Where } from '../core/search'
 import type { Clip, InputSpace, Media, Project, Timeline } from '../core/types'
-import { active, app3, at as valAt, clipEnd, clipsOn, duration, fpsOf, group, inv3, isAnim, lane, laneBetween, parseTime, prevClip, speedOf, srcSpan, srcTime, tc, toFrame, toSec, uid, wordsIn } from '../core/util'
+import { active, app3, at as valAt, clipEnd, clipsOn, duration, fpsOf, group, inv3, isAnim, lane, laneBetween, parseTime, prevClip, shotNo, speedOf, srcSpan, srcTime, tc, toFrame, toSec, uid, wordsIn } from '../core/util'
 import { EFFECTS } from '../engine/effects'
 import { EASES, FAMILIES, TRANSITIONS } from '../engine/transitions'
+import { appTools } from './app-tools'
 import { motionTools } from './motion-tools'
 
 export interface RunCtx { turn?: string; signal?: AbortSignal; see: (label: string, img: string) => void; file: (path: string, label: string) => void; ask: (title: string, detail: string, price: string) => Promise<boolean> }
@@ -49,7 +50,7 @@ function solo(m: Media): [Project, Timeline] { const fps = Math.max(1, Math.roun
 
 // ——— État
 const compact = (o: any): any => { if (Array.isArray(o)) return o.map(compact); if (o && typeof o === 'object') return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && !(Array.isArray(v) && !v.length)).map(([k, v]) => [k, compact(v)])); return typeof o === 'number' && !Number.isInteger(o) ? r3(o) : o }
-const sumClip = (tl: Timeline, c: Clip, full = false) => compact(full ? { ...c, end: clipEnd(c), tc: `${tc(tl, c.start)} → ${tc(tl, clipEnd(c))}`, source_out: c.media ? c.in + srcSpan(tl, c) : undefined } : { id: c.id, name: c.name, kind: c.kind === 'media' ? undefined : c.kind, media: c.media, start: c.start, end: clipEnd(c), in_s: c.media ? c.in : undefined, out_s: c.media ? c.in + srcSpan(tl, c) : undefined, speed: speedOf(c) !== 1 ? c.speed : undefined, off: c.on === false || undefined, link: c.link, text: c.title?.text, gen: c.gen?.type, grade: c.grade?.nodes.map(n => n.name), graph: c.graph?.nodes.map(n => n.id), fx: c.fx?.map(e => e.type), transition_in: c.tin && `${c.tin.type} ${c.tin.dur}`, transition_out: c.tout && `${c.tout.type} ${c.tout.dur}`, mask: !!c.mask || undefined, animated: [c.tf, c.audio].some(o => o && Object.values(o).some(isAnim)) || undefined, gain_db: typeof c.audio?.gain === 'number' ? c.audio.gain : undefined })
+const sumClip = (tl: Timeline, c: Clip, full = false) => compact(full ? { ...c, end: clipEnd(c), tc: `${tc(tl, c.start)} → ${tc(tl, clipEnd(c))}`, source_out: c.media ? c.in + srcSpan(tl, c) : undefined } : { id: c.id, plan: shotNo(tl, c.id) || undefined, name: c.name, kind: c.kind === 'media' ? undefined : c.kind, media: c.media, start: c.start, end: clipEnd(c), in_s: c.media ? c.in : undefined, out_s: c.media ? c.in + srcSpan(tl, c) : undefined, speed: speedOf(c) !== 1 ? c.speed : undefined, off: c.on === false || undefined, link: c.link, text: c.title?.text, gen: c.gen?.type, grade: c.grade?.nodes.map(n => n.name), graph: c.graph?.nodes.map(n => n.id), fx: c.fx?.map(e => e.type), transition_in: c.tin && `${c.tin.type} ${c.tin.dur}`, transition_out: c.tout && `${c.tout.type} ${c.tout.dur}`, mask: !!c.mask || undefined, animated: [c.tf, c.audio].some(o => o && Object.values(o).some(isAnim)) || undefined, gain_db: typeof c.audio?.gain === 'number' ? c.audio.gain : undefined })
 const sumMedia = (m: Media) => compact({ id: m.id, name: m.name, kind: m.kind, duration_s: m.duration || undefined, size: m.width ? `${m.width}x${m.height}` : undefined, fps: m.fps || undefined, space: m.kind === 'audio' ? undefined : m.space, bits: m.bitDepth > 8 ? m.bitDepth : undefined, audio: m.hasAudio, state: m.status === 'ready' ? undefined : m.status, transcript: !!m.transcript || undefined, scenes: m.analysis?.scenes?.length, tags: m.tags, notes: m.notes, origin: m.origin && [m.origin.model, m.origin.prompt].filter(Boolean).join(' : ') })
 /** Au-delà, l'état complet noierait l'agent : un long métrage se lit par passages. */
 const MANY = 160
@@ -272,6 +273,7 @@ const graphed = async (a: any) => {
   return a
 }
 motionTools({ tool, media, ready, transcribe, sheet, image, solo, Time })
+appTools({ tool })
 /** Commandes internes : l'agent passe par un outil plus complet du même geste. */
 const INNER = new Set(['add_composition', 'update_composition', 'restore_project'])
 for (const c of COMMANDS.values()) if (!INNER.has(c.name)) T.push({ name: c.name, doc: c.doc, args: c.args, run: async (a, x) => {

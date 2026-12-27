@@ -4,7 +4,7 @@ const base = { bundle: true, platform: 'node', target: 'node22', logLevel: 'erro
 const ext = ['electron', 'onnxruntime-node']
 fs.rmSync('dist-electron', { recursive: true, force: true })
 await Promise.all([
-  esbuild.build({ ...base, entryPoints: { main: 'electron/main.ts', preload: 'electron/preload.ts', worker: 'electron/worker.ts', library: 'electron/library-worker.ts', bridge: 'electron/bridge.ts', export: 'electron/export-page.ts' }, format: 'cjs', outdir: 'dist-electron', outExtension: { '.js': '.cjs' }, external: ext, alias: { sharp: './electron/stubs/sharp.cjs' } }),
+  esbuild.build({ ...base, entryPoints: { main: 'electron/main.ts', preload: 'electron/preload.ts', worker: 'electron/worker.ts', library: 'electron/library-worker.ts', voice: 'electron/voice-worker.ts', bridge: 'electron/bridge.ts', export: 'electron/export-page.ts' }, format: 'cjs', outdir: 'dist-electron', outExtension: { '.js': '.cjs' }, external: ext, alias: { sharp: './electron/stubs/sharp.cjs' } }),
   // Injecté dans les compositions animées, avec les bibliothèques qu'elles peuvent demander.
   esbuild.build({ bundle: true, platform: 'browser', target: 'chrome140', logLevel: 'error', entryPoints: { 'comp-page': 'electron/comp-page.ts' }, format: 'iife', outdir: 'dist-electron' }),
   // Adaptateurs ACP officiels, regroupés en un fichier ; ils lancent le Claude Code ou le Codex déjà installé par l'utilisateur.

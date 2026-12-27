@@ -16,6 +16,8 @@ export const MODELS: Record<string, { label: string; files: Record<string, strin
   lama: { label: 'Reconstruction de décor (LaMa)', mb: 208, licence: 'Apache-2.0', files: { 'model.onnx': 'Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444/lama_fp32.onnx' } },
   rife: { label: 'Images intermédiaires (RIFE 4.25)', mb: 23, licence: 'MIT', files: { 'model.onnx': 't9749/rife-4.25-lite-onnx/resolve/8d1488a82e19fd2f2ca5b3ee1d1bfacd6787b9df/rife_v425lite.onnx' } },
   vad: { label: 'Détection de la parole (Silero)', mb: 3, licence: 'MIT', files: { 'model.onnx': 'onnx-community/silero-vad/resolve/e71cae966052b992a7eca6b17738916ce0eca4ec/onnx/model.onnx' } },
+  ears: { label: 'Écoute de vos ordres (Parakeet)', mb: 660, licence: 'CC BY 4.0, NVIDIA', files: Object.fromEntries(['vocab.txt', 'nemo128.onnx', 'decoder_joint-model.int8.onnx', 'encoder-model.int8.onnx'].map(f => [f, `istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/14bad591109f9512ad41f964d38c55b3c5d4a67e/${f}`])) },
+  mouth: { label: 'Voix de Contrechamp (Supertonic)', mb: 400, licence: 'OpenRAIL-M, Supertone', files: Object.fromEntries([...['tts.json', 'unicode_indexer.json', 'duration_predictor.onnx', 'text_encoder.onnx', 'vector_estimator.onnx', 'vocoder.onnx'].map(f => [f, 'onnx/' + f]), ...['F1', 'F2', 'F3', 'F4', 'F5', 'M1', 'M2', 'M3', 'M4', 'M5'].map(f => [f + '.json', `voice_styles/${f}.json`])].map(([k, f]) => [k, `Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/${f}`])) },
   esrgan: { label: 'Agrandissement (Real-ESRGAN)', mb: 5, licence: 'BSD-3', files: { 'model.onnx': 'Heliosoph/realesrgan-onnx/resolve/488e5dda07333179f229a6205d92135eea4c25e9/realesr-general-x4v3.onnx' } },
 }
 let DIR = '.models', provider = ''
@@ -26,10 +28,12 @@ export async function ensure(id: string, onP: P = () => {}, signal?: AbortSignal
   const m = MODELS[id], dir = path.join(DIR, id); fs.mkdirSync(dir, { recursive: true }); let done = 0
   for (const [f, u] of Object.entries(m.files)) {
     const out = path.join(dir, f); if (fs.existsSync(out)) { done += fs.statSync(out).size; continue }
-    const r = await fetch(HF + u, { signal }); if (!r.ok || !r.body) throw new Error(`Téléchargement du modèle impossible (${r.status}). Vérifiez la connexion.`)
-    const tmp = out + '.part', w = fs.createWriteStream(tmp), total = +(r.headers.get('content-length') ?? 0); let n = 0
-    for await (const c of r.body as any) { n += c.length; done += c.length; if (!w.write(c)) await new Promise(k => w.once('drain', k)); onP(Math.min(0.99, done / (m.mb * 1e6)), `Téléchargement : ${m.label}`) }
-    await new Promise<void>((k, no) => w.end((e: any) => e ? no(e) : k())); if (total && n !== total) { fs.rmSync(tmp); throw new Error('Téléchargement interrompu, relancez.') } fs.renameSync(tmp, out)
+    // Les gros modèles reprennent où ils s'étaient arrêtés : l'adresse désigne une version figée, le début reste donc valable.
+    const tmp = out + '.part'; let n = fs.existsSync(tmp) ? fs.statSync(tmp).size : 0, r = await fetch(HF + u, { signal, headers: n ? { Range: `bytes=${n}-` } : {} }); if (n && r.status !== 206) { n = 0; if (!r.ok) r = await fetch(HF + u, { signal }) }
+    if (!r.ok || !r.body) throw new Error(`Téléchargement du modèle impossible (${r.status}). Vérifiez la connexion.`)
+    const w = fs.createWriteStream(tmp, { flags: n ? 'a' : 'w' }), total = n + +(r.headers.get('content-length') ?? 0), whole = !!r.headers.get('content-length') && !r.headers.get('content-encoding'); done += n
+    try { for await (const c of r.body as any) { n += c.length; done += c.length; if (!w.write(c)) await new Promise(k => w.once('drain', k)); onP(Math.min(0.99, done / (m.mb * 1e6)), `Téléchargement : ${m.label}`) } } finally { await new Promise<void>((k, no) => w.end((e: any) => e ? no(e) : k())) }
+    if (whole && n !== total) { if (n > total) fs.rmSync(tmp); throw new Error('Téléchargement interrompu, relancez.') } fs.renameSync(tmp, out)
   }
   return dir
 }
