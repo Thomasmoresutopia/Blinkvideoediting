@@ -1,16 +1,18 @@
 // Ordres immédiats : exécutés sur la machine, sans attendre l'agent. Un ordre qui ne s'applique pas ici rend null, et l'agent le reprend.
 import { cancelAgent } from '../agent/session'
 import { call } from '../app/native'
-import { commit, current, dispatch, finder, fresh, get, jump, open, play, redo, saveAs, seek, set, tlOf, undo, undoTurn, type Page } from '../app/store'
+import { commit, current, dispatch, finder, fresh, get, jump, open, play, redo, saveAs, seek, set, tlOf, toast, undo, undoTurn, type Page } from '../app/store'
 import type { Anim, Clip, GradeNode, Track } from '../core/types'
 import { active, at, clamp, clipEnd, duration, fpsOf, group, isAnim, shotNo, shots, tc } from '../core/util'
 import { fmt } from '../ui/kit'
 import { byName, byNumber, closeTop, give, press, scroll } from './controls'
-import { DOING, LOOKS, type Hit } from './grammar'
-import { anglesAt, autoAngles, syncSound } from '../agent/post-tools'
+import { DELIVER, DOING, LOOKS, type Hit } from './grammar'
+import { exportFile } from '../agent/tools'
+import { FORMATS } from '../core/formats'
+import { anglesAt, autoAngles, syncAngles, syncSound } from '../agent/post-tools'
 import { showCam } from '../ui/Cams'
 import { finish, here, lastAsk, record, recording, type Ask } from './record'
-import { hush, lastSaid } from './speech'
+import { hush, lastSaid, say } from './speech'
 
 /** `text` s'affiche, `say` se dit. */
 export interface Done { text: string; say?: string; bad?: boolean }
@@ -78,9 +80,20 @@ const A: Record<string, (...a: string[]) => R | Promise<R>> = {
   move: (w, n, u) => { seek(get().playhead + (w === 'avance' || w === 'saute' ? 1 : -1) * frames(n, u)); return tc(tlOf(), get().playhead) }, start: () => { seek(0); return 'Début' }, end: () => { seek(duration(tlOf()) - 1); return 'Fin' }, gotoFrame: n => { seek(+n); return `Image ${n}` }, loop: () => { set({ loop: true }); play(true); return 'En boucle' }, unloop: () => { set({ loop: false }); return 'Sans boucle' },
   mono: () => { const l = need(); commit(l.map(c => ['grade', { clips: [c.id], new_node: 'Noir et blanc', set: { sat: 0 } }]), { ...by, label: 'Noir et blanc' }); return `Noir et blanc, ${plans(l)}` }, ungrade: () => { const l = need(); commit(l.map(c => ['update_nodes', { clip: c.id, reset: true }]), { ...by, label: 'Retirer l’étalonnage' }); return 'Étalonnage retiré' }, copyGrade: n => grade(nth(n)), copyGradePrev: () => { const c = need()[0], l = shots(tlOf()), i = l.findIndex(x => x.id === c.id); return i > 0 ? grade(l[i - 1]) : null },
   cam: n => { const s = get(), at = s.playing ? s.voice.at ?? s.playhead : undefined; showCam(+n, at); return `Caméra ${n}` }, camCut: n => { const s = get(); showCam(+n, s.playing ? s.voice.at ?? s.playhead : s.playhead); return `Caméra ${n}` }, cams: () => { set({ cams: true }); return anglesAt(get().playhead) ? 'Caméras' : null }, noCams: () => { set({ cams: false }); return 'Caméras masquées' },
+  makeCams: async () => {
+    const p = get().project, l = [...new Set(get().selection.map(i => tlOf().clips[i]?.media).filter(Boolean))] as string[], ms = (l.length > 1 ? l.map(i => p.media[i]) : Object.values(p.media)).filter(m => m?.kind === 'video' && !m.comp && m.status === 'ready').sort((a, b) => a.name.localeCompare(b.name, 'fr', { numeric: true })); if (ms.length < 2 || ms.length > 16) return null
+    const snd = new Set(ms.map(m => m.sync?.media)), q = await syncAngles(ms, snd.size === 1 && [...snd][0] ? p.media[[...snd][0]!] : undefined); if (q.angles.length < 2) return { text: 'Ces prises ne vont pas ensemble', say: 'Je n’entends rien de commun entre ces prises. Dites-moi lesquelles filment la même scène.', bad: true }
+    dispatch('create_multicam', { name: 'Scène', angles: q.angles, sound: q.sound, place: true }, by); set({ cams: true }); return { text: `${q.angles.length} caméras réunies`, say: `J’ai réuni ${q.angles.length} caméras${q.alone.length ? `. ${q.alone.length > 1 ? `${q.alone.length} prises filment` : 'Une prise filme'} autre chose` : ''}. Dites « caméra 2 » pour changer d’angle, ou « montre celui qui parle ».` }
+  },
   autoCams: async () => { if (!Object.values(tlOf().clips).some(c => c.cam)) return null; const r = await autoAngles({ by: 'voice' }); return { text: `Scène montée en ${r.plans} plans`, say: `C’est monté, en ${r.plans} plans. Je montre celui qui parle.` } },
   voiceOver: () => takes(here('voix')), dub: () => takes(here('doublage')), retake: () => { const l = lastAsk(); return l ? takes({ ...l, loops: 1 }) : null }, takeN: n => { dispatch('choose_take', { take: +n }, by); return `Prise ${n}` },
   syncSound: async () => { const r = await syncSound({ by: 'voice' }), ok = r.filter(x => x.sound), no = r.filter(x => !x.sound); return { text: `${ok.length} rush${ok.length > 1 ? 'es' : ''} synchronisé${ok.length > 1 ? 's' : ''}${no.length ? `, ${no.length} sans son correspondant` : ''}`, bad: !ok.length, say: `${ok.length ? `C’est fait : ${ok.length > 1 ? `${ok.length} rushes ont` : 'un rush a'} maintenant ${ok.length > 1 ? 'leur' : 'son'} vrai son.` : 'Je n’ai trouvé aucun son qui corresponde.'}${no.length && ok.length ? ` ${no.length} n’${no.length > 1 ? 'ont' : 'a'} pas trouvé le sien.` : ''}` } },
+  deliver: f => {
+    if (!duration(tlOf())) return { text: 'Le montage est vide', bad: true }; const id = f ? DELIVER.find(([x]) => new RegExp(`^(?:${x})$`).test(f))?.[1] ?? 'h264' : 'h264', F = FORMATS.find(x => x.id === id)!, what = id === 'dcp' ? 'la copie cinéma' : id === 'stems' ? 'les pistes séparées' : id === 'wav' ? 'le mixage' : `le film en ${F.label}`
+    void exportFile({ format: id }).then(r => { toast(`Prêt : ${name(r.file)}`); say(`C’est prêt : ${what}, dans le dossier Vidéos.`) }, e => { const m = String(e?.message ?? e).replace(/^.*?Error: /, ''); toast(m, true); if (!/Annulé/.test(m)) say(`L’export s’est arrêté. ${m}`) })
+    return { text: `Export : ${F.label}`, say: `J’exporte ${what}. Je vous préviens quand c’est prêt.` }
+  },
+  noDeliver: () => { const l = Object.values(get().jobs).filter(j => j.state === 'run' && j.label.startsWith('Export')); if (!l.length) return { text: 'Aucun export en cours', bad: true }; l.forEach(j => void call('jobs.cancel', j.id)); return 'Export annulé' },
   louder: db => louder(1, db), quieter: db => louder(-1, db), trackUp: (w, db) => bus(w, 1, db), trackDown: (w, db) => bus(w, -1, db), trackMute: w => quiet(w, true), trackOn: w => quiet(w, false), muteClip: () => { const c = need().map(sound).filter(Boolean) as Clip[]; if (!c.length) return null; dispatch('update_clips', { clips: c.map(x => x.id), audio: { mute: true } }, by); return 'Son du plan coupé' }, unmuteClip: () => { const c = need().map(sound).filter(Boolean) as Clip[]; if (!c.length) return null; dispatch('update_clips', { clips: c.map(x => x.id), audio: { mute: false } }, by); return 'Son du plan remis' },
   again: () => last ? last.again(last.at) : null, less: () => last ? last.again(-last.at / 2) : null,
   page: p => { set({ page: PAGE[p], overlay: 'none' }); return `Page ${p.replace('etalonnage', 'étalonnage')}` }, tab: t => { const x = TAB.find(([r]) => r.test(t)); if (!x) return null; const c = byName(t, ['bouton']); if (c && c.el.getAttribute('role') === 'tab') c.el.click(); else { if (x[2]) set({ page: x[2] }); setTimeout(() => set({ tab: x[1] }), 0) } return `Onglet ${c?.name ?? t}` },
