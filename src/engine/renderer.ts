@@ -1,14 +1,14 @@
 // Compositeur : le même code sert à la visionneuse, aux regards de l'agent et à l'export.
-import type { Anim, Clip, Effect, GradeNode, Mask, Media, ParamDef, Project, Shape, Timeline, TitleProps, Tracker, Transition } from '../core/types'
+import type { Anim, Clip, Effect, GradeNode, Mask, Media, ParamDef, Project, Shape, Timeline, TitleProps, Tracker, Transition, OutputSpace } from '../core/types'
 import { app3, at, clipEnd, fpsOf, inv3, isAnim, lane, maxOf, mul3, rankAt, rgb, speedOf, srcTime, toSec } from '../core/util'
-import { gamutMatrix, OUTPUTS, SPACES, whiteBalance } from './color'
+import { gamutMatrix, OUTPUTS, rgbToXyz, SPACES, whiteBalance } from './color'
 import { curveFn, warpField, ZONES, type Lut } from './curves'
 import { effectDef, type EffectDef } from './effects'
 import type { Pass } from './define'
 import { eased, transitionDef, type TransitionDef } from './transitions'
 import { GL, type Tex } from './gl'
 import * as SH from './shaders'
-import { drawTitle } from './title'
+import { drawCredits, drawTitle } from './title'
 import { exprGlsl, nodeDef } from './nodes'
 import { GraphRun, Memo, nodeSource, usesBelow, zoomOf, type Ctx } from './graph'
 
@@ -322,11 +322,11 @@ export class Renderer {
 
   // ——— Plan → calque
   title(tl: Timeline, c: Clip, t: TitleProps, W: number, H: number, lf: number): Tex {
-    const g = this.gl, gl = g.gl, animd = t.in || t.out || t.words?.length || isAnim(t.size) || isAnim(t.tracking), key = JSON.stringify([t, W, H, animd ? lf : 0, animd ? c.dur : 0])
+    const g = this.gl, gl = g.gl, animd = t.roll?.step || t.in || t.out || t.words?.length || isAnim(t.size) || isAnim(t.tracking), key = JSON.stringify([t, W, H, animd ? lf : 0, animd ? c.dur : 0])
     let h = this.titles.get(key)
     if (!h) {
       const cv = this.canvas2d; if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H }
-      drawTitle(cv.getContext('2d')!, t, W, H, lf, c.dur, fpsOf(tl))
+      if (t.roll) drawCredits(cv.getContext('2d')!, t, W, H, lf, c.dur, tl.height / ((tl as Sized).px ?? 1)); else drawTitle(cv.getContext('2d')!, t, W, H, lf, c.dur, fpsOf(tl))
       const tex = g.scratch(); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, cv); g.params()
       h = { tex, used: ++this.tick }; this.titles.set(key, h) // datée dès sa création, sinon la purge ci-dessous jetterait la texture qu’on va lire
       if (this.titles.size > 24) { let o: any; for (const e of this.titles) if (!o || e[1].used < o[1].used) o = e; gl.deleteTexture(o[1].tex); this.titles.delete(o[0]) }
@@ -432,6 +432,8 @@ export class Renderer {
     const g = this.gl, rows = src.h + 2 * ((src.w >> y.sub[0]) * (src.h >> y.sub[1])) / src.w, t = g.tex(src.w / 4, rows, y.bits === 8 ? 'u8' : 'u16')
     return g.use(SH.PACK).s('uTex', src).i2('uSize', src.w, src.h).i2('uSub', ...y.sub).f('uK', ...y.k).i('uBits', y.bits).draw(t)
   }
+  /** Image finie → XYZ 12 bits pour la copie cinéma, déjà rangé comme l'encodeur l'attend. */
+  xyz(src: Tex, out: OutputSpace, W: number, H: number): Tex { const g = this.gl; return g.use(SH.XYZ).s('uTex', src).i2('uSize', src.w, src.h).i2('uBox', W, H).m('uM', rgbToXyz(OUTPUTS[out].gamut)).draw(g.tex(W * 3 / 2, H, 'u8')) }
   /** Plans vidéo bout à bout → image 16 bits. `span` : ce que vaut 1.0 dans la texture, ramené à l'échelle 8 bits. */
   unpack(src: WebGLTexture, to: Tex, y: Planes, full: boolean, span: number) { return this.gl.use(SH.UNPACK).s('uTex', src).i2('uSize', to.w, to.h).i2('uSub', ...y.sub).f('uK', span, 0, ...y.k).i('uFull', full ? 1 : 0).draw(to) }
   /** Octets de la texture ; en 16 bits, deux par canal, le faible d'abord. */

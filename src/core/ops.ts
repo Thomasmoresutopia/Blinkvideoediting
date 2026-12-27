@@ -79,6 +79,7 @@ export function splitClip(tl: Timeline, c: Clip, f: number, link?: string): Clip
   if (s >= 0) right.in = c.in + toSec(tl, off) * s
   else c.in = c.in + toSec(tl, c.dur - off) * -s
   if (right.title?.words) right.title.words = right.title.words.map(w => ({ ...w, t: w.t - toSec(tl, off) }))
+  if (right.title?.roll) right.title.roll.from = (right.title.roll.from ?? 0) + off
   c.dur = off
   delete right.tin; delete c.tout
   if (right.audio) delete right.audio.fadeIn
@@ -124,6 +125,7 @@ export function trimStart(tl: Timeline, c: Clip, f: number) {
   c.start += d; c.dur -= d; delete c.tin
   shiftClip(tl, c, d)
   if (c.title?.words) c.title.words = c.title.words.map(w => ({ ...w, t: w.t - toSec(tl, d) }))
+  if (c.title?.roll) c.title.roll.from = (c.title.roll.from ?? 0) + d
 }
 /** Images de source disponibles avant et après la partie utilisée. */
 export function handles(p: Project, tl: Timeline, c: Clip): [number, number] {

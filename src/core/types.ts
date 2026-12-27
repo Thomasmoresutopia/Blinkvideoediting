@@ -174,6 +174,8 @@ export interface TitleProps {
   box?: { color: string; pad: number; radius: number }
   in?: TitleAnim; out?: TitleAnim
   words?: Word[]; highlight?: string
+  /** Générique : pixels par image pour 1080 lignes (0 : carton fixe), images d'arrêt sur le dernier paragraphe, images déjà passées après une coupe. */
+  roll?: { step: number; hold?: number; from?: number }
 }
 export interface TitleAnim { type: 'none' | 'fade' | 'rise' | 'drop' | 'slide' | 'blur' | 'scale' | 'type' | 'track'; per?: 'all' | 'line' | 'word' | 'char'; dur?: number; stagger?: number }
 

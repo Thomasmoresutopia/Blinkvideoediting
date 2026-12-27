@@ -1,5 +1,6 @@
 // Titres : mise en page, styles et animations par lettre, mot ou ligne.
 import type { TitleProps } from '../core/types'
+import { creditRows, rollTop } from '../core/credits'
 import { at, clamp, ease } from '../core/util'
 
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
@@ -53,4 +54,20 @@ export function drawTitle(c: Ctx, t: TitleProps, W: number, H: number, lf: numbe
     else { c.fillStyle = spoken === g.word ? t.highlight ?? '#ffd27a' : t.color ?? '#ffffff'; c.fillText(g.s, g.x, g.y) }
   }
   c.setTransform(1, 0, 0, 1, 0, 0); c.filter = 'none'; c.shadowColor = 'transparent'; c.globalAlpha = 1
+}
+/** Générique : rôles à droite de l'axe, noms à gauche, comme au cinéma. HT : hauteur de la timeline, qui fixe le pas en pixels entiers. */
+export function drawCredits(c: Ctx, t: TitleProps, W: number, H: number, lf: number, dur: number, HT: number) {
+  c.setTransform(1, 0, 0, 1, 0, 0); c.filter = 'none'; c.shadowColor = 'transparent'; c.clearRect(0, 0, W, H)
+  const px = H / 1080, size = at(t.size, 0, 38) * px, w = t.weight ?? 600, top = rollTop(t, HT, lf) * H / HT, mid = Math.round((t.x ?? 0.5) * W), gut = size * 0.55, max = W * 0.44, up = (s: string) => t.upper ? s.toUpperCase() : s
+  const a = Math.min(t.in && t.in.type !== 'none' ? clamp((lf + 1) / (t.in.dur ?? 12)) : 1, t.out && t.out.type !== 'none' ? clamp((dur - lf) / (t.out.dur ?? 12)) : 1)
+  const put = (s: string, x: number, y: number, k: number, weight: number, align: CanvasTextAlign, dim: number, room: number, track = 0) => { c.font = `${t.italic ? 'italic ' : ''}${weight} ${size * k}px "${t.font ?? 'Archivo Variable'}", "Archivo", "Helvetica Neue", Arial, sans-serif`; c.letterSpacing = `${size * k * track}px`; c.textAlign = align; c.globalAlpha = a * dim; c.fillText(s, x + (align === 'center' ? size * k * track / 2 : 0), y, room) }
+  c.fontKerning = 'normal'; c.textBaseline = 'alphabetic'; c.fillStyle = t.color ?? '#ffffff'
+  for (const r of creditRows(t).rows) {
+    const y = top + r.y * px, b = y + r.h * px / 2 + size * 0.35; if (y > H || y + r.h * px < 0 || r.kind === 'gap') continue
+    if (r.kind === 'film') put(up(r.text), mid, b + size * 0.3, 1.8, Math.min(900, w + 100), 'center', 1, W * 0.86)
+    else if (r.kind === 'part') put(r.text.toUpperCase(), mid, b, 0.66, w, 'center', 0.72, W * 0.86, 0.16)
+    else if (r.kind === 'line') put(up(r.text), mid, b, 1, w, 'center', 1, W * 0.86)
+    else { put(up(r.role), mid - gut, b, 1, Math.max(300, w - 250), 'right', 0.78, max); put(up(r.text), mid + gut, b, 1, w, 'left', 1, max) }
+  }
+  c.letterSpacing = '0px'; c.textAlign = 'start'; c.globalAlpha = 1
 }

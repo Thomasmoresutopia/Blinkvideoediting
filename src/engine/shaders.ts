@@ -190,6 +190,12 @@ float one(int k){int n=uSize.x*uSize.y;ivec2 C=uSize>>uSub,p;float v,z=float(1<<
   else{k-=n;int m=C.x*C.y;bool r=k>=m;if(r)k-=m;p=ivec2(k%C.x,k/C.x);vec3 c=low(p);float y=luma(c);v=(128.+224.*(r?(c.r-y)/(2.*(1.-uK.x)):(c.b-y)/(2.*(1.-uK.y))))*z;v=clamp(v,16.*z,240.*z);}
   return uBits==8?floor(v+bayer(p))/255.:floor(v+.5)/65535.;}
 void main(){ivec2 q=ivec2(gl_FragCoord.xy);int k=q.y*uSize.x+q.x*4;o=vec4(one(k),one(k+1),one(k+2),one(k+3));}`
+/** Image finie → XYZ 12 bits de la projection en salle, six octets par point, centrée dans le cadre de la copie. Blanc à 48 cd/m² dans une échelle qui va à 52,37. */
+export const XYZ = `#version 300 es
+precision highp float;precision highp int;uniform highp sampler2D uTex;uniform ivec2 uSize,uBox;uniform mat3 uM;out vec4 o;
+int code(int k){int n=k/6;ivec2 p=ivec2(n%uBox.x,n/uBox.x)-(uBox-uSize)/2;if(any(lessThan(p,ivec2(0)))||any(greaterThanEqual(p,uSize)))return 0;
+  vec3 v=uM*pow(clamp(texelFetch(uTex,p,0).rgb,0.,1.),vec3(2.4));return int(floor(4095.*pow(clamp(v[(k%6)/2]*48./52.37,0.,1.),1./2.6)+.5))<<4;}
+void main(){ivec2 q=ivec2(gl_FragCoord.xy);int k=(q.y*uBox.x*3/2+q.x)*4;int a=code(k),b=code(k+2);o=vec4(a&255,a>>8,b&255,b>>8)/255.;}`
 export const OUTPUT = HEAD + `uniform sampler2D uTex,uCmp;uniform int uSpace,uPack,uView;uniform mat3 uM;uniform vec3 uBg;uniform bool uFlip,uAlpha,uTone,uDither,uHasCmp;uniform float uSplit,uFrame,uPeak;
 vec3 enc(vec2 uv,sampler2D t,out float al){vec4 s=texture(t,uv);al=s.a;vec3 v=uAlpha?(s.a>0.?s.rgb/s.a:vec3(0.)):s.rgb+uBg*(1.-s.a);v=uM*v;if(uTone){float m=max(v.r,max(v.g,v.b));if(m>.75){float t=(min(m,uPeak)-.75)/(uPeak-.75);v*=(.75+.25*(1.-pow(1.-t,(uPeak-.75)/.25)))/m;}}return clamp(encodeRGB(uSpace,max(v,0.)),0.,1.);}
 void main(){vec2 uv=uFlip?vec2(vUv.x,1.-vUv.y):vUv;float al;
