@@ -78,7 +78,7 @@ export function updateMedia(id: string, x: Partial<Media>) {
 /** Dit à la préparation quels médias sont montés : eux seuls reçoivent le son complet et une copie fluide. */
 let usedKey = ''; const sayUsed = () => { const tl = tlOf(), ids = [...new Set(Object.values(tl.clips).filter(c => c.media).sort((a, b) => a.start - b.start).map(c => c.media!))], k = get().project.id + ids.join(); if (k !== usedKey) { usedKey = k; call('media.use', ids).catch(() => {}) } }
 let useT: any; useStore.subscribe((s, o) => { if (tlOf(s).clips !== tlOf(o).clips) { clearTimeout(useT); useT = setTimeout(sayUsed, 300) } })
-const RT = ['path', 'proxy', 'pcm', 'peaks', 'strip', 'status', 'error', 'transcript', 'analysis', 'duration', 'rendered', 'remarks', 'hasAudio', 'hasAlpha', 'size'] as const
+const RT = ['path', 'proxy', 'pcm', 'peaks', 'strip', 'status', 'error', 'transcript', 'analysis', 'duration', 'rendered', 'remarks', 'hasAudio', 'hasAlpha', 'size', 'tc', 'codec', 'width', 'height', 'fps'] as const
 function carry(target: Project, dropped: Record<string, any>): Project {
   const cur = get().project; return produce(target, d => {
     for (const [i, m] of Object.entries(cur.media)) { if (d.media[i]) { for (const k of RT) (d.media[i] as any)[k] = (m as any)[k]; const c = d.media[i].comp; if (c) d.media[i].duration = c.duration } else if (!(i in dropped)) d.media[i] = m }
@@ -115,7 +115,8 @@ export const isGone = (m: Media) => m.error === 'Fichier introuvable'
 /** Retrouve les rushes absents sous un dossier, demandé à l'utilisateur s'il n'est pas donné. */
 export async function relink(folder?: string) {
   folder ??= await call<string | undefined>('dialog.folder', 'Où sont les rushes ?'); if (!folder) return; const lost = Object.values(get().project.media).filter(isGone), r = await call<{ media: Media[]; other: number }>('project.relink', folder, lost)
-  resource(p => { for (const m of r.media) p.media[m.id] = { ...m, ...pendingUpd.get(m.id) } }); usedKey = ''; sayUsed(); return { found: r.media.length, missing: lost.length - r.media.length, different: r.other }
+  // Rush d'un montage repris avant d'être trouvé : son vrai timecode remplace celui qu'on avait supposé.
+  resource(p => { for (const m of r.media) { const was = p.media[m.id], d = !was?.codec && m.tc !== undefined ? (was?.tc ?? 0) - m.tc : 0; if (d) for (const t of Object.values(p.timelines)) for (const c of Object.values(t.clips)) if (c.media === m.id && c.in + d >= -0.05 && c.in + d < m.duration) c.in = Math.max(0, c.in + d); p.media[m.id] = { ...m, ...pendingUpd.get(m.id) } } }); usedKey = ''; sayUsed(); return { found: r.media.length, missing: lost.length - r.media.length, different: r.other }
 }
 export async function save(as = false) { const s = get(); let f = s.file; if (!f || as) { f = await call('dialog.save', `${s.project.name === 'Sans titre' ? 'Mon film' : s.project.name}.contrechamp`, 'contrechamp', 'Projet Contrechamp'); if (!f) return false } const name = f.split(/[\\/]/).pop()!.replace(/\.contrechamp$/i, ''); if (s.project.name === 'Sans titre' || as) resource(p => { p.name = name }); const p = get().project; f = await call<string>('project.save', p, f); set({ file: f, saved: p }); return true }
 /** Enregistre sans aucune fenêtre : à sa place, ou sous un nom dans Documents/Contrechamp. */

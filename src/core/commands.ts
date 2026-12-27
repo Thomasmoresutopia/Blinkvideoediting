@@ -394,4 +394,21 @@ cmd('switch_angle', a => `Caméra ${a.angle}`, 'Montre une autre caméra au mêm
 })
 cmd('cut_multicam', a => `Découper la scène en ${a.cuts.length} plans`, 'Découpe une scène à plusieurs caméras d’un seul coup : à chaque instant donné, passe à la caméra indiquée jusqu’au suivant. Le son reste continu.', { cuts: z.array(z.object({ at: Time, angle: z.union([z.number().int().min(1), z.string()]) })).min(1).max(2000) }, (c, a) => { const r = post.cutScene(c.p, c.tl, a.cuts.map(q => ({ at: T(c, q.at), angle: q.angle }))); return { plans: r.clips.length, ...(r.missing ? { manquants: r.missing, note: 'Certains plans gardent leur caméra : celle demandée ne filmait pas à ce moment.' } : {}) } })
 
+const Fade = z.object({ type: z.string(), dur: z.number().int().min(1) }).optional()
+cmd('build_timeline', a => `Reprendre ${a.name}`, 'Recrée une timeline entière, plan par plan.', { name: z.string(), fps: z.tuple([z.number(), z.number()]), width: z.number().int(), height: z.number().int(), markers: z.array(z.object({ t: z.number(), text: z.string() })).default([]), lanes: z.array(z.object({ kind: z.enum(['video', 'audio']), name: z.string().optional(), clips: z.array(z.object({ media: z.string().optional(), title: z.string().optional(), name: z.string(), start: z.number().int(), dur: z.number().int().min(1), in: z.number(), speed: z.number(), on: z.boolean(), gain: z.number().optional(), tf: z.record(z.string(), z.number()).optional(), tin: Fade, tout: Fade })) })) }, (c, a) => {
+  const t = newTimeline(a.name, a.width, a.height, a.fps); t.tracks = []; c.p.timelines[t.id] = t; c.p.active = t.id; let plans = 0; const twins = new Map<string, Clip>()
+  for (const l of [...a.lanes.filter(l => l.kind === 'video'), ...a.lanes.filter(l => l.kind === 'audio')]) {
+    const k = ops.addTrack(t, l.kind, l.name && !t.tracks.some(x => x.name === l.name) ? l.name : undefined); let end = 0
+    for (const q of [...l.clips].sort((x, y) => x.start - y.start)) {
+      const cut = Math.max(0, end - q.start, -q.start), m = q.media ? c.p.media[q.media] : undefined, start = q.start + cut, dur = q.dur - cut; if (dur < 1 || !m && q.title === undefined) continue
+      const x: Clip = m ? { ...ops.mediaClip(m, k.id, start, dur, q.in + (q.speed > 0 ? toSec(t, cut) * q.speed : 0), q.name || undefined) } : { id: uid('c'), kind: 'title', name: q.title!.split('\n')[0].slice(0, 40) || 'Titre', track: k.id, start, dur, in: 0, title: { text: q.title!, size: 84, weight: 650 } }
+      if (q.speed !== 1 && m) x.speed = q.speed; if (!q.on) x.on = false; if (q.gain) x.audio = { gain: q.gain }; if (q.tf && Object.keys(q.tf).length) x.tf = q.tf; if (q.tin) x.tin = q.tin; if (q.tout) x.tout = q.tout; try { ops.limitToSource(c.p, t, x) } catch { continue }
+      if (m) { const s = `${m.id}|${x.start}|${x.dur}|${x.in.toFixed(2)}`; if (l.kind === 'video') { twins.set(s, x); plans++ } else { const v = twins.get(s); if (v) { twins.delete(s); v.link = x.link = uid('l') } if (x.tin) { (x.audio ??= {}).fadeIn = x.tin.dur >> 1; delete x.tin } if (x.tout) { (x.audio ??= {}).fadeOut = x.tout.dur >> 1; delete x.tout } } } else plans++
+      t.clips[x.id] = x; end = clipEnd(x)
+    }
+  }
+  for (const k of ['video', 'audio'] as const) if (!t.tracks.some(x => x.kind === k)) ops.addTrack(t, k)
+  t.markers = a.markers.filter(m => m.t >= 0).map(m => ({ id: uid('k'), t: Math.round(m.t), text: m.text, by: 'user' as const })).sort((x, y) => x.t - y.t); c.select = []; c.seek = 0; return { timeline: t.id, plans }
+})
+
 export const COMMANDS = new Map(reg.map(c => [c.name, c]))

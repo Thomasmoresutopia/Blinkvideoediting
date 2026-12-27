@@ -184,7 +184,7 @@ async function revive(ms: Media[]) {
   const list = ms.filter(m => m.error !== Relink.GONE && m.status !== 'error'); await pool(list.filter(m => m.kind !== 'audio' && !m.proxy), 4, async m => { try { if (m.kind === 'image') m.proxy = allow(await F.still(m)); else if (F.direct(m, await F.probe(m.path))) m.proxy = m.path; if (m.proxy) m.status = 'ready' } catch (e: any) { m.status = 'error'; m.error = e.message } }); for (const m of list) { if (m.kind === 'audio') m.status = 'ready'; if (m.status !== 'error') plan(m) } setTimeout(pump, 400)
 }
 /** Cherche les rushes absents dans un dossier choisi, et rend ceux qu'il a retrouvés. */
-async function relink(root: string, lost: Media[]) { const r = await Relink.search(lost, path.resolve(root)), ms = lost.filter(m => r.found.has(m.id)); for (const m of ms) moved(m, r.found.get(m.id)!); await revive(ms); return { media: ms, other: r.other } }
+async function relink(root: string, lost: Media[]) { const r = await Relink.search(lost, path.resolve(root)), ms = lost.filter(m => r.found.has(m.id)); for (const m of ms) { moved(m, r.found.get(m.id)!); if (!m.codec) { const was = m.tc, name = m.name; Object.assign(m, await F.describe(m.path, m.id)); m.name = name.includes('.') ? name : m.name; if (was !== undefined && m.tc === undefined) m.tc = undefined } } await revive(ms); return { media: ms, other: r.other } }
 
 // ——— Export
 function runExport(project: Project, opts: ExportOpts, luts: Record<string, string>) {
@@ -237,6 +237,13 @@ const api: Record<string, (...a: any[]) => any> = {
   'brand.site': (u: string) => job(`Charte de ${u.replace(/^https?:\/\//, '').slice(0, 40)}`, async () => { const r = await Motion.brandOf(u, D('marques')); allow(r.brand.logo); return r }).promise, 'brand.list': () => { try { return JSON.parse(fs.readFileSync(path.join(D('marques'), 'chartes.json'), 'utf8')) } catch { return [] } }, 'brand.keep': (l: any[]) => { fs.writeFileSync(path.join(D('marques'), 'chartes.json'), JSON.stringify(l)); for (const b of l) allow(b.logo); return l },
   'project.save': (p: Project, f: string) => { const x = /\.contrechamp$/i.test(f) ? f : f + '.contrechamp'; SAVE(p, x); recent(x); return x },
   'project.autosave': (p: Project, f?: string) => { SAVE(p, path.join(D('sauvegardes'), `${p.id}.contrechamp`)); fs.writeFileSync(path.join(D('sauvegardes'), 'dernier.json'), JSON.stringify({ id: p.id, file: f ?? null, at: Date.now() })) },
+  'conform.read': (f: string) => { const p = path.resolve(f.replace(/^~(?=$|[\\/])/, os.homedir())), x = fs.statSync(p).isDirectory() ? path.join(p, 'Info.fcpxml') : p; if (!/\.(edl|fcpxml|xml|otio)$/i.test(x) || fs.statSync(x).size > 3e8) throw new Error('Fichier EDL, FCPXML, XML ou OTIO attendu.'); const b = fs.readFileSync(x); return b[0] === 0xff && b[1] === 0xfe ? b.toString('utf16le') : b.toString('utf8') },
+  /** Rushes cités par un montage : à leur place, à côté du fichier, puis dans le dossier indiqué. */
+  'conform.find': async (l: { id: string; path: string }[], folder: string | undefined, file: string) => {
+    const out: Record<string, string> = {}, rest: { id: string; path: string; size: number }[] = []; for (const x of l) if (path.isAbsolute(x.path) && fs.existsSync(x.path) && fs.statSync(x.path).isFile()) out[x.id] = x.path; else rest.push({ ...x, size: 0 }); if (!rest.length) return out
+    for (const root of [folder && path.resolve(folder.replace(/^~(?=$|[\\/])/, os.homedir())), path.dirname(path.resolve(file))]) { if (!root) continue; const r = await Relink.search(rest.filter(x => !out[x.id]), root); for (const [k, v] of r.found) out[k] = v } return out
+  },
+  'dialog.conform': async () => (await dialog.showOpenDialog(win!, { title: 'Montage à reprendre', filters: [{ name: 'Montage', extensions: ['edl', 'fcpxml', 'xml', 'otio'] }], properties: ['openFile'] })).filePaths[0],
   'project.open': openProject, 'project.relink': relink, 'dialog.folder': async (title: string) => (await dialog.showOpenDialog(win!, { title, properties: ['openDirectory'] })).filePaths[0],
   'project.recover': async () => { try { const l = JSON.parse(fs.readFileSync(path.join(D('sauvegardes'), 'dernier.json'), 'utf8')); const r = await openProject(path.join(D('sauvegardes'), `${l.id}.contrechamp`)); return { ...r, file: l.file } } catch { return null } },
   'file.write': (name: string, text: string) => { fs.mkdirSync(path.dirname(name), { recursive: true }); fs.writeFileSync(name, text); return name },

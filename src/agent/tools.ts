@@ -277,7 +277,7 @@ motionTools({ tool, media, ready, transcribe, sheet, image, solo, Time })
 appTools({ tool })
 postTools({ tool, media, ready, sheet, image, solo, Time })
 /** Commandes internes : l'agent passe par un outil plus complet du même geste. */
-const INNER = new Set(['add_composition', 'update_composition', 'restore_project', 'set_sync', 'create_multicam'])
+const INNER = new Set(['add_composition', 'update_composition', 'restore_project', 'set_sync', 'create_multicam', 'build_timeline'])
 for (const c of COMMANDS.values()) if (!INNER.has(c.name)) T.push({ name: c.name, doc: c.doc, args: c.args, run: async (a, x) => {
   if (c.name === 'create_shader') checkShader(a); if (c.name === 'add_effect' && a.type === 'chroma-key' && !a.params?.color) a = await keyed(a); if (c.name === 'edit_graph') a = await graphed(a)
   const before = tlOf(), r = dispatch(c.name, a, { by: 'agent', turn: x.turn }), tl = tlOf(), lost = /^(add|move|slip|trim)_?/.test(c.name) && before.id === tl.id ? Object.values(before.clips).filter(q => !tl.clips[q.id]).map(q => q.name) : []

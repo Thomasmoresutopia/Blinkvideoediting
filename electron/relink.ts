@@ -22,7 +22,8 @@ export function near(lost: Lost[], roots: string[]): Map<string, string> {
 }
 /** Parcourt un dossier choisi par l'utilisateur. Même nom et même taille ; à égalité, le chemin qui ressemble le plus à l'ancien. `other` compte les fichiers du même nom dont la taille diffère. */
 export async function search(lost: Lost[], root: string): Promise<{ found: Map<string, string>; other: number }> {
-  const found = near(lost, [root]), rest = new Map<string, Lost[]>(), best = new Map<string, number>(), named = new Set<string>()
+  // Une EDL ne donne souvent que le nom du plan, sans extension.
+  const bare = (s: string) => s.replace(/\.[a-z0-9]{2,5}$/, ''), found = near(lost, [root]), rest = new Map<string, Lost[]>(), best = new Map<string, number>(), named = new Set<string>()
   for (const m of lost) if (!found.has(m.id)) { const k = parts(m.path).pop()!.toLowerCase(); rest.set(k, [...(rest.get(k) ?? []), m]) }
   let todo = rest.size ? [root] : [], seen = 0
   while (todo.length && seen < 3e6) {
@@ -31,7 +32,7 @@ export async function search(lost: Lost[], root: string): Promise<{ found: Map<s
       let l: fs.Dirent[]; try { l = await fs.promises.readdir(dir, { withFileTypes: true }) } catch { return } seen += l.length
       for (const e of l) {
         const f = path.join(dir, e.name); if (e.isDirectory()) { if (!e.name.startsWith('.') && e.name !== '$RECYCLE.BIN' && e.name !== 'node_modules') next.push(f); continue }
-        for (const m of rest.get(e.name.toLowerCase()) ?? []) { if (!same(f, m)) { named.add(m.id); continue } const a = parts(m.path).reverse(), b = parts(f).reverse(); let n = 0; while (n < a.length && a[n].toLowerCase() === b[n]?.toLowerCase()) n++; if (n > (best.get(m.id) ?? 0)) { best.set(m.id, n); found.set(m.id, f) } }
+        for (const m of rest.get(e.name.toLowerCase()) ?? (/\.(mov|mp4|mxf|mkv|avi|m4v|wav|aiff?|mp3|m4a|braw|r3d|mts|png|jpe?g|tiff?|exr)$/i.test(e.name) ? rest.get(bare(e.name.toLowerCase())) : undefined) ?? []) { if (!same(f, m)) { named.add(m.id); continue } const a = parts(m.path).reverse(), b = parts(f).reverse(); let n = 0; while (n < a.length && a[n].toLowerCase() === b[n]?.toLowerCase()) n++; if (n > (best.get(m.id) ?? -1)) { best.set(m.id, n); found.set(m.id, f) } }
       }
     })); todo = next.concat(todo)
   }
