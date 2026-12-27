@@ -41,11 +41,11 @@ export function duckCurve(p: Project, tl: Timeline, t: Track, peaks: Map<string,
   const o = new Float32Array(n), g = 10 ** (t.duck / 20), A = 1 - Math.exp(-1 / (fps * 0.1)), R = 1 - Math.exp(-1 / (fps * 0.35)); let v = 1; for (let i = 0; i < n; i++) { const target = w[i] ? g : 1; v += (target - v) * (target < v ? A : R); o[i] = v } return o.subarray(lead, Math.max(lead, n - pre))
 }
 /** Mixage hors ligne d'un segment [from, to[ en secondes. */
-export async function mixdown(p: Project, tl: Timeline, from: number, to: number, load: (c: Clip, m: Media, at: number, n: number) => Promise<Float32Array>, peaks: Map<string, Uint8Array>, gain = 1): Promise<[Float32Array, Float32Array]> {
+export async function mixdown(p: Project, tl: Timeline, from: number, to: number, load: (c: Clip, m: Media, at: number, n: number) => Promise<Float32Array>, peaks: Map<string, Uint8Array>, gain = 1, /** Pistes à garder ; les baisses automatiques tiennent compte de toutes. */ keep?: Set<string>): Promise<[Float32Array, Float32Array]> {
   const pre = Math.min(from, 2), n = Math.max(1, Math.round((to - from + pre) * RATE)), ctx = new OfflineAudioContext(2, n, RATE), master = ctx.createGain(); master.gain.value = gain; master.connect(ctx.destination); const fps = fpsOf(tl), a = from - pre, buses = new Map<string, ReturnType<typeof trackBus>>()
   for (const t of tl.tracks) if (t.kind === 'audio') { const b = trackBus(ctx, master, t), s = duckCurve(p, tl, t, peaks, Math.floor(a * fps), Math.ceil(to * fps) + 1); if (s) { if (s.length > 1) b.duck.setValueCurveAtTime(s, 0, Math.min((s.length - 1) / fps, n / RATE)) } buses.set(t.id, b) }
   for (const c of audible(tl)) {
-    const s = toSec(tl, c.start), e = toSec(tl, clipEnd(c)); if (e <= a || s >= to) continue; const m = p.media[c.media!], st = Math.max(s, a), en = Math.min(e, to), f0 = (st - s) * fps, len = Math.round((en - st) * RATE)
+    if (keep && !keep.has(c.track)) continue; const s = toSec(tl, c.start), e = toSec(tl, clipEnd(c)); if (e <= a || s >= to) continue; const m = p.media[c.media!], st = Math.max(s, a), en = Math.min(e, to), f0 = (st - s) * fps, len = Math.round((en - st) * RATE)
     if (len < 1) continue; const d = await load(c, m, Math.max(0, Math.round(pcmTime(tl, c, m, f0) * RATE)), len); const nf = d.length / 2; if (nf < 1) continue; const buf = ctx.createBuffer(2, nf, RATE), L = buf.getChannelData(0), R = buf.getChannelData(1); for (let i = 0; i < nf; i++) { L[i] = d[i * 2]; R[i] = d[i * 2 + 1] }
     const x = clipStrip(ctx, buses.get(c.track)!.input, tl, c, f0, st - a), q = ctx.createBufferSource(); q.buffer = buf; q.connect(x.input); q.start(st - a)
   }

@@ -3,9 +3,10 @@ import { ipcRenderer } from 'electron'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { mixdown, pcmFilter, pcmSpec } from '../src/audio/graph'
+import { audible, mixdown, pcmFilter, pcmSpec } from '../src/audio/graph'
+import { roleOf } from '../src/core/post'
 import type { ExportOpts } from '../src/core/formats'
-import type { Media, Project } from '../src/core/types'
+import type { Media, Project, Role } from '../src/core/types'
 import { duration, fpsOf, toSec } from '../src/core/util'
 import { parseCube } from '../src/engine/curves'
 import type { Tex } from '../src/engine/gl'
@@ -45,19 +46,28 @@ class Source {
 }
 /** Réglages mesurés sur des images nettes, des images avec grain et de la 3D : à qualité égale ou meilleure (PSNR, SSIM) que l'ancien « medium » 15 / 19 / 24, deux à trois fois et demie plus vite, pour un fichier à peine plus gros en haute qualité. */
 const X264 = [['veryfast', '-crf', '12'], ['faster', '-crf', '18'], ['faster', '-crf', '24']], X265 = [['veryfast', '-crf', '14'], ['medium', '-crf', '20'], ['medium', '-crf', '25']]
+const ROLES: Role[] = ['dialogue', 'musique', 'effets', 'ambiance'], NAMES: Record<Role, string> = { dialogue: 'dialogues', musique: 'musique', effets: 'effets', ambiance: 'ambiances' }
 /** Plafond des crêtes, en dB : garde la marge que réclame la compression AAC. */
 const CEILING = -1.7
 async function run(p: Project, o: ExportOpts, luts: Record<string, string>, prog: (f: number, m: string) => void, stopped: () => boolean) {
   const tl = p.timelines[o.timeline], fps = fpsOf(tl), from = Math.max(0, o.from ?? 0), to = Math.min(o.to ?? duration(tl), Math.max(duration(tl), 1)), n = to - from; if (n < 1) throw new Error('La timeline est vide.')
-  const only = o.format === 'wav', silent = o.format === 'png' || o.format === 'gif', tmp = path.join(F.cacheDir(), `mix-${Date.now()}.f32`), partial = o.format === 'png' ? o.out : o.out.replace(/(\.\w+)$/, '.en-cours$1'); let hasAudio = false, vol = 0, loud: any
+  const only = o.format === 'wav' || o.format === 'stems', silent = o.format === 'png' || o.format === 'gif', tmp = path.join(F.cacheDir(), `mix-${Date.now()}.f32`), partial = o.format === 'png' ? o.out : o.out.replace(/(\.\w+)$/, '.en-cours$1'); let hasAudio = false, vol = 0, loud: any, mixed: { role: Role; file: string; peak: number }[] = []
   fs.mkdirSync(path.dirname(o.out), { recursive: true })
   // Mieux vaut le dire tout de suite qu'au bout de deux heures : mixage temporaire plus une estimation large du fichier.
   { const need = (silent ? 0 : n / fps * 384e3) + n / fps * ({ h264: 2.5e6, h265: 2e6, prores422hq: 28e6, prores4444: 42e6, dnxhr: 28e6 } as Record<string, number>)[o.format]! * (o.scale ?? 1) ** 2 * tl.width * tl.height / 2.07e6 || 0; let free = Infinity; try { const d = fs.statfsSync(path.dirname(o.out)); free = d.bavail * d.bsize } catch { /* système sans mesure */ } if (free < need) throw new Error(`Il faut environ ${Math.ceil(need / 1e9)} Go libres pour cet export, il en reste ${(free / 1e9).toFixed(1)}. Choisissez un autre disque ou une qualité plus légère.`) }
-  const ain = ['-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', tmp], limit = `alimiter=limit=${10 ** (CEILING / 20)}:level=false:latency=true`
+  const six = o.layout === '5.1' && !silent && o.format !== 'stems', ain = ['-f', 'f32le', '-ar', '48000', ...(six ? ['-ch_layout', '5.1'] : ['-ac', '2']), '-i', tmp], limit = `alimiter=limit=${10 ** (CEILING / 20)}:level=false:latency=true`
   if (!silent) {
-    prog(0.01, 'Mixage'); const peaks = new Map<string, Uint8Array>(); for (const m of new Set(Object.values(tl.clips).map(c => p.media[c.media ?? '']))) if (m?.peaks && fs.existsSync(m.peaks)) peaks.set(m.id, fs.readFileSync(m.peaks)); const pcms = new Map<string, Promise<string>>(), fd = fs.openSync(tmp, 'w'), A = from / fps, B = to / fps
+    prog(0.01, 'Mixage'); const peaks = new Map<string, Uint8Array>(); mixed = []; for (const m of new Set(Object.values(tl.clips).map(c => p.media[c.media ?? '']))) if (m?.peaks && fs.existsSync(m.peaks)) peaks.set(m.id, fs.readFileSync(m.peaks)); const pcms = new Map<string, Promise<string>>(), A = from / fps, B = to / fps
     const load = async (c: any, m: Media, at: number, len: number) => { const s = pcmSpec(p, c); let f = pcms.get(s.key); if (!f) pcms.set(s.key, f = F.pcm(m.path, pcmFilter(s.speed, s.denoise))); const h = fs.openSync(await f, 'r'), size = fs.fstatSync(h).size, k = Math.max(0, Math.min(len * 8, size - at * 8)), b = Buffer.alloc(len * 8); if (k) fs.readSync(h, b, 0, k, at * 8); fs.closeSync(h); return new Float32Array(b.buffer, b.byteOffset, len * 2) }
-    let pk = 0; for (let t = A; t < B - 1e-6; t += 60) { if (stopped()) throw new Error('Annulé'); const [L, R] = await mixdown(p, tl, t, Math.min(B, t + 60), load, peaks), b = new Float32Array(L.length * 2); for (let i = 0; i < L.length; i++) { b[i * 2] = L[i]; b[i * 2 + 1] = R[i]; const a = Math.max(Math.abs(L[i]), Math.abs(R[i])); if (a > pk) pk = a } fs.writeSync(fd, Buffer.from(b.buffer)); prog(0.01 + 0.04 * (t - A) / (B - A), 'Mixage') } fs.closeSync(fd); hasAudio = pk > 1e-5
+    const roles = new Map(tl.tracks.filter(t => t.kind === 'audio').map(t => [t.id, roleOf(p, tl, t)])), parts = o.format === 'stems' || six ? ROLES.filter(r => audible(tl).some(c => roles.get(c.track) === r)) : [], steps = 1 + parts.length
+    const pass = async (file: string, step: number, keep?: Set<string>) => { const fd = fs.openSync(file, 'w'); let pk = 0; for (let t = A; t < B - 1e-6; t += 60) { if (stopped()) throw new Error('Annulé'); const [L, R] = await mixdown(p, tl, t, Math.min(B, t + 60), load, peaks, 1, keep), b = new Float32Array(L.length * 2); for (let i = 0; i < L.length; i++) { b[i * 2] = L[i]; b[i * 2 + 1] = R[i]; const a = Math.max(Math.abs(L[i]), Math.abs(R[i])); if (a > pk) pk = a } fs.writeSync(fd, Buffer.from(b.buffer)); prog(only ? 0.01 + 0.9 * (step + (t - A) / (B - A)) / steps : 0.01 + 0.04 * (step + (t - A) / (B - A)) / steps, 'Mixage') } fs.closeSync(fd); return pk }
+    hasAudio = await pass(tmp, 0) > 1e-5
+    if (hasAudio) for (const [i, r] of parts.entries()) { const f = tmp.replace('.f32', `-${r}.f32`); mixed.push({ role: r, file: f, peak: 0 }); mixed[i].peak = await pass(f, i + 1, new Set([...roles].filter(([, x]) => x === r).map(([k]) => k))) }
+    if (hasAudio && six) {
+      // Le centre reprend ce que les dialogues ont de commun aux deux côtés : ramené en stéréo, le mixage retrouve ses niveaux.
+      const front = 'c0=c0|c1=c1', pan: Record<Role, string> = { dialogue: 'c0=0.5*c0-0.5*c1|c1=0.5*c1-0.5*c0|c2=0.7071*c0+0.7071*c1', musique: `${front}|c4=0.25*c0|c5=0.25*c1`, effets: front, ambiance: 'c0=0.8*c0|c1=0.8*c1|c4=0.6*c0|c5=0.6*c1' }, out = tmp.replace('.f32', '-51.f32')
+      await F.run(['-y', ...mixed.flatMap(m => ['-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', m.file]), '-filter_complex', `${mixed.map((m, i) => `[${i}:a]pan=5.1|${pan[m.role]}[p${i}]`).join(';')};${mixed.map((_, i) => `[p${i}]`).join('')}amix=inputs=${mixed.length}:normalize=0[o]`, '-map', '[o]', '-f', 'f32le', out]); fs.renameSync(out, tmp)
+    }
     if (hasAudio) {
       const meter = async (af: string) => { const e = await F.run([...ain, '-af', af + 'ebur128=peak=true:framelog=quiet', '-f', 'null', '-']), s = e.slice(e.lastIndexOf('Summary')), get = (r: RegExp) => +(s.match(r)?.[1] ?? -70); return { integrated: get(/I:\s+(-?[\d.]+)/), peak: get(/Peak:\s+(-?[\d.]+)/) } }
       loud = await meter('')
@@ -70,6 +80,16 @@ async function run(p: Project, o: ExportOpts, luts: Record<string, string>, prog
   }
   // Limiteur en suréchantillonnage : les crêtes entre deux échantillons comptent aussi, sinon le fichier compressé dépasse 0 dB à la lecture.
   const af = ['-af', `volume=${vol.toFixed(2)}dB,aresample=192000,${limit},aresample=48000`]
+  if (o.format === 'stems') {
+    if (!hasAudio) throw new Error('Aucun son dans la timeline.'); const base = o.out.replace(/\.wav$/i, ''), files: Record<string, string> = {}, g = (d: number) => `volume=${d.toFixed(2)}dB`, raw = (f: string) => ['-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', f]
+    // Même gain partout, sans limiteur : additionnées, les pistes redonnent le mixage. Si l'une dépasse, toutes baissent ensemble.
+    const top = Math.max(...mixed.map(m => 20 * Math.log10(m.peak + 1e-9))) + vol, cut = Math.max(0, top + 0.3), v = vol - cut, wav = async (name: string, args: string[]) => { files[name] = `${base} - ${name}.wav`; await F.run(['-y', ...args, '-c:a', 'pcm_s24le', files[name]]) }
+    await wav('mixage', [...ain, ...af]); for (const m of mixed) await wav(NAMES[m.role], [...raw(m.file), '-af', g(v)])
+    const me = mixed.filter(m => m.role !== 'dialogue'); if (me.length) await wav('version internationale', [...me.flatMap(m => raw(m.file)), '-filter_complex', `${me.map((_, i) => `[${i}:a]`).join('')}amix=inputs=${me.length}:normalize=0,${g(v)}[o]`, '-map', '[o]'])
+    for (const f of [tmp, ...mixed.map(m => m.file)]) fs.rmSync(f, { force: true })
+    return { file: files.mixage, files, duration: n / fps, loudness: loud && { before: loud.integrated, target: o.loudness }, ...(cut > 0.05 ? { note: `Pistes séparées baissées de ${cut.toFixed(2)} dB pour ne pas saturer.` } : {}) }
+  }
+  for (const m of mixed) fs.rmSync(m.file, { force: true })
   if (only) { if (!hasAudio) throw new Error('Aucun son dans la timeline.'); await F.run(['-y', ...ain, ...af, '-c:a', 'pcm_s24le', partial]); fs.renameSync(partial, o.out); fs.rmSync(tmp, { force: true }); return { file: o.out, duration: n / fps, loudness: loud && { before: loud.integrated, target: o.loudness } } }
 
   const cv = new OffscreenCanvas(16, 16), R = new Renderer(cv), g = R.gl, gl = g.gl; if (gl.getExtension('OES_texture_float_linear') && gl.getExtension('EXT_color_buffer_float')) g.depth = 'f32'
@@ -110,7 +130,7 @@ async function run(p: Project, o: ExportOpts, luts: Record<string, string>, prog
     prores422hq: [...vf('yuv422p10le'), '-c:v', 'prores_ks', '-profile:v', '3', '-vendor', 'apl0', ...tag], prores4444: [...vf(alpha ? 'yuva444p10le' : 'yuv444p10le'), '-c:v', 'prores_ks', '-profile:v', '4', '-vendor', 'apl0', '-alpha_bits', alpha ? '16' : '0', ...tag],
     dnxhr: [...vf('yuv422p10le'), '-c:v', 'dnxhd', '-profile:v', 'dnxhr_hqx', ...tag], png: ['-c:v', 'png', '-pix_fmt', alpha ? 'rgba64be' : 'rgb48be', '-start_number', String(from)], gif: ['-vf', `fps=${Math.min(15, fps)},scale=${Math.min(W, 720)}:-2:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a`],
   }
-  const audio = hasAudio ? [...ain] : [], amap = hasAudio ? ['-map', '0:v', '-map', '1:a', ...af, ...(['h264', 'h265'].includes(o.format) ? ['-c:a', 'aac', '-b:a', '320k'] : ['-c:a', 'pcm_s24le'])] : ['-map', '0:v'], target = o.format === 'png' ? path.join(o.out.replace(/\.png$/, ''), '%06d.png') : partial; if (o.format === 'png') fs.mkdirSync(path.dirname(target), { recursive: true })
+  const audio = hasAudio ? [...ain] : [], amap = hasAudio ? ['-map', '0:v', '-map', '1:a', ...af, ...(['h264', 'h265'].includes(o.format) ? ['-c:a', 'aac', '-b:a', six ? '512k' : '320k'] : ['-c:a', 'pcm_s24le'])] : ['-map', '0:v'], target = o.format === 'png' ? path.join(o.out.replace(/\.png$/, ''), '%06d.png') : partial; if (o.format === 'png') fs.mkdirSync(path.dirname(target), { recursive: true })
   const c = spawn(F.ffmpegPath(), ['-hide_banner', '-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', flat ? shape![0] : 'rgba64le', ...(flat ? ['-color_range', 'tv', '-colorspace', tags[2]] : []), '-s', `${W}x${H}`, '-r', `${tl.fps[0]}/${tl.fps[1]}`, '-i', 'pipe:0', ...audio, ...amap, ...enc[o.format], '-frames:v', String(o.format === 'gif' ? 1e6 : n), target], { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true }); let err = ''; c.stderr!.on('data', d => err += d); c.stdin!.on('error', () => {})
   const done = new Promise<void>((k, no) => c.on('close', x => x ? no(new Error('Encodage : ' + err.trim().slice(-300))) : k())); done.catch(() => {}); let warn = 0, took = 0
   // Lecture asynchrone par tampon de pixels : la carte graphique et l'encodeur travaillent en parallèle.

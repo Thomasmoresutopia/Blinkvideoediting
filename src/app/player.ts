@@ -166,7 +166,9 @@ class Sound {
   private re: any; restart() { clearTimeout(this.re); this.re = setTimeout(() => { if (this.on) this.start(this.frame(active(get().project))) }, 90) }
   private halt() { clearTimeout(this.timer); for (const s of this.srcs) try { s.stop() } catch { /* pas commencé */ } this.srcs.clear(); this.strips.forEach(x => x.s.dispose()); this.strips.clear(); this.buses.forEach(b => b.dispose()); this.buses.clear() }
   stop() { this.on = false; this.gen++; this.halt() }
-  duck(on: boolean) { this.master.gain.setTargetAtTime(on ? 0.12 : 1, this.ctx.currentTime, 0.05) }
+  private mute = false; /** Film muet pendant une prise de voix sans casque. */ quiet(on: boolean) { this.mute = on; this.duck(false) }
+  /** Instant de l'horloge sonore où passe une image. */ when(f: number) { return this.t0 + (f - this.f0) / fpsOf(active(get().project)) }
+  duck(on: boolean) { this.master.gain.setTargetAtTime(this.mute ? 0 : on ? 0.12 : 1, this.ctx.currentTime, 0.05) }
   file(p: Project, c: Clip): Promise<string> | undefined { const s = pcmSpec(p, c); if (!s.media.hasAudio) return; if (s.speed === 1 && !s.denoise && s.media.pcm) return Promise.resolve(s.media.pcm); const k = s.key; let f = this.files.get(k); if (!f) { this.files.set(k, f = call<string>('audio.prepare', s.media, s.speed, s.denoise)); f.catch(() => this.files.delete(k)) } return f }
   async read(p: Project, c: Clip, at: number, n: number): Promise<Float32Array> { const f = await this.file(p, c); if (!f) return new Float32Array(0); const r = await fetch(url(f), { headers: { range: `bytes=${at * 8}-${(at + n) * 8 - 1}` } }); if (!r.ok) return new Float32Array(0); const b = await r.arrayBuffer(); return new Float32Array(b, 0, Math.floor(b.byteLength / 8) * 2) }
   private fill(p: Project, tl: Timeline, g: number) {

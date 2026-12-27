@@ -216,6 +216,14 @@ const api: Record<string, (...a: any[]) => any> = {
   'media.analyze': (m: Media) => job(`Analyse de ${m.name}`, (p, s) => F.analyze(m, m.proxy ?? m.path, p, s)).promise,
   'media.reveal': (p: string) => { if (fs.existsSync(p)) shell.showItemInFolder(p) },
   'audio.prepare': async (m: Media, speed: number, denoise: number) => allow(await F.pcm(m.path, pcmFilter(speed, denoise))),
+  'audio.align': (files: { id: string; path: string }[], pairs: [string, string][]) => job('Synchronisation du son', (p, s) => compute('align', { files, pairs }, p, s)).promise,
+  /** Copie d'un son ramenée à l'horloge de la caméra : deux appareils dérivent de quelques images par heure. */
+  'audio.conform': (m: Media, drift: number) => job(`Mise à l’heure de ${m.name}`, async (_, s) => { const out = outFile('son-cale', '.wav'); let best = [48000, 48000], e = Infinity; for (let r = 96000; r < 192000; r++) { const q = Math.round(r * (1 + drift)), d = Math.abs(q / r - 1 - drift); if (d < e) { e = d; best = [r, q] } } await F.run(['-y', '-i', m.path, '-vn', '-map', '0:a:0', '-af', `aresample=${best[0]}:async=1:first_pts=0,asetrate=${best[1]},aresample=48000`, '-c:a', 'pcm_s24le', out], { signal: s }); const n = await importFile(out, { by: 'derived', from: m.id }); n.name = m.name.replace(/(\.\w+)?$/, ' (calé).wav'); return n }).promise,
+  /** Prise de voix : WAV 24 bits, sans perte. */
+  'take.save': async (x: Float32Array, rate: number, name: string) => {
+    const n = x.length, b = Buffer.alloc(44 + n * 3); b.write('RIFF', 0); b.writeUInt32LE(36 + n * 3, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 3, 28); b.writeUInt16LE(3, 32); b.writeUInt16LE(24, 34); b.write('data', 36); b.writeUInt32LE(n * 3, 40)
+    for (let i = 0; i < n; i++) b.writeIntLE(Math.max(-8388608, Math.min(8388607, Math.round(x[i] * 8388607))), 44 + i * 3, 3); const out = outFile('prise', '.wav'); fs.writeFileSync(out, b); const m = await importFile(out, { by: 'derived' }); m.name = name + '.wav'; return m
+  },
   'lut.read': (p: string) => { if (!/\.cube$/i.test(p) || fs.statSync(p).size > 6e7) throw new Error('Fichier .cube attendu.'); return fs.readFileSync(p, 'utf8') },
   'comp.inspect': (spec: CompSpec) => Comps.inspect(spec), 'comp.render': film, 'comp.frames': async (spec: CompSpec, times: number[], width?: number) => { const r = await Comps.frames(spec, times, width); return { report: r.report, frames: r.frames.map(f => ({ t: f.t, jpeg: new Uint8Array(f.jpeg) })) } },
   'comp.templates': () => Motion.templates(HERE), 'comp.styles': () => Motion.styles(HERE), 'comp.catalogue': () => Motion.catalogue(HERE).guides, 'comp.guide': (id: string) => Motion.guide(HERE, id), 'comp.fromCatalogue': (id: string) => Motion.fromCatalogue(HERE, id, D('compositions')),

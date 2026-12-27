@@ -1,6 +1,7 @@
 // Processus de calcul : modèles locaux et suivi, hors du processus principal pour garder l'interface fluide.
 import * as F from './ffmpeg'
 import * as S from './speech'
+import * as Sync from './sync'
 import * as V from './vision'
 import { net } from 'electron'
 
@@ -21,6 +22,11 @@ const fns: Record<string, (a: any, p: (f: number, m?: string) => void, s: AbortS
   transcribe: (a, p, s) => S.transcribe(a.pcm, a.size, a.language, p, s),
   dictate: a => S.dictate(new Float32Array(a.pcm.buffer ?? a.pcm, a.pcm.byteOffset ?? 0, (a.pcm.byteLength ?? 0) / 4), a.size, a.language),
   warm: async (a, p) => { await S.load(a.size, p) },
+  /** Compare des sons deux à deux ; chacun n'est lu qu'une fois. */
+  align: async (a: { files: { id: string; path: string }[]; pairs: [string, string][] }, p, s) => {
+    const heard = new Map<string, Sync.Sound | null>(); let n = 0; for (const f of a.files) { p(0.8 * n++ / a.files.length, 'Écoute des prises'); heard.set(f.id, await Sync.load(f.path, s).catch(e => { if (s.aborted) throw e; return null })) }
+    const out: any[] = []; n = 0; for (const [x, y] of a.pairs) { if (s.aborted) throw new Error('Annulé'); p(0.8 + 0.2 * n++ / a.pairs.length, 'Comparaison'); const A = heard.get(x), B = heard.get(y), m = A && B ? Sync.align(A, B) : null; if (m) out.push({ a: x, b: y, ...m, sure: m.score >= Sync.SURE }); await new Promise(k => setImmediate(k)) } return out
+  },
   backend: async () => V.backend(),
 }
 port.on('message', async (e: any) => {

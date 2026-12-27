@@ -52,6 +52,12 @@ export interface Media {
   notes?: string
   transcript?: Transcript
   analysis?: MediaAnalysis
+  /** Heure de tournage du début du fichier, en secondes depuis minuit : timecode de la caméra ou de l'enregistreur. */
+  tc?: number
+  /** Son enregistré à part : temps dans ce son = temps dans le rush × (1 + drift) + offset. */
+  sync?: Sync
+  /** Prise de voix faite dans l'application : même groupe, même texte. */
+  take?: { group: string; n: number }
   /** Origine d'un média produit par l'IA ou dérivé d'un autre. */
   origin?: { by: 'ai' | 'derived'; from?: string; at?: number; prompt?: string; model?: string }
   /** Composition animée : le fichier de `path` en est le rendu, refait dès que ses pages changent. */
@@ -61,6 +67,11 @@ export interface Media {
   /** Remarques du dernier rendu : fichiers absents, erreurs de script. */
   remarks?: string[]
 }
+
+export interface Sync { media: string; offset: number; drift?: number; by: 'son' | 'timecode' | 'main'; score?: number }
+/** Plusieurs prises d'une même scène. `at` : instant de la scène où commence le fichier. */
+export interface Angle { media: string; label: string; at: number; /** Horloge de la caméra par rapport à celle de la scène. */ drift?: number }
+export interface Multicam { id: string; name: string; angles: Angle[]; /** Son de toute la scène, quel que soit l'angle montré. */ sound?: { media: string; at: number } }
 
 export interface Shape {
   type: 'ellipse' | 'rect' | 'poly' | 'gradient'
@@ -194,9 +205,12 @@ export interface Clip {
   tout?: Transition
   follow?: { tracker: string; clip: string; mode: 'position' | 'full' }
   color?: string
+  /** Scène à plusieurs caméras dont ce plan montre un angle. */
+  cam?: string
 }
 
-export interface Track { id: string; name: string; kind: 'video' | 'audio'; mute?: boolean; solo?: boolean; lock?: boolean; gain?: number; pan?: number; duck?: number }
+export interface Track { id: string; name: string; kind: 'video' | 'audio'; mute?: boolean; solo?: boolean; lock?: boolean; gain?: number; pan?: number; duck?: number; /** Ce que porte la piste : décide des pistes séparées à la livraison. */ role?: Role }
+export type Role = 'dialogue' | 'musique' | 'effets' | 'ambiance'
 export interface Marker { id: string; t: number; dur?: number; text: string; color?: string; by?: 'user' | 'agent' }
 
 export interface Timeline {
@@ -230,6 +244,7 @@ export interface Project {
   mattes: Record<string, Matte>
   trackers: Record<string, Tracker>
   shaders: Record<string, CustomShader>
+  multicams?: Record<string, Multicam>
   looks: Look[]
   /** Références d'étalonnage : un plan tel qu'il était, recalculé à la demande. */
   stills?: Still[]

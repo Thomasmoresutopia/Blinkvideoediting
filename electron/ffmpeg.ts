@@ -78,7 +78,13 @@ export const inRange = (t: Media['colorTags'], pix = '') => t?.range === 'pc' ||
 export async function describe(file: string, mid: string, p?: Probe): Promise<Media> {
   p ??= await probe(file); const v = p.video, st = fs.statSync(file)
   const kind = v ? (v.still ? 'image' : 'video') : 'audio'
-  return { id: mid, name: path.basename(file), kind, path: file, duration: kind === 'image' ? 0 : p.duration, width: v?.width ?? 0, height: v?.height ?? 0, fps: kind === 'video' ? v!.fps : 0, vfr: v?.vfr, rotation: 0, hasAudio: !!p.audio && kind !== 'image', hasAlpha: v?.alpha, codec: v?.codec ?? p.audio!.codec, audioCodec: p.audio?.codec, bitDepth: v?.bits ?? 0, colorTags: v?.tags, space: v ? guessSpace(file, p) : 'rec709', size: st.size, status: 'pending' }
+  return { id: mid, name: path.basename(file), kind, path: file, duration: kind === 'image' ? 0 : p.duration, width: v?.width ?? 0, height: v?.height ?? 0, fps: kind === 'video' ? v!.fps : 0, vfr: v?.vfr, rotation: 0, hasAudio: !!p.audio && kind !== 'image', hasAlpha: v?.alpha, codec: v?.codec ?? p.audio!.codec, audioCodec: p.audio?.codec, bitDepth: v?.bits ?? 0, colorTags: v?.tags, space: v ? guessSpace(file, p) : 'rec709', size: st.size, status: 'pending', ...(kind !== 'image' && clock(p) !== undefined && { tc: clock(p) }) }
+}
+/** Heure de tournage écrite dans le fichier : timecode vidéo, ou repère d'un WAV de prise de son. */
+export function clock(p: Probe): number | undefined {
+  const s = p.raw.match(/^\s*time_reference\s*:\s*(\d+)/m); if (s && p.audio) return +s[1] / p.audio.rate || undefined
+  const t = p.raw.match(/^\s*timecode\s*:\s*(\d+):(\d+):(\d+)([:;.])(\d+)/m), f = p.video?.fps; if (!t || !f) return undefined
+  const r = Math.round(f), m = +t[1] * 60 + +t[2], n = (m * 60 + +t[3]) * r + +t[5]; return (t[4] === ':' ? n : n - Math.round(r / 15) * (m - Math.floor(m / 10))) / f
 }
 /** Lisible tel quel par le décodeur matériel, sans perte de fidélité des couleurs ? */
 export const direct = (m: Media, p: Probe) => !!p.video && p.video.codec === 'h264' && p.video.pix === 'yuv420p' && !p.video.rotation && !p.video.vfr && !p.video.interlaced && m.height <= 1200 && matrixOf(m.colorTags, m.height) === 'bt709' && /\.(mp4|mov|m4v)$/i.test(m.path)

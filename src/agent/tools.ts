@@ -24,6 +24,7 @@ import { EFFECTS } from '../engine/effects'
 import { EASES, FAMILIES, TRANSITIONS } from '../engine/transitions'
 import { appTools } from './app-tools'
 import { motionTools } from './motion-tools'
+import { postTools } from './post-tools'
 
 export interface RunCtx { turn?: string; signal?: AbortSignal; see: (label: string, img: string) => void; file: (path: string, label: string) => void; ask: (title: string, detail: string, price: string) => Promise<boolean> }
 export interface Tool { name: string; doc: string; args: z.ZodType; ro?: boolean; run: (a: any, c: RunCtx) => Promise<any> }
@@ -240,11 +241,11 @@ function regroup(l: Issue[]) {
   return [...g.values()].flatMap<Issue | (Issue & { count: number; others: { at?: number; clip?: string }[] })>(x => x.length <= 3 ? x : [{ ...x[0], count: x.length, others: x.slice(1, 20).map(({ at, clip }) => ({ at, clip })) }])
 }
 tool('qc_check', 'Contrôle avant livraison : trous, son décalé de son image, images flash, plans noirs ou écrêtés, sources manquantes, vitesse de lecture des textes, écarts de lumière, sonie.', {}, async (_, c) => { const r = await qc(true, c.signal); return { ...r, issues: regroup(r.issues) } }, true)
-export async function exportFile(o: { format: string; path?: string; from?: number; to?: number; scale?: number; quality?: string; loudness?: number | null; alpha?: boolean }) {
+export async function exportFile(o: { format: string; path?: string; from?: number; to?: number; scale?: number; quality?: string; loudness?: number | null; alpha?: boolean; layout?: 'stereo' | '5.1' }) {
   await settled([...new Set(Object.values(tlOf().clips).flatMap(c => c.media && c.on !== false ? [c.media] : []))])
   const s = get(), f = FORMATS.find(x => x.id === o.format) ?? bad(`Format inconnu : ${o.format}. Formats : ${FORMATS.map(x => x.id).join(', ')}.`), tl = tlOf(s), hdr = tl.output === 'pq' || tl.output === 'hlg'; if (hdr && f.audio !== 'only' && !f.hdr) bad(`${f.label} ne porte pas le HDR : choisis h265, prores422hq ou dnxhr.`)
   const base = `${s.project.name === 'Sans titre' ? 'Contrechamp' : s.project.name}${Object.keys(s.project.timelines).length > 1 ? ' ' + tl.name : ''}`.replace(/[\\/:*?"<>|]/g, '-'), d = new Date(), stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}h${String(d.getMinutes()).padStart(2, '0')}`; let out = o.path ?? `${s.boot.videos}/${base} ${stamp}.${f.ext}`; if (!new RegExp(`\\.${f.ext}$`, 'i').test(out)) out += '.' + f.ext
-  return call('export.start', s.project, { timeline: tl.id, format: f.id, out, from: o.from, to: o.to, scale: o.scale, quality: o.quality, loudness: o.loudness === undefined ? -14 : o.loudness, alpha: o.alpha }, await lutsOf(tl))
+  return call('export.start', s.project, { timeline: tl.id, format: f.id, out, from: o.from, to: o.to, scale: o.scale, quality: o.quality, loudness: o.loudness === undefined ? -14 : o.loudness, alpha: o.alpha, layout: o.layout }, await lutsOf(tl))
 }
 const lutsOf = async (tl: Timeline) => { const luts: Record<string, string> = {}; for (const g of [tl.grade, ...Object.values(tl.clips).map(c => c.grade)]) for (const n of g?.nodes ?? []) if (n.lut) luts[n.lut.path] = await call('lut.read', n.lut.path); return luts }
 /** Image telle que l'export la donnera : rushes d'origine, sans la compression des copies de travail. */
@@ -253,7 +254,7 @@ async function finished(p: Project, tl: Timeline, f: number, width: number, only
   if (only) { tl = { ...tl, clips: { [only]: tl.clips[only] } }; p = { ...p, timelines: { ...p.timelines, [tl.id]: tl } } }
   const b = await createImageBitmap(new Blob([await call<Uint8Array>('export.frame', p, tl.id, f, await lutsOf(tl)) as Uint8Array<ArrayBuffer>], { type: 'image/png' })), k = Math.min(1, width / b.width), [q, x] = cv(Math.round(b.width * k), Math.round(b.height * k)); x.imageSmoothingQuality = 'high'; x.drawImage(b, 0, 0, q.width, q.height); b.close(); const d = x.getImageData(0, 0, q.width, q.height); return { data: new Uint8Array(d.data.buffer), w: q.width, h: q.height }
 }
-tool('export_video', `Exporte le film depuis les sources originales et vérifie le fichier. Formats : ${FORMATS.map(f => `${f.id} (${f.doc})`).join(', ')}. Sans path : dossier Vidéos.`, { format: z.string().default('h264'), path: z.string().optional().describe('Chemin absolu'), from: Time.optional(), to: Time.optional(), scale: z.number().min(0.1).max(2).optional(), quality: z.enum(['haute', 'moyenne', 'légère']).default('haute'), loudness: z.number().nullable().default(-14).describe('Cible LUFS, null pour ne pas toucher'), alpha: z.boolean().optional() }, async (a, c) => { const tl = tlOf(), r = await exportFile({ ...a, from: a.from === undefined ? undefined : parseTime(tl, a.from), to: a.to === undefined ? undefined : parseTime(tl, a.to) }); c.file(r.file, r.file.split(/[\\/]/).pop()); return r })
+tool('export_video', `Exporte le film depuis les sources originales et vérifie le fichier. Formats : ${FORMATS.map(f => `${f.id} (${f.doc})`).join(', ')}. Sans path : dossier Vidéos.`, { format: z.string().default('h264'), path: z.string().optional().describe('Chemin absolu'), from: Time.optional(), to: Time.optional(), scale: z.number().min(0.1).max(2).optional(), quality: z.enum(['haute', 'moyenne', 'légère']).default('haute'), loudness: z.number().nullable().default(-14).describe('Cible LUFS, null pour ne pas toucher'), alpha: z.boolean().optional(), layout: z.enum(['stereo', '5.1']).default('stereo').describe('5.1 : dialogues au centre, ambiances autour') }, async (a, c) => { const tl = tlOf(), r = await exportFile({ ...a, from: a.from === undefined ? undefined : parseTime(tl, a.from), to: a.to === undefined ? undefined : parseTime(tl, a.to) }); c.file(r.file, r.file.split(/[\\/]/).pop()); return r })
 tool('export_interchange', 'Exporte le montage pour un autre logiciel : fcpxml, edl, otio, ou les sous-titres en srt.', { format: z.enum(['fcpxml', 'edl', 'otio', 'srt']), path: z.string().optional() }, async (a, c) => { const f = await interchange(a.format, a.path); c.file(f, f.split(/[\\/]/).pop()!); return { file: f } })
 export async function interchange(id: keyof typeof INTERCHANGE, path?: string) { const s = get(), x = INTERCHANGE[id]; return call<string>('file.write', path ?? `${s.boot.videos}/${s.project.name === 'Sans titre' ? 'Contrechamp' : s.project.name}.${x.ext}`, x.make(s.project, tlOf(s))) }
 
@@ -274,8 +275,9 @@ const graphed = async (a: any) => {
 }
 motionTools({ tool, media, ready, transcribe, sheet, image, solo, Time })
 appTools({ tool })
+postTools({ tool, media, ready, sheet, image, solo, Time })
 /** Commandes internes : l'agent passe par un outil plus complet du même geste. */
-const INNER = new Set(['add_composition', 'update_composition', 'restore_project'])
+const INNER = new Set(['add_composition', 'update_composition', 'restore_project', 'set_sync', 'create_multicam'])
 for (const c of COMMANDS.values()) if (!INNER.has(c.name)) T.push({ name: c.name, doc: c.doc, args: c.args, run: async (a, x) => {
   if (c.name === 'create_shader') checkShader(a); if (c.name === 'add_effect' && a.type === 'chroma-key' && !a.params?.color) a = await keyed(a); if (c.name === 'edit_graph') a = await graphed(a)
   const before = tlOf(), r = dispatch(c.name, a, { by: 'agent', turn: x.turn }), tl = tlOf(), lost = /^(add|move|slip|trim)_?/.test(c.name) && before.id === tl.id ? Object.values(before.clips).filter(q => !tl.clips[q.id]).map(q => q.name) : []

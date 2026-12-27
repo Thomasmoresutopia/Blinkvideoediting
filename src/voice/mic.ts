@@ -3,6 +3,7 @@ import { ask, cancelAgent } from '../agent/session'
 import { call, native } from '../app/native'
 import { player } from '../app/player'
 import { get, set, tlOf, toast, useStore } from '../app/store'
+import { fpsOf } from '../core/util'
 import { called } from './grammar'
 import { decide, type Scene } from './turn'
 import { run, voiceSet } from './reflex'
@@ -29,12 +30,12 @@ export function frame(f: Float32Array) { if (!hold && !free) return; native.fram
 const idle = () => { V({ state: hold ? 'hear' : free ? 'listen' : 'off', level: 0 }) }
 /** La conversation reste ouverte quelques secondes : inutile de rappeler l'application à chaque phrase. */
 function extend(ms = OPEN) { until = Date.now() + ms; V({ open: true }); clearTimeout(fade); fade = setTimeout(() => V({ open: false }), ms) }
-const scene = (held: boolean): Scene => { const s = get(); return { held, always: s.settings.call === 'tout', open: Date.now() < until, playing: s.playing, busy: s.agent.state === 'busy' || s.turns.some(t => t.status === 'queued'), speaking: isSpeaking(), asking: s.asks[0]?.kind ?? null, said: saying() } }
+const scene = (held: boolean): Scene => { const s = get(); return { held, always: s.settings.call === 'tout', open: Date.now() < until, playing: s.playing, busy: s.agent.state === 'busy' || s.turns.some(t => t.status === 'queued'), speaking: isSpeaking(), recording: !!s.rec, asking: s.asks[0]?.kind ?? null, said: saying() } }
 let before: Scene | null = null
 
 native?.on.voice((e: any) => {
   if (e.on === 'gone') { const was = free; free = false; V({ state: 'off', ears: 'no' }); if (was) void handsFree(true); return }
-  if (e.on === 'start') { before = scene(hold); lower(true); if (!before.playing) player?.audio.duck(true); V({ state: 'hear', partial: undefined }); return }
+  if (e.on === 'start') { before = scene(hold); lower(true); if (!before.playing) player?.audio.duck(true); V({ state: 'hear', partial: undefined, at: Math.max(0, get().playhead - Math.round(fpsOf(tlOf()) * 0.25)) }); return }
   // Un vrai mot, adressé à l'application : la voix se tait.
   if (e.on === 'partial') { V({ partial: e.text }); const to = decide(e.text, scene(hold)).do; if (to !== 'none' && to !== 'unaddressed') { if (isSpeaking()) hush(); player?.audio.duck(true) } return }
   player?.audio.duck(false); lower(false); if (e.on === 'none') { V({ partial: undefined }); if (before?.held && !free) toast('Je n’ai rien entendu.'); idle(); return }
