@@ -19,6 +19,17 @@ try {
         globalThis.calls.push('video/mp4')
         return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:'Description de test'}]}}]})}
       }
+      if(url.endsWith('gemini-embedding-2:batchEmbedContents')){
+        const requests=JSON.parse(options.body).requests
+        if(options.headers['x-goog-api-key']!=='test-only'||requests.length>8) throw Error('Lot invalide')
+        const embeddings=requests.map(r=>{
+          const data=r.content.parts[0].inline_data
+          if(!data.data.startsWith('/9j/')) throw Error('JPEG invalide')
+          globalThis.calls.push(data.mime_type)
+          return {values:[0,2]}
+        })
+        return {ok:true,json:async()=>({embeddings})}
+      }
       if(!url.endsWith('gemini-embedding-2:embedContent')||options.headers['x-goog-api-key']!=='test-only') throw Error('API inattendue')
       const part=JSON.parse(options.body).content.parts[0]
       const kind=part.inline_data?.mime_type || 'text'
@@ -92,10 +103,24 @@ try {
   const search = T('search_video',{media:['Plan.mp4'],query:'port',step:10})
   await answer('Accepter et envoyer')
   assert.equal((await search).hits.length,2)
+  await w.evaluate(()=>window.native.call('playing',true))
+  const background = T('video_index',{action:'start',media:['Plan.mp4']})
+  await answer('Accepter et envoyer')
+  assert.equal((await background).background,true)
+  const partial=T('search_video',{media:['Plan.mp4'],query:'port',step:10})
+  await answer('Accepter et envoyer')
+  assert.equal((await partial).hits.length,2)
+  assert.equal((await T('video_index',{action:'status'})).state,'run')
+  assert.equal((await calls()).length,8)
+  await w.evaluate(()=>window.native.call('playing',false))
+  await w.waitForFunction(()=>Object.values(window.cc.get().jobs).some(j=>j.label==='Gemini · Indexation' && j.state==='run')===false)
+  assert.equal((await T('video_index',{action:'status'})).state,'done')
+  assert.equal((await calls()).length,12)
+  console.log('OK · indexation en tâche de fond, lecture prioritaire, recherche simultanée et reprise')
   await click('Retirer la clé')
   await T('understand_video',{media:'Plan.mp4',from_s:1,to_s:5})
   assert.equal(T.images.length,1)
-  assert.equal((await calls()).length,7)
+  assert.equal((await calls()).length,12)
   console.log('OK · dialogue ACP, refus, analyse, recherche MCP et repli sans clé')
   console.log('OK · confirmation, JPEG, MP3 opt-in, cache, requête texte et classement')
 } catch(e) {console.error(await w.locator('.gem').textContent({timeout:1500}).catch(()=>''));throw e}

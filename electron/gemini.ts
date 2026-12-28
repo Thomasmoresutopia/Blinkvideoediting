@@ -2,18 +2,26 @@ import fs from 'node:fs/promises'
 import type { Media } from '../src/core/types'
 import { cached, once, run } from './ffmpeg'
 
-type Part = { text:string } | { inline_data:{ mime_type:string; data:string } }
-export async function embed(key:string, part:Part, signal:AbortSignal) {
+export type Part = { text:string } | { inline_data:{ mime_type:string; data:string } }
+async function embedBatch(key:string, parts:Part[], signal:AbortSignal) {
+  const batch = parts.length > 1
+  const requests = parts.map(part => ({model:'models/gemini-embedding-2', content:{parts:[part]}}))
   if (!key) throw Error('Enregistrez une clé Google AI Studio valide.')
   signal.throwIfAborted()
-  const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:embedContent', {
+  const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:' + (batch ? 'batchEmbedContents' : 'embedContent'), {
     method:'POST', redirect:'error', signal:AbortSignal.any([signal, AbortSignal.timeout(60000)]),
     headers:{'Content-Type':'application/json','x-goog-api-key':key},
-    body:JSON.stringify({content:{parts:[part]}})
+    body:JSON.stringify(batch ? {requests} : requests[0])
   })
   if (!response.ok) throw Error(response.status === 429 ? 'Quota Google atteint. Réessayez plus tard, les résultats obtenus sont conservés.' :
     [400,401,403].includes(response.status) ? 'Demande refusée par Google. Vérifiez la clé et l’accès à Gemini Embedding 2.' : 'Google indisponible ('+response.status+').')
-  const v:number[] = (await response.json()).embedding?.values
+  const result = await response.json()
+  const vectors = batch ? result.embeddings : [result.embedding]
+  if (!Array.isArray(vectors) || vectors.length !== parts.length) throw Error('Lot Gemini incomplet.')
+  return vectors.map(item => normalize(item?.values))
+}
+
+function normalize(v:number[]) {
   if (!Array.isArray(v) || !v.length || !v.every(Number.isFinite)) throw Error('Réponse Gemini invalide.')
   const norm = Math.hypot(...v)
   if (!norm) throw Error('Empreinte vide.')
@@ -25,10 +33,10 @@ export async function extract(m:Media, start:number, end:number, sound:boolean, 
   const src = !sound && !m.hasAlpha && m.proxy ? m.proxy : m.path
   const at = sound ? start : Math.max(start,Math.min((start+end)/2,m.duration-1/(m.fps||25)))
   signal.throwIfAborted()
-  await run(['-threads','2','-ss',String(at),'-i',src,'-map_metadata','-1','-sn','-dn',...(
+  await run(['-threads','1','-filter_threads','1','-ss',String(at),'-i',src,'-map_metadata','-1','-sn','-dn',...(
     sound ? ['-map','0:a:0','-vn','-t',String(end-start),'-ac','1','-ar','16000','-c:a','libmp3lame','-b:a','32k','-f','mp3'] :
-    ['-map','0:V:0','-an','-frames:v','1','-vf',`scale=${size}:${size}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=area`,'-c:v','mjpeg','-q:v','5','-f','image2pipe']
-  ),'-'], {signal,onStdout:b=>buffers.push(b)})
+    ['-map','0:V:0','-an','-frames:v','1','-vf',`scale=${size}:${size}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=area`,'-c:v','mjpeg','-threads','1','-q:v','5','-f','image2pipe']
+  ),'-'], {signal,nice:14,onStdout:b=>buffers.push(b)})
   if (!buffers.length) throw Error('Passage illisible à '+start+' s.')
   return { inline_data:{mime_type:sound?'audio/mpeg':'image/jpeg', data:Buffer.concat(buffers).toString('base64')} }
 }
@@ -39,9 +47,9 @@ export async function boundaries(m:Media, signal:AbortSignal):Promise<number[]> 
   await once(file,async tmp=>{
     signal.throwIfAborted()
     const out:Buffer[]=[]
-    await run(['-i',!m.hasAlpha && m.proxy || m.path,'-map','0:V:0','-an','-sn',
+    await run(['-threads','1','-filter_threads','1','-i',!m.hasAlpha && m.proxy || m.path,'-map','0:V:0','-an','-sn',
       '-vf',"scale=160:-2:flags=fast_bilinear,select='gt(scene,0.22)',metadata=print:file=-",
-      '-f','null','-'], {signal,onStdout:b=>out.push(b)})
+      '-f','null','-'], {signal,nice:14,onStdout:b=>out.push(b)})
     const cuts=[0]
     for(const match of Buffer.concat(out).toString().matchAll(/pts_time:([\d.e+-]+)/g)){
       const t=Number(match[1])
@@ -69,41 +77,77 @@ export function slices(m:Media,step:number,sound:boolean,cuts:number[]) {
   return list
 }
 
+export type Slice = ReturnType<typeof slices>[number]
+export async function prepareParts(items:Slice[], size:number, signal:AbortSignal) {
+  const parts:Part[] = []
+  for (const {m,start,end,audio} of items) {
+    parts.push(await extract(m,start,end,audio,signal,size))
+  }
+  return parts
+}
+
+interface Background {
+  cuts: (m:Media)=>Promise<number[]>
+  prepare: (items:Slice[], size:number)=>Promise<Part[]>
+}
+
 export async function processGemini(media:Media[],step:number,sound:boolean,key:string,query:string,
-  progress:(p:number,msg:string)=>void,signal:AbortSignal,preview=false) {
+  progress:(p:number,msg:string)=>void,signal:AbortSignal,preview=false,background?:Background) {
   if (![0,3,10].includes(step)) throw Error('Intervalle invalide.')
   const list:ReturnType<typeof slices>=[]
   let shots=0
   for(const m of media){
     if (m.kind!=='video' || !Number.isFinite(m.duration) || m.duration<=0) throw Error('Vidéo indisponible.')
     progress(0,'Repérage · '+m.name)
-    const cuts=step?[0,m.duration]:await boundaries(m,signal)
+    const cuts=step?[0,m.duration]:await (background ? background.cuts(m) : boundaries(m,signal))
     shots+=cuts.length-1
     list.push(...slices(m,step,sound,cuts))
   }
   if(preview) return {shots,images:list.filter(x=>!x.audio).length}
   const hits:{id:string;start:number;end:number;audio:boolean;score:number}[]=[]
   let done=0, uploaded=0, missing=0, target:number[]|undefined
-  for(const {m,start,end,audio,tag} of list) {
-    signal.throwIfAborted()
-    const file=cached(m.path,tag,'.json')
-    if(!query) {
-      await once(file,async tmp=>{
-        const part=await extract(m,start,end,audio,signal,step?448:640)
-        const v=await embed(key,part,signal)
-        await fs.writeFile(tmp,JSON.stringify(v))
-        uploaded++
-      })
-    } else {
+  const report = (count:number) => {
+    done += count
+    progress(done/list.length,done+' / '+list.length)
+  }
+  if (!query) {
+    const size = step ? 448 : 640
+    for (let offset=0; offset<list.length; offset+=8) {
+      signal.throwIfAborted()
+      const group = list.slice(offset,offset+8)
+      const pending = new Map<string,Slice>()
+      for (const item of group) {
+        const file = cached(item.m.path,item.tag,'.json')
+        try { await fs.access(file) }
+        catch (error:any) {
+          if (error.code !== 'ENOENT') throw error
+          pending.set(file,item)
+        }
+      }
+      if (pending.size) {
+        const items = [...pending.values()]
+        const parts = background ? await background.prepare(items,size) : await prepareParts(items,size,signal)
+        const vectors = await embedBatch(key,parts,signal)
+        for (const [i,file] of [...pending.keys()].entries()) {
+          await once(file,tmp => fs.writeFile(tmp,JSON.stringify(vectors[i])))
+        }
+        uploaded += parts.length
+      }
+      report(group.length)
+    }
+  } else {
+    for(const {m,start,end,audio,tag} of list) {
+      signal.throwIfAborted()
+      const file=cached(m.path,tag,'.json')
       let v:number[]
       try { v=JSON.parse(await fs.readFile(file,'utf8')) }
       catch(e:any) { if(e.code!=='ENOENT') throw e; missing++; continue }
-      target ??= await embed(key,{text:'task: search result | query: '+query},signal)
+      target ??= (await embedBatch(key,[{text:'task: search result | query: '+query}],signal))[0]
       if(v.length!==target.length) throw Error('Index incompatible. Videz le cache puis relancez.')
       const q=target
       hits.push({id:m.id,start,end,audio,score:v.reduce((s,x,i)=>s+x*q[i],0)})
+      report(1)
     }
-    progress(++done/list.length,done+' / '+list.length)
   }
   return {hits:hits.sort((a,b)=>b.score-a.score).slice(0,12),uploaded,missing,total:list.length}
 }

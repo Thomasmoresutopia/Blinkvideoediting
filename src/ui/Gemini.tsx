@@ -10,7 +10,12 @@ export function Gemini({media}:{media:Media[]}) {
   const [q,query]=useState(''), [msg,note]=useState(''), [hits,show]=useState<Hit[]>([])
   const [busy,wait]=useState(false), [confirm,review]=useState(false)
   const stored=useStore(s=>s.settings.keys?.gemini)
-  const job=useStore(s=>Object.values(s.jobs).find(j=>j.label.startsWith('Gemini ·') && j.state==='run'))
+  const jobs = useStore(s=>s.jobs)
+  const playing = useStore(s=>s.playing)
+  const active = Object.values(jobs).filter(j=>j.label.startsWith('Gemini ·') && j.state==='run')
+  const indexing = active.some(j=>j.label==='Gemini · Indexation')
+  const job = active.find(j=>j.label!=='Gemini · Indexation')
+  const [indexStatus, setIndexStatus] = useState('')
   const [plan,preview]=useState<{shots:number;images:number}>()
   const images=plan?.images ?? media.reduce((n,m)=>n+Math.ceil(m.duration/(step||3)),0)
   const seconds=media.reduce((n,m)=>n+(audio&&m.hasAudio?m.duration:0),0)
@@ -22,14 +27,21 @@ export function Gemini({media}:{media:Media[]}) {
   }
   async function run(search:boolean,scan=false){
     if(search && !q.trim()) return
-    reset(); wait(true)
+    const index = !search && !scan
+    reset()
+    if (index) setIndexStatus('')
+    else wait(true)
     try {
       const r=await call('gemini.run',media.map(({id,path})=>({id,path})),step,audio,search?q.trim():'',scan)
       if(scan){preview(r); review(true);return}
+      if(index) {
+        setIndexStatus(r.uploaded+' envoi(s) · '+(r.total-r.uploaded)+' déjà en cache')
+        return
+      }
       show(r.hits)
-      note(search ? r.missing===r.total?'Indexez cette sélection avec ces options.':r.missing?'Index partiel · '+r.missing+' extraits manquants':'Passages les plus proches' :
-        r.uploaded+' envoi(s) · '+(r.total-r.uploaded)+' déjà en cache')
-    } catch(e:any){note(e.message)} finally {wait(false)}
+      note(r.missing===r.total ? (indexing?'Premiers résultats en préparation':'Indexez cette sélection avec ces options.') :
+        r.missing?'Index partiel · '+r.missing+' extraits manquants':'Passages les plus proches')
+    } catch(e:any){if(index) setIndexStatus(e.message); else note(e.message)} finally {if(!index) wait(false)}
   }
   const [detail, describe] = useState('')
   const [pending, choose] = useState<{m:Media;from:number;to:number}>()
@@ -53,7 +65,7 @@ export function Gemini({media}:{media:Media[]}) {
       <button className="btn" onClick={()=>call('open.url','https://aistudio.google.com/apikey')}>Créer une clé</button>
       <button className="btn pri" disabled={!secret.trim()} onClick={()=>save(secret)}>Enregistrer la clé</button>
     </> : <>
-      <small>Clé · {stored==='session'?'cette session':'trousseau'}</small> <button disabled={busy} onClick={()=>save('')}>Retirer la clé</button>
+      <small>Clé · {stored==='session'?'cette session':'trousseau'}</small> <button disabled={busy||indexing} onClick={()=>save('')}>Retirer la clé</button>
       <fieldset disabled={busy||!!job}>
         <select aria-label="Fréquence Gemini" value={step} onChange={e=>{interval(+e.target.value);reset()}}>
           <option value={3}>Équilibré · 1 image / 3 s</option><option value={10}>Éco · 1 image / 10 s</option><option value={0}>Par plan · 3 s maximum</option>
@@ -61,7 +73,7 @@ export function Gemini({media}:{media:Media[]}) {
         <label><input type="checkbox" checked={audio} onChange={e=>{sound(e.target.checked); reset()}}/> Inclure le son · mono 32 kbit/s</label>
         {step===0 && !plan ? <p>Repérage local des coupes et estimation avant envoi. Images de 640 px maximum.</p> : <p>{!step && plan && plan.shots+' plans · '}{images} images · {Math.ceil(seconds)} s de son<br/>≈ {cost.toFixed(4)} $ US hors cache, au tarif payant indicatif</p>}
         <p>Les plans courts peuvent manquer. Google peut utiliser les contenus de l’offre gratuite pour améliorer ses produits.</p>
-        {confirm ? <>
+        {indexing ? <p>Indexation en arrière-plan · recherche disponible sur les passages prêts.</p> : confirm ? <>
           <p>Envoyer les extraits manquants à Google pour ces vidéos ?</p>
           <div className="gem-list">{media.map(m=><div key={m.id}>{m.name}</div>)}</div>
           <button className="btn pri" onClick={()=>run(false)}>Envoyer à Google</button>
@@ -79,7 +91,11 @@ export function Gemini({media}:{media:Media[]}) {
       <button className="btn" onClick={()=>choose(undefined)}>Annuler l’analyse</button>
     </div>}
     {detail && <div style={{whiteSpace:'pre-wrap'}}>{detail}</div>}
-    {job && <button className="btn" onClick={()=>call('jobs.cancel',job.id)}>Arrêter · {job.message}</button>}
+    {active.map(task=><div key={task.id}>
+      <small>{task.label} · {playing && task.label==='Gemini · Indexation'?'Priorité à la lecture':task.message}</small>
+      <button className="btn" onClick={()=>call('jobs.cancel',task.id)}>Arrêter</button>
+    </div>)}
+    {indexStatus && <div role="status">{indexStatus}</div>}
     <div role="status">{msg}</div>
     {hits.map(h=>{
       const m=media.find(x=>x.id===h.id)!

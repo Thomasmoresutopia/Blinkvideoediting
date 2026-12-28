@@ -2,7 +2,11 @@
 
 Montage, étalonnage et effets visuels pilotés à la voix par l'agent IA de votre choix. Application de bureau, projets et rushes sur votre machine.
 
-## Version 1.9.3 · Recherche Gemini
+## Version 1.9.5 · Recherche Gemini
+
+L’indexation se poursuit en arrière-plan, par lots de huit extraits maximum. Sur Linux, la lecture et l’export suspendent l’extraction Gemini. Les envois déjà engagés peuvent se terminer. Vous pouvez chercher dans les passages déjà traités ou arrêter le travail et le reprendre avec les mêmes réglages.
+
+Avec l’agent, essayez « Indexe les vidéos sélectionnées en arrière-plan ». L’outil `video_index` permet de démarrer, suivre et arrêter cette tâche. `search_video` interroge les passages prêts et `understand_video` décrit un extrait.
 
 Dans **Montage → Médias**, sélectionnez les rushes et ouvrez **Recherche Gemini**. Sans sélection, la liste filtrée est utilisée. Créez une clé API sur https://aistudio.google.com/apikey et collez-la dans le champ dédié. Elle est conservée dans le trousseau lorsque disponible, sinon pour la session. Le bouton **Retirer la clé** la supprime de l’application.
 

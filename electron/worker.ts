@@ -1,3 +1,4 @@
+import { boundaries, prepareParts } from './gemini'
 // Processus de calcul : modèles locaux et suivi, hors du processus principal pour garder l'interface fluide.
 import * as F from './ffmpeg'
 import * as S from './speech'
@@ -13,6 +14,8 @@ const port: any = (process as any).parentPort ?? { on: (_: string, f: any) => pr
 const live = new Map<number, AbortController>()
 const fns: Record<string, (a: any, p: (f: number, m?: string) => void, s: AbortSignal) => Promise<any>> = {
   init: async a => { F.configure(a.ffmpeg, a.cache); V.setModelDir(a.models); S.setSpeechDir(a.models + '/whisper') },
+  geminiCuts: (a, p, s) => boundaries(a.media,s),
+  geminiParts: (a, p, s) => prepareParts(a.items,a.size,s),
   segment: (a, p, s) => V.segment(a.media, a.range, a.clicks, a.out, p, s),
   depth: (a, p, s) => V.depth(a.media, a.range, a.out, p, s),
   track: (a, p, s) => V.track(a.media, a.range, a.ref, a.model, a.region, p, s),
@@ -30,6 +33,7 @@ const fns: Record<string, (a: any, p: (f: number, m?: string) => void, s: AbortS
   backend: async () => V.backend(),
 }
 port.on('message', async (e: any) => {
+  if (e.data.geminiHold !== undefined) { F.hold(e.data.geminiHold); return }
   const { id, fn, args, abort } = e.data; if (abort) { live.get(id)?.abort(); return }
   const c = new AbortController(); live.set(id, c); let last = 0
   try { const r = await fns[fn](args, (f, m) => { const n = Date.now(); if (n - last > 120 || f >= 1) { last = n; port.postMessage({ id, progress: f, message: m }) } }, c.signal); port.postMessage({ id, ok: true, result: r }) } catch (x: any) { port.postMessage({ id, ok: false, error: x?.message ?? String(x) }) } finally { live.delete(id) }
