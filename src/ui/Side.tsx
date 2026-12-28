@@ -1,8 +1,12 @@
+import { Gemini } from './Gemini'
+import { currentReview, qualityReport, type Review } from '../core/quality'
+import { ScriptButton } from './Script'
 // Panneau de droite : médias, texte, réglages, effets, mixage, livraison.
-import { AudioWaveform, ChevronDown, ChevronUp, Eye, EyeOff, Film, FolderPlus, Image as Img, Plus, Search, Trash2 } from 'lucide-react'
+import { ScanEye, AudioWaveform, ChevronDown, ChevronUp, Eye, EyeOff, Film, FolderPlus, Image as Img, Plus, Search, Trash2 } from 'lucide-react'
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { NodePanel } from './Graph'
-import { ask, askSpend } from '../agent/session'
+import { SURVEY_MAX } from '../agent/survey'
+import { ask, askSpend, askSurvey } from '../agent/session'
 import { depth, erase, estimate, exportFile, generate, interchange, measureLoudness, qc, segment, silences, slowmo, spoken, stabilize, transcribe, upscale, type Issue } from '../agent/tools'
 import { call, url } from '../app/native'
 import { pickColour } from '../app/color-match'
@@ -30,11 +34,18 @@ const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60))
 // ——— Médias
 function Medias() {
   const all = useStore(s => s.project.media), sel = useStore(s => s.mediaSel), jobs = useStore(s => s.jobs), [q, setQ] = useState(''), dq = useDeferredValue(q), menu = useMenu(), ms = useMemo(() => Object.values(all).filter(m => !dq || textOf(m).includes(dq.toLowerCase())), [all, dq]), box = useRef<HTMLDivElement>(null), [ref, sz] = useSize<HTMLDivElement>(), cols = Math.max(1, Math.floor(((sz.w || 270) + 8) / 126)), rowH = ((sz.w || 270) - (cols - 1) * 8) / cols * 9 / 16 + 50, [a, b] = useRange(box, Math.ceil(ms.length / cols), rowH), prep = Object.values(jobs).filter(j => j.state === 'run'), wait = Object.values(all).filter(m => m.status === 'pending').length, gone = Object.values(all).filter(isGone).length, imp = () => attempt(async () => { const f = await call<string[]>('dialog.import'); if (f.length) await importPaths(f) }), add = (ids: string[], insert = false) => attempt(() => dispatch('add_clips', { clips: ids.map((media, i) => ({ media, ...(insert && !i ? { at: get().playhead } : {}) })), mode: insert ? 'insert' : 'overwrite' }))
+  const videos = useMemo(() => (sel.length ? sel.map(id => all[id]) : ms).filter(m => m?.kind === 'video' && !isGone(m) && m.status !== 'error').map(m => m.id), [all, sel, ms])
   return <><div className="bar"><label className="search"><Search size={13} /><input value={q} aria-label="Chercher un média" placeholder="Nom, étiquette ou parole" onChange={e => setQ(e.target.value)} onKeyDown={e => e.stopPropagation()} /></label><button type="button" className="btn" onClick={imp}><FolderPlus size={14} />Importer</button></div>
+    {videos.length > 0 && <button className="script-open" disabled={videos.length > SURVEY_MAX}
+      title="Envoyer une planche d’images à l’agent choisi, sans son ni transcription" onClick={() => askSurvey(videos)}>
+      <ScanEye size={16}/><b>Analyse rapide</b><span>{videos.length > SURVEY_MAX ? 'Sélectionnez 1 à 12 vidéos' : `Agent · ${videos.length} vidéo${videos.length > 1 ? 's' : ''}`}</span>
+    </button>}
+    {videos.length > 0 && <Gemini key={JSON.stringify(videos.map(i=>[i,all[i].path]))} media={videos.map(i=>all[i])}/>}
+    {!!Object.keys(all).length && <ScriptButton />}
     {gone > 0 && <div className="call"><p>{gone > 1 ? `${gone} rushes sont introuvables. Le disque est peut-être débranché, ou le dossier a changé de place.` : 'Un rush est introuvable. Le disque est peut-être débranché, ou le fichier a changé de place.'}</p><button type="button" className="btn pri" onClick={() => attempt(async () => { const r = await relink(); if (r) toast(r.found ? `${r.found} ${r.found > 1 ? 'rushes retrouvés' : 'rush retrouvé'}${r.missing ? `, ${r.missing} encore introuvable${r.missing > 1 ? 's' : ''}` : ''}` : r.different ? `Aucun rush identique. ${r.different} fichier${r.different > 1 ? 's' : ''} du même nom, mais au contenu différent.` : 'Aucun de ces rushes dans ce dossier.', !r.found) })}>Choisir leur dossier</button></div>}
     {!ms.length && <p className="none">{q ? 'Aucun média ne correspond.' : 'Déposez vos rushes, votre musique et vos images dans la fenêtre. Les originaux ne sont jamais modifiés.'}</p>}
     {ms.length > 40 && <p className="count">{ms.length} médias{wait ? `, ${wait} pas encore lisibles` : ''}</p>}<div ref={ref} /><div ref={box} style={{ paddingTop: a * rowH, height: Math.ceil(ms.length / cols) * rowH }}><div className="grid win" style={{ gridTemplateColumns: `repeat(${cols},minmax(0,1fr))`, gridAutoRows: rowH - 10 }}>{ms.slice(a * cols, b * cols).map(m => { const j = prep.find(j => j.label.endsWith(m.name)); return <button type="button" key={m.id} draggable className={`med ${sel.includes(m.id) ? 'sel' : ''}`} aria-pressed={sel.includes(m.id)} onDragStart={e => { const ids = sel.includes(m.id) ? sel : [m.id]; e.dataTransfer.setData('text/medias', JSON.stringify(ids)); e.dataTransfer.setData('x-media-' + m.id, ''); e.dataTransfer.effectAllowed = 'copy' }} onClick={e => set({ mediaSel: e.shiftKey || e.ctrlKey || e.metaKey ? (sel.includes(m.id) ? sel.filter(x => x !== m.id) : [...sel, m.id]) : [m.id] })} onDoubleClick={() => add([m.id])}
-      onContextMenu={e => { e.preventDefault(); const ids = sel.includes(m.id) ? sel : [m.id]; set({ mediaSel: ids }); menu.open(e, [{ label: 'Ajouter à la suite', onClick: () => add(ids) }, { label: 'Insérer à la tête de lecture', onClick: () => add(ids, true) }, { sep: true, label: '' }, ...(m.hasAudio && !m.transcript ? [{ label: 'Transcrire la parole', onClick: () => attempt(async () => { for (const i of ids) await transcribe(i) }) }] : []), { label: 'Demander à l’agent de le décrire', onClick: () => ask('Regarde le média sélectionné et dis-moi ce qu’il contient, avec les meilleurs passages.') }, ...(m.kind !== 'audio' ? Object.keys(SPACES).filter(k => ['rec709', 'slog3', 'logc3', 'vlog', 'applelog', 'dlog', 'hlg'].includes(k)).map(k => ({ label: `Espace d’entrée : ${SPACES[k as 'rec709'].label}`, hint: m.space === k ? '•' : '', onClick: () => { dispatch('update_media', { media: ids, space: k }) } })) : []), { sep: true, label: '' }, ...(m.comp ? [] : [{ label: 'Afficher dans le dossier', onClick: () => call('media.reveal', m.path) }]), { label: 'Retirer du projet', danger: true, onClick: () => dispatch('remove_media', { media: ids }) }]) }}>
+      onContextMenu={e => { e.preventDefault(); const ids = sel.includes(m.id) ? sel : [m.id]; set({ mediaSel: ids }); menu.open(e, [{ label: 'Ajouter à la suite', onClick: () => add(ids) }, { label: 'Insérer à la tête de lecture', onClick: () => add(ids, true) }, { sep: true, label: '' }, ...(m.hasAudio && !m.transcript ? [{ label: 'Transcrire la parole', onClick: () => attempt(async () => { for (const i of ids) await transcribe(i) }) }] : []), { label: 'Demander à l’agent de le décrire', onClick: () => ids.length <= SURVEY_MAX && ids.every(i => all[i]?.kind === 'video') ? askSurvey(ids) : ask('Regarde le média sélectionné et dis-moi ce qu’il contient, avec les meilleurs passages.') }, ...(m.kind !== 'audio' ? Object.keys(SPACES).filter(k => ['rec709', 'slog3', 'logc3', 'vlog', 'applelog', 'dlog', 'hlg'].includes(k)).map(k => ({ label: `Espace d’entrée : ${SPACES[k as 'rec709'].label}`, hint: m.space === k ? '•' : '', onClick: () => { dispatch('update_media', { media: ids, space: k }) } })) : []), { sep: true, label: '' }, ...(m.comp ? [] : [{ label: 'Afficher dans le dossier', onClick: () => call('media.reveal', m.path) }]), { label: 'Retirer du projet', danger: true, onClick: () => dispatch('remove_media', { media: ids }) }]) }}>
       <Thumb m={m} /><span className="nm">{m.name}</span><span className="mt">{m.kind === 'image' ? 'image' : clock(m.duration)}{m.width ? ` · ${Math.min(m.width, m.height)}p` : ''}{m.space !== 'rec709' && m.kind !== 'audio' ? ` · ${SPACES[m.space].label}` : ''}</span>{(m.status === 'error' || isGone(m)) && <span className="bad">{m.error}</span>}{j && <span className="pg"><i style={{ width: `${j.progress * 100}%` }} /></span>}</button> })}</div></div>{menu.node}</>
 }
 const texts = new WeakMap<Media, string>(), textOf = (m: Media) => { let t = texts.get(m); if (t === undefined) texts.set(m, t = (m.name + (m.tags ?? []).join() + (m.notes ?? '') + (m.transcript?.segments.map(s => s.text).join() ?? '')).toLowerCase()); return t }
@@ -53,6 +64,7 @@ function Words() {
   const sel = useRef(a); sel.current = a; const pick = useCallback((e: 'down' | 'over' | 'to', c: string, i: number) => { if (e === 'down') { if (!shift.current) { setA({ c, i }); setB(null) } } else if (sel.current) setB({ c, i }) }, []), shift = useRef(false)
   const cut = () => { if (!lo || !hi) return; const words = rows.slice(lo[0], hi[0] + 1).map((r, k) => { const u = r.ws.slice(k ? 0 : lo[1], lo[0] + k === hi[0] ? hi[1] + 1 : undefined), z = u[u.length - 1]; return { clip: r.c.id, from: u[0].t, to: z.t + z.d } }); attempt(() => dispatch('delete_words', { words })); setA(null); setB(null) }
   return <div className="words" tabIndex={0} onPointerDownCapture={e => { shift.current = e.shiftKey }} onKeyDown={e => { if ((e.key === 'Delete' || e.key === 'Backspace') && lo) { e.preventDefault(); e.stopPropagation(); cut() } }}>
+    <ScriptButton />
     {need.length > 0 && <div className="call"><p>{rows.length ? `${need.length} ${need.length > 1 ? 'rushes restent' : 'rush reste'} à transcrire.` : 'Transcrivez la parole pour monter en supprimant des mots. Tout se fait sur cette machine.'}</p><button type="button" className="btn pri" disabled={busy} onClick={() => go(need)}>{busy ? 'Transcription en cours' : 'Transcrire'}</button></div>}{!need.length && !rows.length && <p className="none">Montez des plans parlés : leur texte apparaîtra ici.</p>}
     {rows.length > 0 && <div className="bar"><button type="button" className="btn" onClick={() => attempt(async () => { const r = await silences({ min: 0.6, keep: 0.18, threshold: -38, fillers: true }); toast(r.removed ? `${r.removed} passages retirés, ${fmt(r.seconds as number, 1)} s gagnées` : 'Aucun silence à retirer') })}>Retirer silences et « euh »</button><button type="button" className="btn" onClick={() => attempt(() => dispatch('add_subtitles', {}))}>Sous-titrer</button></div>}
     {rows.map(({ c, ws }, i) => <Para key={c.id} c={c} ws={ws} fps={tl.fps} pick={pick} at={i === nr ? nw : -1} lo={lo && hi && i >= lo[0] && i <= hi[0] ? i === lo[0] ? lo[1] : 0 : -1} hi={lo && hi && i >= lo[0] && i <= hi[0] ? i === hi[0] ? hi[1] : 1e9 : -2} />)}{n > 1 && <div className="float"><button type="button" className="btn pri" onClick={cut}>Couper ces {n} mots</button></div>}</div>
@@ -123,4 +135,51 @@ function Deliver() {
   return <><Section title="Fichier"><div className="fmts">{FORMATS.map(x => <button type="button" key={x.id} className={x.id === f ? 'on' : ''} disabled={hdr && !x.hdr && x.audio !== 'only'} aria-pressed={x.id === f} onClick={() => { setF(x.id); if (x.id === 'dcp') { setLd('-27'); setCh('5.1') } else if (f === 'dcp') { setLd('-14'); setCh('stereo') } }}><b>{x.label}</b><small>{x.doc}</small></button>)}</div>{['h264', 'h265'].includes(f) && <Select label="Qualité" value={q} options={O([['haute', 'Haute'], ['moyenne', 'Moyenne'], ['légère', 'Légère']])} onChange={setQ} />}{F.audio !== 'only' && f !== 'dcp' && <Select label="Taille" value={sc} options={[1, 0.6667, 0.5].map(v => ({ value: String(v), label: `${Math.round(tl.width * v / 2) * 2} × ${Math.round(tl.height * v / 2) * 2}` }))} onChange={setSc} />}{F.audio !== 'none' && <Select label="Niveau sonore" value={ld} options={O([['-14', 'Web, −14 LUFS'], ['-16', 'Podcast, −16 LUFS'], ['-23', 'Télévision, −23 LUFS'], ['-27', 'Cinéma, −27 LUFS'], ['non', 'Ne pas toucher']])} onChange={setLd} />}{F.audio !== 'none' && f !== 'stems' && <Select label="Canaux" value={ch} options={O([['stereo', 'Stéréo'], ['5.1', '5.1, dialogues au centre']])} onChange={setCh} />}<div className="rowf">{F.alpha && <Toggle label="Transparence" on={al} onChange={setAl} />}{s.inOut && <Toggle label="Passage marqué seulement" on={io} onChange={setIo} />}</div>{run ? <div className="job"><span>{job!.label}</span><small>{job!.message}</small><i><b style={{ width: `${job!.progress * 100}%` }} /></i><button type="button" className="txt" onClick={() => call('jobs.cancel', job!.id)}>Annuler</button></div> : <button type="button" className="btn pri big" disabled={!D} onClick={go}>Exporter {tc(tl, D)}</button>}{out && <button type="button" className="filec" onClick={() => call('media.reveal', out.file)}><b>{out.file.split(/[\\/]/).pop()}</b><small>{out.size ? `${fmt(out.size / 1e6, 1)} Mo, ` : ''}ouvrir le dossier</small></button>}</Section>
     <Section title="Venir d’un autre logiciel"><button type="button" className="btn" onClick={() => attempt(async () => { const p = await call<string>('dialog.conform'); if (p) toast(said(await conform(p))) })}>Reprendre un montage</button><p className="hint">EDL, FCPXML, XML de Premiere, OpenTimelineIO.</p></Section><Section title="Vers un autre logiciel"><div className="lib">{([['fcpxml', 'FCPXML (Resolve, Final Cut)'], ['otio', 'OpenTimelineIO'], ['edl', 'EDL'], ['srt', 'Sous-titres SRT']] as const).map(([id, l]) => <button type="button" key={id} onClick={() => attempt(async () => { const p = await call<string>('dialog.save', `${s.project.name}.${id}`, id, l); if (p) { await interchange(id, p); toast('Fichier enregistré') } })}>{l}</button>)}</div><p className="hint">Coupes, vitesses, cadres simples et volumes passent. Les effets et l’étalonnage restent dans Contrechamp : exportez un master ProRes pour les garder.</p></Section></>
 }
-function Check() { const [r, setR] = useState<Issue[] | null>(null), [b, setB] = useState(''), tl = tlOf(); return <><div className="bar"><button type="button" className="btn pri" disabled={!!b} onClick={async () => { setB('Contrôle en cours'); const x = await attempt(() => qc(true, undefined, (n, of) => { if (n % 10 === 0) setB(`Plan ${n} sur ${of}`) })); setB(''); if (x) setR(x.issues) }}>{b || 'Contrôler le montage'}</button></div>{r && !r.filter(i => i.level !== 'info').length && <p className="okk">Rien à corriger.</p>}<ul className="iss">{r?.map((i, k) => <li key={k} className={i.level}><button type="button" onClick={() => { if (i.at !== undefined) seek(i.at); if (i.clip) set({ selection: [i.clip] }) }}>{i.at !== undefined && <span>{tc(tl, i.at).slice(3)}</span>}{i.text}</button></li>)}</ul>{!r && <p className="none">Trous, images flash, plans noirs ou écrêtés, textes trop rapides, sources manquantes et niveau sonore.</p>}</> }
+function Check() {
+  const p = useStore(s => s.project), tl = active(p)
+  const [last, remember] = useState<{ project: typeof p; result: Review }>()
+  const [busy, status] = useState(''), [filter, show] = useState<Issue['level'] | ''>('')
+  const abort = useRef<AbortController | null>(null)
+  useEffect(() => () => abort.current?.abort(), [])
+  const r = last && currentReview(last.project, p) ? last.result : undefined
+  const run = async () => {
+    const job = new AbortController()
+    abort.current = job
+    status('Contrôle en cours')
+    remember(undefined)
+    show('')
+    try {
+      const result = await qc(true, job.signal, (n, of) => status(`Plan ${n} sur ${of}`))
+      if (!job.signal.aborted) remember({ project: p, result })
+    } catch (e: any) { if (!job.signal.aborted) toast(e.message, true) }
+    finally { status(''); abort.current = null }
+  }
+  const save = () => attempt(async () => {
+    const file = await call('dialog.save', 'Controle-montage.txt', 'txt', 'Rapport de contrôle')
+    if (!file || !r) return
+    if (!currentReview(p, get().project)) throw new Error('Montage modifié. Relancez le contrôle.')
+    await call('file.write', file, qualityReport(p, tl, r))
+    toast('Rapport enregistré')
+  })
+  const levels = [['grave', 'Graves'], ['attention', 'À vérifier'], ['info', 'Infos']] as const
+  return <>
+    <div className="bar">
+      <button className="btn pri" disabled={!!busy} onClick={run}>{busy || 'Contrôler le montage'}</button>
+      {busy && <button className="btn" onClick={() => abort.current?.abort()}>Arrêter</button>}
+      {r && <button className="btn" onClick={save}>Rapport .txt</button>}
+    </div>
+    {r && <div className="bar">{levels.map(([level, label]) => {
+      const n = r.issues.filter(i => i.level === level).length
+      return <button key={level} className={'btn' + (filter === level ? ' on' : '')} aria-pressed={filter === level}
+        disabled={!n} onClick={() => show(filter === level ? '' : level)}>{label} · {n}</button>
+    })}</div>}
+    {r && !r.issues.some(i => i.level !== 'info') && <p className="okk">Aucune anomalie détectée.</p>}
+    <ul className="iss">{r?.issues.filter(i => !filter || i.level === filter).map((i, k) =>
+      <li key={k} className={i.level}><button onClick={() => {
+        if (i.at !== undefined) seek(i.at, { stop: true })
+        if (i.clip) set({ selection: [i.clip] })
+      }}>{i.at !== undefined && <span>{tc(tl, i.at)}</span>}{i.text}</button></li>)}</ul>
+    {!r && !busy && <p className="none">{last ? 'Projet modifié. Relancez le contrôle.' : 'Vérifiez les raccords, les sources image et son, la lisibilité des titres et le niveau du mixage.'}</p>}
+    <p className="hint">L’analyse visuelle examine le milieu de chaque plan. Relisez le fichier final en entier.</p>
+  </>
+}

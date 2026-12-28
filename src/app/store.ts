@@ -1,3 +1,4 @@
+import type { Draft } from '../core/script'
 // État de l'application. Le projet vit ici ; toute modification passe par `dispatch`, quel que soit son auteur.
 import { produce, setAutoFreeze } from 'immer'
 import { create } from 'zustand'
@@ -12,18 +13,19 @@ setAutoFreeze(false)
 export type Page = 'montage' | 'etalonnage' | 'effets' | 'composition' | 'son' | 'livraison'
 export interface Entry { id: number; label: string; by: Author; turn?: string; key?: string; before: Project; after: Project; at: number }
 export type Item = { type: 'text' | 'thought'; text: string } | { type: 'change'; label: string; n: number } | { type: 'see'; label: string; img: string } | { type: 'tool'; id: string; label: string; status: 'run' | 'done' | 'error'; detail?: string } | { type: 'error'; text: string } | { type: 'file'; path: string; label: string }
-export interface Turn { id: string; ask: string; voice?: boolean; by: 'ui' | 'externe'; at: number; items: Item[]; plan?: { content: string; status: string }[]; status: 'queued' | 'run' | 'done' | 'stopped' | 'error' | 'undone'; before?: Project; after?: Project; touched: string[] }
+export interface Turn { surveyIds?: string[]; id: string; ask: string; voice?: boolean; by: 'ui' | 'externe'; at: number; items: Item[]; plan?: { content: string; status: string }[]; status: 'queued' | 'run' | 'done' | 'stopped' | 'error' | 'undone'; before?: Project; after?: Project; touched: string[] }
 export interface Ask { id: number; kind: 'permission' | 'spend'; title: string; detail: string; options: { id: string; name: string; kind: string }[]; answer?: (id: string | null) => void }
 export interface Compare { mode: 'grade' | 'turn' | 'still'; split: number; turn?: string; still?: string }
 export interface UI {
+  script?: Draft
   project: Project; file: string | null; saved: Project | null; past: Entry[]; future: Entry[]
   playhead: number; playing: boolean; selection: string[]; inOut: [number, number] | null; hover: string | null
   page: Page; tab: string; tool: 'select' | 'blade'; snap: boolean; zoom: number; node: string | null; fx: string | null; view: number; compare: Compare | null; overlay: 'none' | 'transform' | 'mask' | 'pick' | 'qualify' | 'warp' | 'node' | 'colour' | 'pen'; loop: boolean
   /** Bord dont on choisit la transition. */ trans: 'in' | 'out' | null
   /** Nœuds de composition choisis, et celui dont la visionneuse montre la sortie. */ gsel: string[]; gview: string | null
   /** Masque en cours d'édition : clip, fx:<id>, grade:<id> ou node:<id>. */ maskAt: string
-  jobs: Record<string, Job>; turns: Turn[]; agent: { id: string; state: 'off' | 'starting' | 'ready' | 'busy' | 'error'; error?: string; options: any[]; list: { id: string; label: string; path?: string; install: string; url: string }[] }
-  asks: Ask[]; toast: { text: string; bad?: boolean; at: number } | null; settings: any; boot: any; dialog: 'settings' | 'agent' | 'keys' | 'recover' | 'versions' | null; mediaSel: string[]; voice: { state: 'off' | 'listen' | 'hear' | 'think'; level: number; /** Image du film au moment où la phrase a commencé. */ at?: number; partial?: string; error?: string; /** Conversation ouverte : inutile de rappeler l'application. */ open?: boolean; /** Phrase que dit la voix. */ saying?: string; /** Sort de la dernière phrase entendue. */ last?: { text: string; act: string; at: number }; /** Écoute prête, à télécharger, ou en téléchargement. */ ears?: 'yes' | 'no' | 'wait' };
+  jobs: Record<string, Job>; turns: Turn[]; agent: { images?: boolean; id: string; state: 'off' | 'starting' | 'ready' | 'busy' | 'error'; error?: string; options: any[]; list: { id: string; label: string; path?: string; install: string; url: string }[] }
+  asks: Ask[]; toast: { text: string; bad?: boolean; at: number } | null; settings: any; boot: any; dialog: 'settings' | 'agent' | 'keys' | 'recover' | 'versions' | 'script' | null; mediaSel: string[]; voice: { state: 'off' | 'listen' | 'hear' | 'think'; level: number; /** Image du film au moment où la phrase a commencé. */ at?: number; partial?: string; error?: string; /** Conversation ouverte : inutile de rappeler l'application. */ open?: boolean; /** Phrase que dit la voix. */ saying?: string; /** Sort de la dernière phrase entendue. */ last?: { text: string; act: string; at: number }; /** Écoute prête, à télécharger, ou en téléchargement. */ ears?: 'yes' | 'no' | 'wait' };
   /** Numéros affichés sur tout ce qui se commande. */ numbers: boolean; help: boolean; /** Prise de voix en cours. */ rec: { state: 'compte' | 'prise'; from: number; to?: number; text?: string; kind: 'voix' | 'doublage'; level: number } | null; /** Caméras d'une scène côte à côte sous l'image. */ cams: boolean; picks: { x: number; y: number; add: boolean }[]
   /** Recherche de fichiers ouverte par-dessus la visionneuse ; `q` est la demande à lancer. */ finder: { open: boolean; q?: string; like?: { path: string; t?: number }; n: number }; library: Status | null
 }
@@ -110,7 +112,7 @@ export const gradeOf = (c?: Clip): Grade => c?.grade ?? { nodes: [] }
 
 // ——— Fichier de projet
 export const dirty = (s: UI = get()) => s.project !== s.saved
-export function load(r: { project: Project; file: string | null; missing?: string[] }) { usedKey = ''; set({ project: r.project, file: r.file, saved: r.project, past: [], future: [], selection: [], playhead: 0, playing: false, inOut: null, compare: null, turns: [], node: null, fx: null, gsel: [], gview: null, view: 0 }); seeks.forEach(x => x()); if (r.missing?.length) { set({ page: 'montage', tab: 'medias' }); toast(r.missing.length > 1 ? `${r.missing.length} rushes introuvables. Indiquez leur dossier dans l’onglet Médias.` : 'Un rush est introuvable. Indiquez son dossier dans l’onglet Médias.', true) } }
+export function load(r: { project: Project; file: string | null; missing?: string[] }) { usedKey = ''; set({ script: undefined, dialog: null, mediaSel: [], project: r.project, file: r.file, saved: r.project, past: [], future: [], selection: [], playhead: 0, playing: false, inOut: null, compare: null, turns: [], node: null, fx: null, gsel: [], gview: null, view: 0 }); seeks.forEach(x => x()); if (r.missing?.length) { set({ page: 'montage', tab: 'medias' }); toast(r.missing.length > 1 ? `${r.missing.length} rushes introuvables. Indiquez leur dossier dans l’onglet Médias.` : 'Un rush est introuvable. Indiquez son dossier dans l’onglet Médias.', true) } }
 export const isGone = (m: Media) => m.error === 'Fichier introuvable'
 /** Retrouve les rushes absents sous un dossier, demandé à l'utilisateur s'il n'est pas donné. */
 export async function relink(folder?: string) {

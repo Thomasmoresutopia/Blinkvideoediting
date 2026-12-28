@@ -20,7 +20,10 @@ readline.createInterface({ input: process.stdin }).on('line', async l => {
   const m = JSON.parse(l); if (!m.method) { waits.get(m.id)?.(m.result); return } const ok = result => out({ id: m.id, result })
   if (m.method === 'initialize') ok({ protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: true }, mcpCapabilities: { http: HTTP } }, authMethods: [] })
   else if (m.method === 'session/new') { const s = m.params.mcpServers[0]; mcp = new Client({ name: 'factice', version: '1' }); await mcp.connect(s.type === 'http' ? new StreamableHTTPClientTransport(new URL(s.url), { requestInit: { headers: Object.fromEntries(s.headers.map(h => [h.name, h.value])) } }) : new StdioClientTransport({ command: s.command, args: s.args, env: { ...process.env, ...Object.fromEntries(s.env.map(e => [e.name, e.value])) } })); ok({ sessionId: 's1' }) }
-  else if (m.method === 'session/prompt') { stop = false; const t = m.params.prompt.map(p => p.text ?? '').join('\n'), ask = t.split('</contexte>').pop().trim(); try { if (/compte/.test(ask)) return out({ id: m.id, error: { code: -32000, message: 'Authentication required' } }); await (steps[ask] ?? (() => say('Entendu : ' + ask)))(t); ok({ stopReason: stop ? 'cancelled' : 'end_turn' }) } catch (e) { await say('Échec : ' + e.message); ok({ stopReason: 'end_turn' }) } }
+  else if (m.method === 'session/prompt') { stop = false; const t = m.params.prompt.map(p => p.text ?? '').join('\n'), ask = t.split('</contexte>').pop().trim(); try { if (/compte/.test(ask)) return out({ id: m.id, error: { code: -32000, message: 'Authentication required' } }); if (ask.startsWith('Analyse rapide des vidéos indiquées.')) {
+    const images = m.params.prompt.filter(p => p.type === 'image')
+    await say(images.length === 1 && images[0].mimeType === 'image/jpeg' && images[0].data.startsWith('/9j/') && ask.includes('samples_s') ? 'PLANCHE_OK' : 'PLANCHE_ABSENTE')
+  } else await (steps[ask] ?? (() => say('Entendu : ' + ask)))(t); ok({ stopReason: stop ? 'cancelled' : 'end_turn' }) } catch (e) { await say('Échec : ' + e.message); ok({ stopReason: 'end_turn' }) } }
   else if (m.method === 'session/cancel') stop = true
   else if (m.id !== undefined) out({ id: m.id, error: { code: -32601, message: 'inconnu' } })
 })
