@@ -8,6 +8,13 @@ const HTTP = process.argv.includes('--http'), out = m => process.stdout.write(JS
 const up = update => out({ method: 'session/update', params: { sessionId: 's1', update } }), say = async t => { for (const w of t.match(/\S+\s*/g)) { up({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: w } }); await wait(15) } }, req = (method, params) => new Promise(r => { const id = 'a' + ++n; waits.set(id, r); out({ id, method, params }) })
 const T = async (name, a = {}) => { const id = 't' + ++n; up({ sessionUpdate: 'tool_call', toolCallId: id, title: `mcp__contrechamp__${name}`, status: 'in_progress', rawInput: a }); const r = await mcp.callTool({ name, arguments: a }); up({ sessionUpdate: 'tool_call_update', toolCallId: id, status: r.isError ? 'failed' : 'completed' }); const t = r.content.find(c => c.type === 'text')?.text ?? ''; if (r.isError) throw new Error(t); try { return JSON.parse(t) } catch { return t } }
 const steps = {
+  async 'Analyse cette vidéo'() {
+    const tools = await mcp.listTools()
+    if (!tools.tools.some(t => t.name === 'understand_video')) throw Error('Outil absent')
+    const {media} = await T('get_timeline')
+    const result = await T('understand_video', {media:media[0].id, from_s:1, to_s:5})
+    await say(result.description ?? 'PLANCHE_VISUELLE')
+  },
   async montage(ctx) {
     up({ sessionUpdate: 'plan', entries: [{ content: 'Regarder les rushes', status: 'in_progress', priority: 'high' }, { content: 'Monter et raccorder', status: 'pending', priority: 'high' }] }); await say('Je regarde les rushes. ')
     const g = await T('get_timeline'); for (const m of g.media) await T('contact_sheet', { media: m.id, count: 4 }); const r = await T('add_clips', { clips: g.media.map(m => ({ media: m.id, in: 1, out: 3 })) }), v = r.result.clips.filter(c => c.track === 'V1').map(c => c.id)

@@ -85,7 +85,7 @@ export function Gemini({media}:{media:Media[]}) {
       const m=media.find(x=>x.id===h.id)!
       return <div key={h.id+'-'+h.start+'-'+h.audio} className="gem-hit">{m.name} · {h.audio?'Son':'Image'} · {+h.start.toFixed(2)}–{+h.end.toFixed(2)} s
         <button className="btn" disabled={busy||!!job} onClick={()=>pick(m,h.start)}>Comprendre ce passage</button>
-        <button className="btn" onClick={()=>ask('Inspecte le passage du média '+h.id+' entre '+h.start+' et '+h.end+' secondes pour vérifier sa pertinence. Critère de recherche : '+JSON.stringify(q)+'. Ne modifie pas le montage.')}>Vérifier avec l’agent</button>
+        <button className="btn" onClick={()=>ask('Utilise understand_video pour comprendre le passage du média '+h.id+' entre '+h.start+' et '+h.end+' secondes pour vérifier sa pertinence. Critère de recherche : '+JSON.stringify(q)+'. Ne modifie pas le montage.')}>Vérifier avec l’agent</button>
       </div>
     })}
   </details>

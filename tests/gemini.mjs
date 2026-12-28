@@ -1,8 +1,14 @@
-import { launch } from './app.mjs'
+import { open } from './mcp.mjs'
+import fs from 'node:fs'
+import os from 'node:os'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
-const {app,w,home}=await launch({size:[1280,800]})
+const home = fs.mkdtempSync(path.join(os.tmpdir(),'cc-gemini-'))
+fs.writeFileSync(path.join(home,'reglages.json'), JSON.stringify({
+  agent:'custom',customAgent:'node '+path.resolve(import.meta.dirname,'fake-agent.mjs')+' --http'
+}))
+const {app,w,c,T}=await open({home,size:[1280,800]})
 try {
   await app.evaluate(()=>{
     globalThis.calls=[]
@@ -63,7 +69,34 @@ try {
   await click('Analyser avec Gemini')
   await pane.getByText('Description de test',{exact:true}).waitFor({timeout:10000})
   assert.equal((await calls()).filter(x=>x==='video/mp4').length,1)
+  await w.waitForFunction(()=>window.cc.get().agent.state==='ready')
+  const ask = async () => {
+    await w.getByLabel('Demande à l’agent').fill('Analyse cette vidéo')
+    await w.getByLabel('Demande à l’agent').press('Enter')
+  }
+  const answer = async text => {
+    await w.getByRole('alertdialog',{name:'Autoriser Gemini ?'}).getByText(text).click({timeout:15000})
+  }
+  const finish = async () => {
+    await w.waitForFunction(()=>window.cc.get().agent.state==='ready' && window.cc.get().turns.at(-1)?.status==='done')
+    return w.evaluate(()=>window.cc.get().turns.at(-1).items.filter(i=>i.type==='text').map(i=>i.text).join(''))
+  }
+  await ask()
+  await answer('Refuser')
+  assert.match(await finish(),/refusé/)
+  assert.equal((await calls()).length,5)
+  await ask()
+  await answer('Accepter et envoyer')
+  assert.match(await finish(),/Description de test/)
+  assert.equal((await calls()).length,6)
+  const search = T('search_video',{media:['Plan.mp4'],query:'port',step:10})
+  await answer('Accepter et envoyer')
+  assert.equal((await search).hits.length,2)
   await click('Retirer la clé')
+  await T('understand_video',{media:'Plan.mp4',from_s:1,to_s:5})
+  assert.equal(T.images.length,1)
+  assert.equal((await calls()).length,7)
+  console.log('OK · dialogue ACP, refus, analyse, recherche MCP et repli sans clé')
   console.log('OK · confirmation, JPEG, MP3 opt-in, cache, requête texte et classement')
 } catch(e) {console.error(await w.locator('.gem').textContent({timeout:1500}).catch(()=>''));throw e}
-finally { await app.close() }
+finally { await c.close(); await app.close() }
