@@ -1,12 +1,12 @@
 // La conversation : ce qu'on demande, ce que l'agent voit, ce qu'il change, et de quoi revenir en arrière.
-import { ArrowUp, AudioLines, ChevronDown, Mic, Square } from 'lucide-react'
+import { ArrowUp, AudioLines, VolumeX, ChevronDown, Mic, Square } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
 import { ask, cancelAgent, startAgent } from '../agent/session'
 import { call } from '../app/native'
 import { get, redoTurn, set, turnEntries, undoTurn, useStore, useUI, type Ask, type Item, type Turn } from '../app/store'
 import { active, lastFrame as duration } from '../core/util'
 import { handsFree, talk } from '../voice/mic'
-import { hush } from '../voice/speech'
+import { hush, silenceReply } from '../voice/speech'
 import { Dialog, IconBtn, Select } from './kit'
 
 const IDEAS: Record<string, string[]> = {
@@ -53,9 +53,14 @@ function useEar() {
   return { v, free, dl, line }
 }
 function VoiceBar({ ideas }: { ideas: string[] }) {
+  const speechEnabled = useStore(s => !!s.settings.speak)
   const [t, setT] = useState(''), { v, free, dl, line } = useEar(), busy = useStore(s => s.agent.state === 'busy'), ta = useRef<HTMLTextAreaElement>(null), lv = useRef<number[]>(new Array(40).fill(0)), [, tick] = useState(0); useEffect(() => { lv.current = [...lv.current.slice(1), v.level]; tick(n => n + 1) }, [v.level])
   useEffect(() => { const e = ta.current!; e.style.height = '0'; e.style.height = Math.min(140, e.scrollHeight) + 'px' }, [t]); const send = () => { if (t.trim()) { hush(); ask(t); setT('') } }, l = v.last
   return <div className={`vbar ${v.state} ${v.open ? 'open' : ''}`}>{!t && ideas.length > 0 && !v.partial && !busy && <div className="hints">{ideas.slice(0, 2).map(i => <button type="button" key={i} onClick={() => { setT(i); ta.current?.focus() }}>{i}</button>)}</div>}
+    {(v.speechPending || (busy && speechEnabled && !v.replyMuted)) &&
+      <button type="button" className="btn mute-reply" onClick={silenceReply} title="Couper la voix pour cette réponse (Échap)">
+        <VolumeX size={15}/>Couper la voix <kbd>Échap</kbd>
+      </button>}
     <div className="hear" aria-live="polite">{v.partial ? <b>{v.partial}</b> : v.saying ? <i>{v.saying}</i> : l && l.act ? <span title={l.text}>« {l.text.replace(/[.!]$/, '')} »<small>{l.act}</small></span> : null}</div>
     <div className="wave" aria-hidden>{lv.current.map((l, i) => <i key={i} style={{ transform: `scaleY(${0.06 + Math.min(1, l) * 0.94})` }} />)}</div>
     <div className="line"><button type="button" className="mic" aria-label="Maintenir pour parler" title="Maintenir pour parler  (V)" onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); talk(true) }} onPointerUp={() => talk(false)} onPointerCancel={() => talk(false)}><Mic size={20} /></button>

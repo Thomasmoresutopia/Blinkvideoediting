@@ -10,6 +10,11 @@ const bad = (m: string): never => { throw new Error(m) }
 const mine = (c: Control) => !c.el.closest('[data-humain]')
 const line = (c: Control) => ({ name: c.name, kind: c.kind, ...(c.value !== undefined ? { value: c.value } : {}), ...(c.options ? { options: c.options.slice(0, 40) } : {}), ...(c.clip ? { clip: c.clip } : {}) })
 export function appTools({ tool }: Kit) {
+  tool('silence_reply', 'Coupe immédiatement la voix pour cette réponse. La suite reste lisible et le travail continue.', {}, async () => {
+    const { silenceReply } = await import('../voice/speech')
+    silenceReply()
+    return { muted: true, scope: 'current_reply' }
+  })
   tool('project', 'Projets, sans aucune fenêtre : new (projet vierge, le précédent est enregistré), open (chemin, ou nom d’un projet récent), save, save_as (nom, dossier facultatif ; par défaut Documents/Contrechamp), recent (liste).', { action: z.enum(['new', 'open', 'save', 'save_as', 'recent']), name: z.string().optional(), path: z.string().optional().describe('Chemin absolu du projet à ouvrir'), folder: z.string().optional().describe('Dossier absolu où enregistrer') }, async a => {
     const recent: string[] = get().settings.recent ?? [], short = (f: string) => f.split(/[\\/]/).pop()!.replace(/\.contrechamp$/i, '')
     if (a.action === 'recent') return { projects: recent.map(f => ({ name: short(f), path: f })) }; if (a.action === 'new') { const f = await fresh(a.name); return { project: get().project.name, file: f } } if (a.action === 'save') return { file: await saveAs(get().file ? undefined : a.name) }; if (a.action === 'save_as') return { file: await saveAs(a.name ?? get().project.name, a.folder) }
