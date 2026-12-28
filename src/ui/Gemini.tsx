@@ -11,6 +11,7 @@ export function Gemini({media}:{media:Media[]}) {
   const [q,query]=useState(''), [msg,note]=useState(''), [hits,show]=useState<Hit[]>([])
   const [busy,wait]=useState(false), [confirm,review]=useState(false)
   const analysis = useAnalysis()
+  const all = useStore(s=>s.project.media)
   async function enable() {
     const project = analysis.project
     if (await askSpend('Analyse automatique du projet',consent(audio)) && project===useAnalysis.getState().project)
@@ -66,9 +67,9 @@ export function Gemini({media}:{media:Media[]}) {
   }
   return <details data-humain className="gem" onKeyDown={e=>e.stopPropagation()}>
     <summary>Gemini · {analysis.mode==='off'?'Analyse et recherche':'Analyse automatique'}</summary>
-    {stored && <label><input type="checkbox" checked={audio} onChange={e=>{sound(e.target.checked); reset()}}/> Inclure le son lors de l’envoi</label>}
+    {stored && <label><input type="checkbox" checked={audio} onChange={e=>{sound(e.target.checked); reset()}}/> Inclure le son et les fichiers audio</label>}
     {stored && (analysis.mode==='off' ?
-      <button className="btn pri" onClick={enable}>Analyser automatiquement les vidéos du projet</button> :
+      <button className="btn pri" onClick={enable}>Analyser automatiquement les médias du projet</button> :
       <div><p>Analyse automatique · {analysis.mode==='audio'?'avec son':'sans son'} · {analysis.error||analysis.status}</p>
         <button className="btn" onClick={()=>automatic('off')}>Désactiver l’analyse automatique</button>
         {analysis.error && <button className="btn" onClick={()=>automatic(analysis.mode)}>Reprendre</button>}
@@ -76,9 +77,9 @@ export function Gemini({media}:{media:Media[]}) {
     {analysis.notes.length>0 && <details>
       <summary>{analysis.notes.length} passage(s) pour le montage</summary>
       {analysis.notes.slice(0,20).map(n=><div className="gem-hit" key={JSON.stringify([n.media,n.from,n.to,n.audio])}>
-        <b>{media.find(m=>m.id===n.media)?.name??n.media} · {n.from}–{n.to} s</b>
+        <b>{all[n.media]?.name??n.media} · {n.to===0?'Image':n.from+'–'+n.to+' s'}</b>
         <p>{n.description}</p>
-        <button className="btn" onClick={()=>ask('Monte les moments forts du média '+n.media+' entre '+n.from+' et '+n.to+' secondes à partir de video_notes. Ajoute les extraits à la suite avec add_clips.')}>Monter avec l’agent</button>
+        <button className="btn" onClick={()=>ask(n.to===0?'Ajoute à la suite l’image '+n.media+' pendant 5 secondes. Utilise video_notes pour identifier son sujet.':'Monte les moments forts du média '+n.media+' entre '+n.from+' et '+n.to+' secondes à partir de video_notes. Ajoute les extraits à la suite avec add_clips.')}>Monter avec l’agent</button>
       </div>)}
     </details>}
     <p>Google Gemini Embedding 2 · Cloud</p>

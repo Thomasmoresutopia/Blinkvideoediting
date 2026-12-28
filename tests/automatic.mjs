@@ -15,8 +15,11 @@ try {
     globalThis.fetch=async (url,options)=>{
       if(!url.endsWith('gemini-3.5-flash-lite:generateContent')||options.headers['x-goog-api-key']!=='test-only') throw Error('API inattendue')
       const body=JSON.parse(options.body)
-      if(body.contents[0].parts[0].videoMetadata.fps!==1 || body.generationConfig.mediaResolution!=='MEDIA_RESOLUTION_LOW') throw Error('Profil inattendu')
-      const text=++globalThis.count===2?'départ du bateau à 2 s':'Un quai vide'
+      const part=body.contents[0].parts[0]
+      if(!part.inlineData.data || body.generationConfig.maxOutputTokens!==1024) throw Error('Profil inattendu')
+      if(part.inlineData.mimeType==='video/mp4' && part.videoMetadata.fps!==1) throw Error('Cadence inattendue')
+      globalThis.count++
+      const text=part.inlineData.mimeType==='image/jpeg'?'Phare rouge':part.inlineData.mimeType==='audio/mpeg'?'Mouettes au loin':globalThis.count===2?'départ du bateau à 2 s':'Un quai vide'
       return {ok:true,json:async()=>({candidates:[{content:{parts:[{text}]}}]})}
     }
   })
@@ -31,7 +34,8 @@ try {
   await pane.locator('input[type=password]').fill('test-only')
   await pane.getByText('Enregistrer la clé').click()
   assert.equal(await app.evaluate(()=>globalThis.count),0)
-  await pane.getByText('Analyser automatiquement les vidéos du projet').click()
+  await pane.locator('input[type=checkbox]').check()
+  await pane.getByText('Analyser automatiquement les médias du projet').click()
   await w.getByText('Accepter et envoyer').click()
   await pane.getByText(/Analyse terminée/).waitFor({timeout:30000})
   assert.equal((await T('video_notes')).total,2)
@@ -49,6 +53,15 @@ try {
   assert.equal(await app.evaluate(()=>globalThis.count),3)
   await w.evaluate(()=>window.cc.undo())
   assert.equal(await w.evaluate(()=>Object.keys(window.cc.tlOf().clips).length),0)
+  const photo=path.join(home,'photo.jpg'), sound=path.join(home,'ambiance.wav')
+  execFileSync('ffmpeg',['-loglevel','error','-f','lavfi','-i','color=red:s=640x360','-frames:v','1',photo])
+  execFileSync('ffmpeg',['-loglevel','error','-f','lavfi','-i','sine=f=430','-t','4',sound])
+  await w.evaluate(async paths=>{await window.cc.importPaths(paths)},[photo,sound])
+  await w.waitForFunction(()=>Object.values(window.cc.get().jobs).filter(j=>j.label==='Analyse automatique Gemini' && j.state==='done').length===5)
+  assert.equal((await T('video_notes',{query:'phare'})).passages[0].kind,'image')
+  assert.equal((await T('video_notes',{query:'mouettes'})).passages[0].kind,'audio')
+  assert.equal(await app.evaluate(()=>globalThis.count),5)
   await T('auto_video',{mode:'off'})
+  console.log('OK · photo et audio séparé, deux recherches sans appel supplémentaire')
   console.log('OK · automatique, nouvel import, repère absolu 122–124 s, montage et annulation')
 } finally {await c.close(); await app.close()}
