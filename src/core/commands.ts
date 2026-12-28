@@ -1,4 +1,5 @@
 // Le bus de commandes. L'interface, la voix et l'agent passent tous par ici : ce que l'un sait faire, l'autre aussi.
+import { Script, matchScript, conflicts } from './script'
 import { z } from 'zod'
 import { EFFECTS, effectDef } from '../engine/effects'
 import { checkExpr, inputsOf, loops, MERGE, nodeDef, NODES, outNode } from '../engine/nodes'
@@ -319,9 +320,51 @@ cmd('follow', 'Accrocher à un mouvement', "Accroche un titre, une image ou un g
 cmd('update_media', 'Annoter le média', 'Nom, étiquettes, notes, espace colorimétrique d’entrée.', { media: z.array(z.string()).min(1), name: z.string().optional(), tags: z.array(z.string()).optional(), notes: z.string().optional(), space: z.enum(Object.keys(SPACES) as [string, ...string[]]).optional() }, (c, a) => { const { media, ...r } = a; for (const i of media) merge(c.p.media[i] ?? ops.err(`Média introuvable : ${i}`), r) })
 cmd('remove_media', 'Retirer du projet', 'Retire un média du projet et ses plans. Le fichier reste sur le disque.', { media: z.array(z.string()).min(1) }, (c, a) => { for (const i of a.media) { for (const t of Object.values(c.p.timelines)) for (const x of Object.values(t.clips)) if (x.media === i) delete t.clips[x.id]; delete c.p.media[i] } })
 cmd('replace_media', 'Remplacer la source', 'Remplace la source de plans par un autre média (version nettoyée ou truquée) sans toucher au montage. offset : décalage en secondes si le nouveau média ne couvre que le passage utilisé.', { clips: Ids, media: z.string(), offset: z.number().default(0) }, (c, a) => { const m = c.p.media[a.media] ?? ops.err('Média introuvable.'); for (const i of a.clips) { const x = vis(c, i); x.media = m.id; x.in = Math.max(0, x.in - a.offset); if (m.kind !== 'image' && x.in + srcSpan(c.tl, x) > m.duration + 0.05) x.in = Math.max(0, m.duration - srcSpan(c.tl, x)); ops.limitToSource(c.p, c.tl, x) } })
+// Seule la validation du conducteur crée la timeline. Refaire la recherche
+// empêche une transcription modifiée de déplacer silencieusement une coupe.
+cmd('assemble_script', a => `Prémontage · ${a.name}`, 'Interne.', {
+  ...Script.shape, markers: z.boolean().default(true), subtitles: z.boolean().default(false)
+}, (c, a) => {
+  const takes = matchScript(c.p, c.tl, a).map(({ line, takes }, i) => {
+    const t = takes[0]
+    if (!t || line.media !== t.media || line.near !== t.from)
+      ops.err(`Réplique ${i + 1} à vérifier. La prise a changé ou n’est plus disponible.`)
+    return t
+  })
+  if (conflicts(takes).size) ops.err('Deux répliques reprennent les mêmes mots dans une prise.')
+  const tl = newTimeline(a.name, c.tl.width, c.tl.height, [...c.tl.fps])
+  tl.output = c.tl.output
+  if (c.tl.peak !== undefined) tl.peak = c.tl.peak
+  tl.tracks[1].role = 'dialogue'
+  const ctx = { ...c, tl, selection: [], playhead: 0 }
+  const clips = takes.map(t => ({ media: t.media, in: toSec(tl, t.start), duration: t.frames }))
+  const add = COMMANDS.get('add_clips')!
+  add.run(ctx, add.args.parse({ clips }))
+  let pos = 0
+  takes.forEach((take, i) => {
+    const line = a.lines[i]
+    if (a.markers) tl.markers.push({ id: uid('k'), by: c.by === 'agent' ? 'agent' : 'user', t: pos, dur: take.frames,
+      text: [line.why, take.text, c.p.media[take.media].name + ' · ' + tc(tl, take.start)].filter(Boolean).join(' — ') })
+    pos += take.frames
+  })
+  smoothCuts(tl)
+  let subtitles = 0
+  if (a.subtitles) {
+    const sub = COMMANDS.get('add_subtitles')!
+    subtitles = sub.run(ctx, sub.args.parse({})).subtitles
+    if (!subtitles) ops.err('Aucun sous-titre lisible pour ces prises.')
+  }
+  c.p.timelines[tl.id] = tl
+  c.p.active = tl.id
+  c.select = []
+  return { timeline: tl.id, plans: takes.length, frames: pos, subtitles }
+})
 cmd('add_subtitles', 'Sous-titrer', "Crée des sous-titres modifiables sur une piste dédiée à partir des transcriptions des plans montés. Style : objet de titre facultatif ; karaoke colore le mot prononcé.", { max_chars: z.number().int().min(10).max(80).default(38), lines: z.number().int().min(1).max(3).default(2), style: TitleShape.optional(), karaoke: z.boolean().default(false) }, (c, a) => {
   let t = c.tl.tracks.find(t => t.name === 'Sous-titres') ?? ops.addTrack(c.tl, 'video', 'Sous-titres'); for (const x of clipsOn(c.tl, t.id)) delete c.tl.clips[x.id]
-  const src = Object.values(c.tl.clips).filter(x => x.media && c.p.media[x.media]?.transcript && speedOf(x) > 0 && ops.getTrack(c.tl, x.track).kind === (Object.values(c.tl.clips).some(o => o.link && o.link === x.link && o.id !== x.id) ? 'audio' : ops.getTrack(c.tl, x.track).kind)).sort((x, y) => x.start - y.start)
+  // Si la perche liée n'est pas transcrite, garder les mots de la caméra.
+  const spoken = Object.values(c.tl.clips).filter(x => x.on !== false && x.media && c.p.media[x.media]?.transcript?.segments.length && speedOf(x) > 0)
+  const audio = new Set(spoken.filter(x => x.link && ops.getTrack(c.tl, x.track).kind === 'audio').map(x => x.link))
+  const src = spoken.filter(x => !x.link || !audio.has(x.link) || ops.getTrack(c.tl, x.track).kind === 'audio').sort((x, y) => x.start - y.start)
   if (!src.length) ops.err('Aucune transcription : lancez transcribe sur les médias montés.')
   let n = 0, last = 0; const fps = fpsOf(c.tl), max = a.max_chars * a.lines, base = { size: 46, weight: 600, y: 0.88, width: 0.8, color: '#ffffff', stroke: { color: '#000000d0', width: 5 }, shadow: { color: '#000000aa', blur: 12, x: 0, y: 2 }, ...(a.style ?? {}) } as any
   // Les mots sont groupés dans le temps du montage : une coupe au milieu d'une phrase ne la hache pas.

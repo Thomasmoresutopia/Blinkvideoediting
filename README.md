@@ -2,6 +2,56 @@
 
 Montage, étalonnage et effets visuels pilotés à la voix par l'agent IA de votre choix. Application de bureau, projets et rushes sur votre machine.
 
+## Version 1.9.3 · Recherche Gemini
+
+Dans **Montage → Médias**, sélectionnez les rushes et ouvrez **Recherche Gemini**. Sans sélection, la liste filtrée est utilisée. Créez une clé API sur https://aistudio.google.com/apikey et collez-la dans le champ dédié. Elle est conservée dans le trousseau lorsque disponible, sinon pour la session. Le bouton **Retirer la clé** la supprime de l’application.
+
+- **Par plan** est un mode optionnel. Un premier passage FFmpeg local détecte les coupes à basse résolution. Chaque plan détecté est subdivisé en intervalles de trois secondes maximum. Une image JPEG de 640 pixels maximum est prélevée au milieu de chaque intervalle. Le détail des mouvements et les fondus ne sont pas garantis. Le nombre d’images et le coût estimé sont présentés avant envoi.
+- **Éco** extrait une image JPEG au milieu de chaque tranche de 10 secondes. **Équilibré**, le mode par défaut, prélève une image toutes les 3 secondes. Ces deux modes utilisent des images de 448 pixels maximum et évitent la détection initiale des coupes. Les plans fugaces peuvent manquer. Le logiciel utilise la copie fluide lorsqu’elle convient, sinon l’original. Le montage et l’export ne changent pas.
+- **Inclure le son** ajoute des extraits de 30 secondes au maximum, mono MP3 16 kHz à 32 kbit/s. Ce format privilégie les voix. Il perd la stéréo et les hautes fréquences. Images et sons sont classés séparément dans la même liste de résultats.
+- Cliquez sur **Indexer la sélection**, vérifiez les noms et confirmez. Seuls les extraits sans empreinte en cache sont envoyés à Google. Les quotas dépendent du compte. Les tarifs indicatifs affichés supposent une indexation complète et excluent les recherches texte. Vérifiez https://ai.google.dev/gemini-api/docs/pricing avant envoi. Évitez les rushes confidentiels sur une offre qui permet la réutilisation des données.
+- Décrivez le passage puis cliquez sur **Rechercher via Google**. Seul le texte part à cette étape. Les empreintes sont comparées sur votre ordinateur. Les résultats sont des candidats. **Vérifier avec l’agent** lance une demande distincte auprès de l’agent configuré, qui peut accéder aux images du passage.
+- Après interruption, reprenez avec la même sélection et les mêmes options. Vider le cache efface aussi les empreintes. Retirer la clé ne les efface pas.
+
+**Comprendre ce passage** envoie jusqu’à 12 secondes de vidéo à Gemini 3.8 Flash, à 4 images/s et avec le son si activé. La description est conservée dans le cache. Sur un seul rush, **Comprendre le début du rush** est disponible directement. Google facture cette opération selon le modèle d’analyse.
+
+Essai hors réseau avec réponse simulée après compilation via `node tests/gemini.mjs`.
+
+## Version 1.9.1 · Analyse rapide
+
+Dans **Montage → Médias**, sélectionnez jusqu’à 12 vidéos, puis cliquez sur **Analyse rapide**. Sans sélection, le bouton prend les vidéos visibles après filtrage. Vérifiez le nombre affiché avant de cliquer.
+
+Contrechamp extrait localement jusqu’à six images par vidéo, avec un maximum de 36 par planche. Avec un agent qui accepte les images, la première demande contient déjà la planche, les noms et les repères temporels. Ces données peuvent quitter la machine selon l’agent choisi. Ce bouton ne joint ni la bande sonore ni le fichier vidéo. Avec les autres agents, la demande indique comment obtenir la planche par l’outil MCP `survey_media`.
+
+Le survol peut manquer un plan court. Pour affiner une sélection, demandez à l’agent d’inspecter le passage, de mesurer les coupes, les silences et la sonie (`analyze_media`) ou de transcrire les dialogues (`transcribe`). La préparation des images et la transcription peuvent démarrer avant la fin de la copie optimisée. Les vignettes et les mesures complètes sont mises en cache séparément sur la machine.
+
+## Version 1.9 · Conducteur
+
+Depuis **Montage → Médias** après import, ou **Montage → Texte**, ouvrez **Conducteur**. Pour le premier essai, utilisez deux prises d’une même scène dialoguée.
+
+1. Transcrivez les rushes sur la machine. Le modèle se télécharge à la première utilisation. La langue se règle dans les préférences.
+2. Collez le dialogue, une réplique par ligne, et choisissez **Retrouver les prises**. Vous pouvez aussi ajouter chaque phrase depuis le volet gauche. Avec un agent configuré, essayez « Propose un conducteur de 45 secondes sur le départ. Garde la révélation pour la fin. » L’agent peut recevoir le texte des rushes. Pour garder ce travail local, utilisez la recherche et le collage sans agent.
+3. Vérifiez le choix et la durée de chaque prise. Le bouton d’écoute joue le son de la prise, y compris le son synchronisé lorsqu’il couvre le passage. Modifiez l’ordre avec les flèches. Corrigez les lignes signalées en rouge ou retirez-les. Le temps cible est indicatif.
+4. Cochez les repères ou les sous-titres souhaités puis cliquez sur **Créer la timeline**. Le montage actif reste disponible. Une annulation suffit pour retirer la variante. Fermer le dialogue conserve le brouillon en mémoire jusqu’au changement de projet ou à la fermeture de l’application.
+5. Ouvrez **Livraison → Contrôle**. Les lignes datées permettent de rejoindre le problème. **Rapport .txt** produit un compte rendu local du montage. Un changement du montage invalide le résultat.
+
+Le nouvel outil MCP `propose_script` reçoit des lignes ordonnées. Exécuter d’abord une simulation, puis passer `dry_run` à `false` pour ouvrir la proposition. Les identifiants de rush et les positions sources `near` en secondes sont facultatifs. L’outil renvoie les correspondances et les conflits. La commande interne `assemble_script` est réservée à la validation du conducteur.
+
+```json
+{
+  "name": "Le départ",
+  "target": 45,
+  "margin": 0.12,
+  "dry_run": true,
+  "lines": [
+    { "quote": "La mer était calme.", "why": "Installer le lieu" },
+    { "quote": "On est partis.", "why": "Déclencher le récit" }
+  ]
+}
+```
+
+[Positionnement, limites et protocole de comparaison](docs/positionnement.md)
+
 ## Démarrer depuis les sources
 
     npm install
@@ -13,7 +63,7 @@ Montage, étalonnage et effets visuels pilotés à la voix par l'agent IA de vot
 
 | Dossier | Rôle |
 |---|---|
-| `src/core` | Modèle de projet, 58 commandes, opérations de montage, échanges FCPXML / XML de Premiere / EDL / OTIO / SRT |
+| `src/core` | Modèle de projet, commandes, conducteur, contrôle qualité, opérations de montage, échanges FCPXML / XML de Premiere / EDL / OTIO / SRT |
 | `src/engine` | Rendu WebGL2 en flottants, ACEScg linéaire : couleur, effets, transitions, titres |
 | `src/audio` | Graphe de mixage et mesure de sonie BS.1770 |
 | `src/agent` | Outils donnés à l'agent, tours de dialogue |
@@ -58,6 +108,12 @@ Une composition est une page HTML filmée image par image. `electron/comp-page.t
 
 ## Essais
 
+Les essais vidéo nécessitent FFmpeg dans le PATH. Pour les tests WebGL, installer Chromium avec `npx playwright install chromium --only-shell`. Les comparaisons colorimétriques externes utilisent Python avec NumPy et colour-science. Un affichage graphique est nécessaire pour les tests Electron. La variable `CONTRECHAMP_EXE` permet de viser une application déjà construite.
+
+    npm run check                               # TypeScript
+    npm run build                               # interface et processus Electron
+    node tests/survey.mjs                       # Bouton Analyse rapide, agent ACP simulé et outils MCP
+    node tests/script.mjs                       # Electron + MCP, deux rushes synthétiques, transcription fournie, export H.264
     npm test                                    # commandes, couleurs, invariants de timeline
     node tests/engine.mjs                       # effets et références de couleur
     CONTRECHAMP_GL=systeme node tests/engine.mjs  # idem avec le pilote OpenGL de la machine, en textures 16 bits

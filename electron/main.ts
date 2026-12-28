@@ -1,3 +1,4 @@
+import { processGemini, understand } from './gemini'
 import { app, BrowserWindow, dialog, ipcMain, net, powerSaveBlocker, protocol, safeStorage, session, shell, powerMonitor, utilityProcess, type UtilityProcess } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -13,6 +14,7 @@ import * as Motion from './motion'
 import type { CompSpec } from '../src/comp/types'
 import * as Relink from './relink'
 import * as F from './ffmpeg'
+import { fullAnalysis, previewFrames } from './survey'
 import { GUIDE } from './guide'
 import { Mcp, type ToolResult } from './mcp'
 
@@ -213,7 +215,29 @@ const api: Record<string, (...a: any[]) => any> = {
   'media.url': async (url: string) => { const u = new URL(url); if (!/^https?:$/.test(u.protocol)) throw new Error('Adresse http(s) attendue.'); const r = await net.fetch(url); if (!r.ok) throw new Error(`Téléchargement refusé (${r.status}).`); const ct = r.headers.get('content-type') ?? '', ext = path.extname(u.pathname) || (ct.includes('png') ? '.png' : ct.includes('jpeg') ? '.jpg' : ct.includes('webp') ? '.webp' : ct.includes('mpeg') && ct.includes('audio') ? '.mp3' : ct.includes('wav') ? '.wav' : ct.includes('quicktime') ? '.mov' : '.mp4'), f = path.join(D('telechargements'), (path.basename(u.pathname, ext).replace(/[^\w.-]/g, '_').slice(0, 60) || 'media') + '-' + Date.now().toString(36) + ext); fs.writeFileSync(f, Buffer.from(await r.arrayBuffer())); return importFile(f) },
   /** Médias d'une version gardée qui ne sont plus dans le projet : remis en service. */
   'media.adopt': async (ms: Media[]) => { for (const m of ms) { if (m.comp && !fs.existsSync(m.path)) { m.path = ''; m.status = 'pending'; delete m.rendered; for (const k of ['proxy', 'pcm', 'peaks', 'strip'] as const) delete m[k] } else if (!fs.existsSync(m.path)) m.error = Relink.GONE } await revive(ms.filter(m => m.path)); return ms },
-  'media.analyze': (m: Media) => job(`Analyse de ${m.name}`, (p, s) => F.analyze(m, m.proxy ?? m.path, p, s)).promise,
+  'gemini.understand': (id: string, file: string, from: number, to: number, audio: boolean) => {
+    const m = known.get(id)
+    if (!m || m.path !== file) throw Error('Source indisponible.')
+    if ([...jobs.values()].some(j => j.label.startsWith('Gemini ·') && j.state === 'run')) throw Error('Gemini est déjà en cours.')
+    return job('Gemini · Compréhension', (_p, signal) => understand(m, from, to, audio, key('gemini'), signal)).promise
+  },
+  'gemini.run': (refs:{id:string;path:string}[],step:number,sound:boolean,query:string,preview=false) => {
+    const k=key('gemini')
+    if (!k || !refs.length) throw Error('Clé ou sélection absente.')
+    const ms=refs.map(r=>{
+      const m=known.get(r.id)
+      if (!m || m.path!==r.path) throw Error('Source indisponible.')
+      return m
+    })
+    if ([...jobs.values()].some(j=>j.label.startsWith('Gemini ·') && j.state==='run')) throw Error('Gemini est déjà en cours.')
+    return job(preview?'Gemini · Repérage':query?'Gemini · Recherche':'Gemini · Indexation',(p,s)=>processGemini(ms,step,sound,k,query,p,s,preview)).promise
+  },
+  'media.survey': (id: string, file: string, count: number) => {
+    const m = known.get(id)
+    if (!m || m.path !== file) throw new Error('Rush indisponible.')
+    return previewFrames(m, count)
+  },
+  'media.analyze': (m: Media) => job(`Analyse de ${m.name}`, (p, s) => fullAnalysis(m, p, s)).promise,
   'media.reveal': (p: string) => { if (fs.existsSync(p)) shell.showItemInFolder(p) },
   'audio.prepare': async (m: Media, speed: number, denoise: number) => allow(await F.pcm(m.path, pcmFilter(speed, denoise))),
   'audio.align': (files: { id: string; path: string }[], pairs: [string, string][]) => job('Synchronisation du son', (p, s) => compute('align', { files, pairs }, p, s)).promise,

@@ -11,7 +11,7 @@ import { Dialog, IconBtn, Select } from './kit'
 
 const IDEAS: Record<string, string[]> = {
   vide: ['Importe le dossier de mon tournage et décris-moi les rushes', 'Quels plans sont flous ou mal exposés ?', 'Monte un premier bout à bout de deux minutes'],
-  montage: ['Enlève les silences et les hésitations', 'Resserre ce passage, garde l’émotion', 'Ajoute des sous-titres sobres'],
+  montage: ['Enlève les silences et les hésitations', 'Propose un conducteur de 60 secondes avec les répliques les plus fortes', 'Ajoute des sous-titres sobres'],
   etalonnage: ['Équilibre tous les plans et raccorde-les', 'Donne-lui un look de fin de journée, sans exagérer', 'Assombris le ciel sans toucher aux visages'],
   composition: ['Incruste ce plan devant un autre décor', 'Efface le micro qui dépasse', 'Accorde la lumière du personnage au fond'],
   effets: ['Passe le titre derrière le personnage', 'Efface la personne au fond', 'Remplace l’écran du téléphone par cette vidéo'],

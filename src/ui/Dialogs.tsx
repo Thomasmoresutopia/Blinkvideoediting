@@ -1,3 +1,4 @@
+import { ScriptDialog } from './Script'
 import { useEffect, useState } from 'react'
 import { detectAgents, startAgent } from '../agent/session'
 import { call } from '../app/native'
@@ -7,7 +8,7 @@ import { hush, say } from '../voice/speech'
 import { Dialog, Select, Slide, Toggle } from './kit'
 import { VersionsDlg } from './Motion'
 const save = (x: any) => attempt(async () => set({ settings: await call('settings.set', x) }))
-export function Dialogs() { const d = useStore(s => s.dialog); return d === 'agent' ? <AgentDlg /> : d === 'settings' ? <SettingsDlg /> : d === 'versions' ? <VersionsDlg close={close} /> : d === 'recover' ? <Recover /> : null }
+export function Dialogs() { const d = useStore(s => s.dialog); return d === 'script' ? <ScriptDialog /> : d === 'agent' ? <AgentDlg /> : d === 'settings' ? <SettingsDlg /> : d === 'versions' ? <VersionsDlg close={close} /> : d === 'recover' ? <Recover /> : null }
 const close = () => set({ dialog: null })
 function AgentDlg() {
   const a = useStore(s => s.agent), st = useStore(s => s.settings), [cmd, setCmd] = useState(st.customAgent ?? ''), [ext, setExt] = useState<any>(null); useEffect(() => { detectAgents() }, []); const found = a.list.filter(x => x.path), rest = a.list.filter(x => !x.path)

@@ -1,3 +1,5 @@
+import { survey, SURVEY_MAX } from './survey'
+import { matchScript, Script, conflicts } from '../core/script'
 // Outils de l'agent. Les commandes de montage sont celles de l'interface ; s'y ajoutent la vue, l'écoute, les mesures et l'IA image.
 import { allNodes, inputsOf, NODES } from '../engine/nodes'
 import { TEMPLATES } from '../engine/templates'
@@ -9,8 +11,9 @@ import { loadPeaks, player } from '../app/player'
 import { ccc, cdl } from '../core/cdl'
 import { bake, cube, lutLimits } from '../app/lut'
 import { bmpOf, drawScope, stats, type Img } from '../app/scopes'
-import { addMedia, attempt, commit, current, dispatch, get, importPaths, isGone, play, redo, relink, resource, seek, set, tlOf, undo, type Compare } from '../app/store'
-import { mixdown } from '../audio/graph'
+import { addMedia, attempt, commit, current, dispatch, get, importPaths, play, redo, relink, resource, seek, set, tlOf, undo, type Compare } from '../app/store'
+import { currentReview, pictureGaps, sourceIssues, type Issue, type Review } from '../core/quality'
+import { audible, mixdown } from '../audio/graph'
 import { Meter } from '../audio/loudness'
 import { CLOUD } from '../core/catalog'
 import { COMMANDS, LOOKS } from '../core/commands'
@@ -114,16 +117,53 @@ tool('search_files', "Cherche des vidéos, sons et images dans tous les dossiers
 }, true)
 tool('relink_media', 'Retrouve les rushes introuvables (projet déplacé, disque changé) en cherchant dans un dossier : même nom, même taille. different : fichiers du même nom mais au contenu différent.', { folder: z.string().describe('Chemin absolu') }, a => relink(a.folder))
 tool('import_media', 'Importe des fichiers ou dossiers (chemins absolus) ou des adresses http(s) dans le projet.', { paths: z.array(z.string()).default([]), urls: z.array(z.string()).default([]) }, async (a, c) => { const out: any[] = [], er: string[] = []; if (a.paths.length) { const r = await importPaths(a.paths); out.push(...r.media); er.push(...r.errors) } for (const u of a.urls) { const m = await call<Media>('media.url', u); addMedia(m); out.push(m) } if (!out.length) bad(er.join(' ') || 'Rien à importer.'); void c; return { media: out.map(sumMedia), errors: er } })
-tool('analyze_media', 'Analyse un rush : changements de plan, silences, sonie. Temps en secondes.', { media: z.string() }, async (a, c) => { let m = await ready(media(a.media).id, c.signal); if (!m.analysis) { const r = await call('media.analyze', m); resource(p => { p.media[m.id].analysis = r }); m = P().media[m.id] } return { id: m.id, ...m.analysis } })
+tool('survey_media', 'Premier regard rapide sur un lot de vidéos. Une seule planche numérotée, de 3 à 6 images par rush. Sans analyse du son ni transcription. Pour une coupe précise, utiliser contact_sheet ou analyze_media.', {
+  media: z.array(z.string()).min(1).max(SURVEY_MAX)
+}, async (a, c) => {
+  const { data, rows } = await survey(a.media.map(media), c.signal)
+  c.see('Survol des rushes', data)
+  return [image(data), { samples: rows, note: 'Échantillon visuel. Les plans courts peuvent manquer.' }]
+}, true)
+tool('analyze_media', 'Mesure complète du rush, image par image, avec silences et sonie en secondes. Pour un aperçu visuel rapide, préférer survey_media.', { media: z.string() }, async (a, c) => {
+  const m = media(a.media), project = P().id
+  if (c.signal?.aborted) bad('Annulé')
+  if (m.analysis) return { id: m.id, ...m.analysis }
+  const result = await call('media.analyze', m)
+  if (c.signal?.aborted) bad('Annulé')
+  resource(p => {
+    if (p.id !== project || p.media[m.id]?.path !== m.path) bad('Le rush a changé pendant l’analyse.')
+    p.media[m.id].analysis = result
+  })
+  return { id: m.id, ...result }
+})
 /** Une transcription dure des minutes : la redemander pendant le calcul attend la même au lieu d'en lancer une seconde. */
 const hearing = new Map<string, Promise<any>>()
 function transcribe(id: string, language?: string, force = false): Promise<any> {
-  const k = id + (language ?? ''), t = hearing.get(k) ?? hear(id, language, force).finally(() => hearing.delete(k))
+  const k = JSON.stringify([P().id, id, language]), t = hearing.get(k) ?? hear(id, language, force).finally(() => hearing.delete(k))
   hearing.set(k, t); return t
 }
-async function hear(id: string, language?: string, force = false) { const m = await ready(id); if (!m.hasAudio) bad(`${m.name} n’a pas de son.`); if (m.transcript && !force) return m.transcript; const t = await call('ai.transcribe', m, language); resource(p => { p.media[m.id].transcript = t }); return t }
+async function hear(id: string, language?: string, force = false) { const project = P().id, m = P().media[id] ?? bad('Média absent.'); if (!m.hasAudio) bad(`${m.name} n’a pas de son.`); if (m.transcript && !force) return m.transcript; const t = await call('ai.transcribe', m, language); resource(p => { if (p.id !== project || p.media[m.id]?.path !== m.path) bad('Le rush a changé pendant la transcription.'); p.media[m.id].transcript = t }); return t }
 export { transcribe }
 tool('transcribe', 'Transcrit la parole de rushes, localement, mot par mot.', { media: z.array(z.string()).min(1), language: z.string().optional().describe('fr, en… Détecté si absent'), force: z.boolean().default(false) }, async a => { const out = []; for (const i of a.media) { const m = media(i), t = await transcribe(m.id, a.language, a.force); out.push({ media: m.id, language: t.language, segments: t.segments.length, text: t.segments.map((s: any) => `[${s.t.toFixed(1)}] ${s.text.trim()}`).join('\n').slice(0, 12000) }) } return out })
+tool('propose_script', 'Prépare un prémontage de répliques à valider dans le Conducteur, sans modifier la timeline. Après transcribe et get_transcript, cite les mots exacts dans l’ordre du récit. dry_run vérifie les prises sans ouvrir le conducteur.', {
+  ...Script.shape, dry_run: z.boolean().default(false)
+}, async ({ dry_run, ...plan }) => {
+  const p = P(), tl = tlOf(), matches = matchScript(p, tl, plan)
+  const selected = matches.map(r => r.takes[0]), bad = conflicts(selected)
+  const frames = selected.reduce((n, t) => n + (t?.frames ?? 0), 0)
+  const report = matches.map(({ total, takes }, i) => ({
+    line: i + 1, total, issue: !total ? 'introuvable' : bad.has(i) ? 'parole réutilisée' : undefined,
+    takes: takes.slice(0, 3).map(t => ({ media: t.media, near: t.from, end: t.to, frames: t.frames }))
+  }))
+  const seconds = r3(toSec(tl, frames))
+  if (!dry_run && !bad.size) {
+    if (get().dialog || get().script) throw new Error('Une fenêtre ou un conducteur est déjà ouvert. Demande à l’utilisateur de le fermer ou de retirer le brouillon.')
+    set({ script: { plan, agent: true }, dialog: 'script', playing: false })
+  }
+  return { proposed: !dry_run && !bad.size, seconds, difference_s: plan.target ? r3(seconds - plan.target) : undefined, report,
+    note: bad.size ? 'Rien proposé. Corrige les lignes signalées avec get_transcript ou une autre prise.' :
+      dry_run ? 'Simulation uniquement.' : 'En attente de validation humaine. Ne modifie pas la timeline.' }
+})
 tool('get_transcript', "Texte parlé. Sans media : le texte tel que monté, plan par plan, avec de quoi appeler delete_words. words:true donne chaque mot avec ses temps source en secondes.", { media: z.string().optional(), words: z.boolean().default(false), search: z.string().optional() }, async a => {
   const tl = tlOf(), p = P(), nz = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''), W = (w: any) => [r3(w.t), r3(w.t + w.d), w.w.trim()]; if (a.media) { const m = media(a.media), t = m.transcript ?? bad(Object.values(get().jobs).some(j => j.state === 'run' && j.label.startsWith('Transcription')) ? 'La transcription est en cours : wait_job, ou réessaie dans un instant.' : 'Pas encore transcrit : appelle transcribe.'); return t.segments.filter(s => !a.search || nz(s.text).includes(nz(a.search))).map(s => ({ from: r3(s.t), to: r3(s.t + s.d), text: s.text.trim(), ...(a.words ? { words: s.words.map(W) } : {}) })) }
   return spoken(tl, p).map(({ c, ws }) => ({ clip: c.id, start: c.start, text: ws.map(w => w.w).join('').trim(), ...(a.words ? { words: ws.map(W) } : { from: ws[0] && r3(ws[0].t), to: ws.length ? r3(ws[ws.length - 1].t + ws[ws.length - 1].d) : undefined }) })).filter(x => x.text && (!a.search || nz(x.text).includes(nz(a.search))))
@@ -224,14 +264,29 @@ tool('list_nodes', 'Nœuds de compositing pour edit_graph : entrées, réglages 
 }, true)
 
 // ——— Contrôle et sortie
-export interface Issue { level: 'grave' | 'attention' | 'info'; text: string; at?: number; clip?: string }
-export async function qc(deep = true, signal?: AbortSignal, step?: (n: number, of: number) => void): Promise<{ issues: Issue[]; loudness?: { integrated: number; peak: number } }> {
+export type { Issue } from '../core/quality'
+export async function qc(deep = true, signal?: AbortSignal, step?: (n: number, of: number) => void): Promise<Review> {
   const p = P(), tl = tlOf(), D = duration(tl), out: Issue[] = [], fps = fpsOf(tl), add = (level: Issue['level'], text: string, at?: number, clip?: string) => out.push({ level, text, at, clip }); if (!D) { add('grave', 'La timeline est vide.'); return { issues: out } }
   invariants(p, tl).forEach(t => add('grave', t)); for (const { clip, frames } of drift(tl)) add('attention', `${clip.name} : son décalé de ${Math.abs(frames)} image${Math.abs(frames) > 1 ? 's' : ''} (${frames > 0 ? 'en retard' : 'en avance'}).`, clip.start, clip.id); const vis = tl.tracks.filter(t => t.kind === 'video' && !t.mute).flatMap(t => lane(tl, t.id)).filter(c => c.on !== false)
-  for (const c of vis) { const m = c.media && p.media[c.media]; if (m && isGone(m)) add('grave', `Rush introuvable : ${m.name}`, c.start, c.id); else if (m && m.status === 'error') add('grave', `Source illisible : ${m.name}`, c.start, c.id); if (c.dur <= Math.max(2, Math.round(fps * 0.08)) && c.kind === 'media') add('attention', `Plan très court (${c.dur} image${c.dur > 1 ? 's' : ''}) : coupe résiduelle ?`, c.start, c.id); if (m && m.analysis?.scenes && !c.speed && c.kind === 'media') { const a = c.in, b = c.in + toSec(tl, c.dur), k = 6.5 / fps; for (const t of m.analysis.scenes) if (t > a + 0.4 / fps && t < b - 0.4 / fps && (t - a < k || b - t < k)) add('attention', `${c.name} ${t - a < k ? 'commence' : 'finit'} par ${Math.max(1, Math.round((t - a < k ? t - a : b - t) * fps))} image(s) d’un autre plan du rush : rognez.`, t - a < k ? c.start : clipEnd(c) - 1, c.id) } if (m && m.kind !== 'audio') { const z = Math.max(tl.width / m.width, tl.height / m.height) * valAt(c.tf?.scale, 0, 1); if (z > 1.6) add('info', `${c.name} est agrandi à ${Math.round(z * 100)} %.`, c.start, c.id) } if (c.title && c.kind === 'title' && !c.title.roll) { const n = c.title.text.replace(/\s/g, '').length / toSec(tl, c.dur); if (n > 21) add('attention', `Texte trop rapide à lire : « ${c.name} » (${Math.round(n)} signes par seconde).`, c.start, c.id) } for (const n of c.grade?.nodes ?? []) if (n.key?.show) add('attention', 'La vue du qualificateur est restée active.', c.start, c.id) }
-  const cov = new Uint8Array(D); for (const c of vis) if (c.kind !== 'adjustment') cov.fill(1, c.start, clipEnd(c)); let g = -1; for (let f = 0; f <= D; f++) { if (f < D && !cov[f]) { if (g < 0) g = f } else if (g >= 0) { add(f - g < fps ? 'grave' : 'attention', `Trou dans l’image de ${tc(tl, g)} à ${tc(tl, f)} (${f - g} images).`, g); g = -1 } }
-  if (deep) { const base = lane(tl, tl.tracks.find(t => t.kind === 'video')!.id); let prev: { c: Clip; s: ReturnType<typeof stats> } | undefined, k = 0; for (const c of base) { if (signal?.aborted) break; step?.(++k, base.length); const f = c.start + (c.dur >> 1), s = stats(await player.grab(p, tl, f, { width: 192 })); if (s.luma.p99 < 0.04) add('attention', `${c.name} est noir.`, f, c.id); else if (s.clippedHigh > 0.04) add('attention', `${c.name} : ${Math.round(s.clippedHigh * 100)} % de l’image est écrêtée dans les blancs.`, f, c.id); if (prev && prev.c.media === c.media && c.kind === 'media' && clipEnd(prev.c) === c.start && Math.abs(prev.s.luma.p50 - s.luma.p50) > 0.12) add('info', `Écart de lumière entre deux plans du même rush à ${tc(tl, c.start)}.`, c.start, c.id); prev = { c, s } } }
-  let l; if (Object.values(tl.clips).some(c => getTrack(tl, c.track).kind === 'audio')) { l = await measureLoudness(0, undefined, signal); if (l.integrated < -40) add('attention', 'Le mixage est presque muet.'); else { add('info', `Sonie ${l.integrated.toFixed(1)} LUFS, crête ${l.peak.toFixed(1)} dBFS. L’export l’amène à la cible choisie.`); if (l.peak > 0) add('attention', 'Le mixage dépasse 0 dBFS : le limiteur d’export agira.') } } else add('attention', 'Aucun son dans la timeline.')
+  const sounds = audible(tl), missingAudio = sourceIssues(p, sounds), missingVideo = sourceIssues(p, vis)
+  out.push(...missingVideo, ...missingAudio, ...pictureGaps(tl, vis))
+  for (const c of vis) { const m = c.media && p.media[c.media]; if (c.dur <= Math.max(2, Math.round(fps * 0.08)) && c.kind === 'media') add('attention', `Plan très court (${c.dur} image${c.dur > 1 ? 's' : ''}) : coupe résiduelle ?`, c.start, c.id); if (m && m.analysis?.scenes && !c.speed && c.kind === 'media') { const a = c.in, b = c.in + toSec(tl, c.dur), k = 6.5 / fps; for (const t of m.analysis.scenes) if (t > a + 0.4 / fps && t < b - 0.4 / fps && (t - a < k || b - t < k)) add('attention', `${c.name} ${t - a < k ? 'commence' : 'finit'} par ${Math.max(1, Math.round((t - a < k ? t - a : b - t) * fps))} image(s) d’un autre plan du rush : rognez.`, t - a < k ? c.start : clipEnd(c) - 1, c.id) } if (m && m.kind !== 'audio') { const z = Math.max(tl.width / m.width, tl.height / m.height) * valAt(c.tf?.scale, 0, 1); if (z > 1.6) add('info', `${c.name} est agrandi à ${Math.round(z * 100)} %.`, c.start, c.id) } if (c.title && c.kind === 'title' && !c.title.roll) { const n = c.title.text.replace(/\s/g, '').length / toSec(tl, c.dur); if (n > 21) add('attention', `Texte trop rapide à lire : « ${c.name} » (${Math.round(n)} signes par seconde).`, c.start, c.id) } for (const n of c.grade?.nodes ?? []) if (n.key?.show) add('attention', 'La vue du qualificateur est restée active.', c.start, c.id) }
+  let checked = p
+  const check = () => {
+    if (signal?.aborted) bad('Contrôle interrompu.')
+    if (!currentReview(checked, P())) bad('Le projet a changé. Relancez le contrôle.')
+    checked = P()
+  }
+  check()
+  if (deep && missingVideo.length) add('info', 'Analyse visuelle suspendue tant que des sources image manquent.')
+  if (deep && !missingVideo.length) {
+    const base = vis.filter(c => c.kind === 'media').sort((a,b) => a.start - b.start)
+    let prev: { c: Clip; s: ReturnType<typeof stats> } | undefined, k = 0; for (const c of base) { check(); step?.(++k, base.length); const f = c.start + (c.dur >> 1), s = stats(await player.grab(p, tl, f, { width: 192 })); if (s.luma.p99 < 0.04) add('attention', `${c.name} est noir.`, f, c.id); else if (s.clippedHigh > 0.04) add('attention', `${c.name} : ${Math.round(s.clippedHigh * 100)} % de l’image est écrêtée dans les blancs.`, f, c.id); if (prev && prev.c.media === c.media && c.kind === 'media' && clipEnd(prev.c) === c.start && Math.abs(prev.s.luma.p50 - s.luma.p50) > 0.12) add('info', `Écart de lumière entre deux plans du même rush à ${tc(tl, c.start)}.`, c.start, c.id); prev = { c, s } } }
+  check()
+  let l
+  if (missingAudio.length) add('info', 'Mesure du mixage suspendue tant que des sources son manquent.')
+  else if (sounds.length) { l = await measureLoudness(0, undefined, signal); if (l.integrated < -40) add('attention', 'Le mixage est presque muet.'); else { add('info', `Sonie ${l.integrated.toFixed(1)} LUFS, crête ${l.peak.toFixed(1)} dBFS. L’export l’amène à la cible choisie.`); if (l.peak > 0) add('attention', 'Le mixage dépasse 0 dBFS : le limiteur d’export agira.') } } else add('attention', 'Aucun son dans la timeline.')
+  check()
   const O = { grave: 0, attention: 1, info: 2 }; return { issues: out.sort((x, y) => O[x.level] - O[y.level]), loudness: l && { integrated: l.integrated, peak: l.peak } }
 }
 /** Sur un long métrage, la même remarque peut revenir des centaines de fois : au-delà de 60, les semblables sont réunies, avec leurs premiers emplacements. */
@@ -277,7 +332,7 @@ motionTools({ tool, media, ready, transcribe, sheet, image, solo, Time })
 appTools({ tool })
 postTools({ tool, media, ready, sheet, image, solo, Time })
 /** Commandes internes : l'agent passe par un outil plus complet du même geste. */
-const INNER = new Set(['add_composition', 'update_composition', 'restore_project', 'set_sync', 'create_multicam', 'build_timeline'])
+const INNER = new Set(['assemble_script', 'add_composition', 'update_composition', 'restore_project', 'set_sync', 'create_multicam', 'build_timeline'])
 for (const c of COMMANDS.values()) if (!INNER.has(c.name)) T.push({ name: c.name, doc: c.doc, args: c.args, run: async (a, x) => {
   if (c.name === 'create_shader') checkShader(a); if (c.name === 'add_effect' && a.type === 'chroma-key' && !a.params?.color) a = await keyed(a); if (c.name === 'edit_graph') a = await graphed(a)
   const before = tlOf(), r = dispatch(c.name, a, { by: 'agent', turn: x.turn }), tl = tlOf(), lost = /^(add|move|slip|trim)_?/.test(c.name) && before.id === tl.id ? Object.values(before.clips).filter(q => !tl.clips[q.id]).map(q => q.name) : []
