@@ -13,7 +13,7 @@ const sources = new Map<string,string>()
 let working = false
 let generation = 0
 
-export const consent = (audio:boolean) => 'Google Gemini 3.5 Flash-Lite recevra les images et vidéos présentes et futures du projet (120 secondes par extrait, 1 image/s), '+(audio?'avec leurs pistes son et les fichiers audio séparés':'sans les pistes son ni les fichiers audio')+'. Ces appels peuvent être facturés. Google peut utiliser les contenus de l’offre gratuite pour améliorer ses produits. Les descriptions seront accessibles à l’agent de montage. Vous pouvez désactiver cette option à tout moment.'
+export const consent = (audio:boolean) => 'Google Gemini 3.5 Flash-Lite recevra les images et vidéos présentes et futures du projet (jusqu’à 180 secondes par extrait, une image toutes les deux secondes ou chaque seconde pour les extraits de 15 s ou moins), '+(audio?'avec leurs pistes son et les fichiers audio séparés':'sans les pistes son ni les fichiers audio')+'. Ces appels peuvent être facturés. Google peut utiliser les contenus de l’offre gratuite pour améliorer ses produits. Les descriptions seront accessibles à l’agent de montage. Vous pouvez désactiver cette option à tout moment.'
 
 export function automatic(mode:Mode) {
   const id = get().project.id
@@ -82,7 +82,7 @@ async function drain() {
         }
         if (from<m.duration) {
           const later=seen.find(n=>n.from>from)
-          next={m,from,to:Math.min(from+120,later?.from??m.duration,m.duration),audio}
+          next={m,from,to:Math.min(from+(m.kind==='video'?180:120),later?.from??m.duration,m.duration),audio}
           break
         }
       }

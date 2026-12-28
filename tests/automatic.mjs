@@ -17,7 +17,7 @@ try {
       const body=JSON.parse(options.body)
       const part=body.contents[0].parts[0]
       if(!part.inlineData.data || body.generationConfig.maxOutputTokens!==1024) throw Error('Profil inattendu')
-      if(part.inlineData.mimeType==='video/mp4' && part.videoMetadata.fps!==1) throw Error('Cadence inattendue')
+      if(part.inlineData.mimeType==='video/mp4' && part.videoMetadata.fps!==(globalThis.count===0 ? 0.5 : 1)) throw Error('Cadence inattendue')
       globalThis.count++
       const text=part.inlineData.mimeType==='image/jpeg'?'Phare rouge':part.inlineData.mimeType==='audio/mpeg'?'Mouettes au loin':globalThis.count===2?'départ du bateau à 2 s':'Un quai vide'
       return {ok:true,json:async()=>({candidates:[{content:{parts:[{text}]}}]})}
@@ -28,7 +28,7 @@ try {
     execFileSync('ffmpeg',['-loglevel','error','-f','lavfi','-i','testsrc2=s=160x90:r=25','-t',String(duration),'-c:v','libx264',file])
     return w.evaluate(async f=>(await window.cc.importPaths([f])).media[0].id,file)
   }
-  const first=await add('Départ',125)
+  const first=await add('Départ',185)
   const pane=w.locator('.gem')
   await pane.locator('summary').first().click()
   await pane.locator('input[type=password]').fill('test-only')
@@ -48,7 +48,7 @@ try {
   const clips=await w.evaluate(()=>Object.values(window.cc.tlOf().clips))
   assert.equal(clips.length,1)
   assert.equal(clips[0].media,first)
-  assert.equal(clips[0].in,122)
+  assert.equal(clips[0].in,182)
   assert.equal(clips[0].dur,50)
   assert.equal(await app.evaluate(()=>globalThis.count),3)
   await w.evaluate(()=>window.cc.undo())
@@ -63,5 +63,5 @@ try {
   assert.equal(await app.evaluate(()=>globalThis.count),5)
   await T('auto_video',{mode:'off'})
   console.log('OK · photo et audio séparé, deux recherches sans appel supplémentaire')
-  console.log('OK · automatique, nouvel import, repère absolu 122–124 s, montage et annulation')
+  console.log('OK · automatique, nouvel import, repère absolu 182–184 s, montage et annulation')
 } finally {await c.close(); await app.close()}

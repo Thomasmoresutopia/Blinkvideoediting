@@ -153,8 +153,8 @@ export async function processGemini(media:Media[],step:number,sound:boolean,key:
 }
 
 export async function understand(m: Media, from: number, to: number, audio: boolean, key: string, signal: AbortSignal, overview = false) {
-  const maxDuration = overview ? 120 : 30
-  const fps = overview ? 1 : 4
+  const maxDuration = overview ? (m.kind === 'video' ? 180 : 120) : 30
+  const fps = overview ? (to - from <= 15 ? 1 : 0.5) : 4
   const model = overview ? 'gemini-3.5-flash-lite' : 'gemini-3.8-flash'
   if (!key || (!overview && m.kind !== 'video') || !Number.isFinite(from) || !Number.isFinite(to) ||
       from < 0 || to > m.duration || (m.kind !== 'image' && to <= from) || to - from > maxDuration) throw Error('Passage vidéo invalide.')
@@ -171,10 +171,10 @@ export async function understand(m: Media, from: number, to: number, audio: bool
       if (!audio) throw Error('Autorisation du son nécessaire.')
       await run(['-threads','1','-ss',String(from),'-i',m.path,'-t',String(to-from),'-map','0:a:0','-map_metadata','-1',
         '-ac','1','-ar','24000','-c:a','libmp3lame','-b:a','56k','-f','mp3','-'],options)
-    } else await run(['-threads', overview ? '1' : '2', '-filter_threads', '1', '-ss', String(from), '-i', m.path, '-t', String(to - from),
+    } else await run(['-threads', '2', ...(overview ? ['-skip_frame', 'noref', '-skip_loop_filter', 'all'] : []), '-filter_threads', '1', '-ss', String(from), '-i', m.path, '-t', String(to - from),
       '-map', '0:V:0', ...(audio ? ['-map', '0:a:0?', '-c:a', 'aac', '-ac', '1', '-b:a', '48k'] : ['-an']),
-      '-map_metadata', '-1', '-vf', `fps=${fps}:round=up,scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2`,
-      '-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-maxrate', overview ? '420k' : '900k', '-bufsize', '1800k',
+      '-map_metadata', '-1', '-vf', `fps=${fps}:round=up,scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2${overview ? ":flags=fast_bilinear" : ""}`,
+      '-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-bf', '0', '-maxrate', overview ? '320k' : '900k', '-bufsize', '1800k',
       '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', '-'], options)
     signal.throwIfAborted()
     if (!buffers.length) throw Error('Média illisible.')
