@@ -40,7 +40,7 @@ function Medias() {
       title="Envoyer une planche d’images à l’agent choisi, sans son ni transcription" onClick={() => askSurvey(videos)}>
       <ScanEye size={16}/><b>Analyse rapide</b><span>{videos.length > SURVEY_MAX ? 'Sélectionnez 1 à 12 vidéos' : `Agent · ${videos.length} vidéo${videos.length > 1 ? 's' : ''}`}</span>
     </button>}
-    {videos.length > 0 && <Gemini key={JSON.stringify(videos.map(i=>[i,all[i].path]))} media={videos.map(i=>all[i])}/>}
+    <Gemini key={JSON.stringify(videos.map(i=>[i,all[i].path]))} media={videos.map(i=>all[i])}/>
     {!!Object.keys(all).length && <ScriptButton />}
     {gone > 0 && <div className="call"><p>{gone > 1 ? `${gone} rushes sont introuvables. Le disque est peut-être débranché, ou le dossier a changé de place.` : 'Un rush est introuvable. Le disque est peut-être débranché, ou le fichier a changé de place.'}</p><button type="button" className="btn pri" onClick={() => attempt(async () => { const r = await relink(); if (r) toast(r.found ? `${r.found} ${r.found > 1 ? 'rushes retrouvés' : 'rush retrouvé'}${r.missing ? `, ${r.missing} encore introuvable${r.missing > 1 ? 's' : ''}` : ''}` : r.different ? `Aucun rush identique. ${r.different} fichier${r.different > 1 ? 's' : ''} du même nom, mais au contenu différent.` : 'Aucun de ces rushes dans ce dossier.', !r.found) })}>Choisir leur dossier</button></div>}
     {!ms.length && <p className="none">{q ? 'Aucun média ne correspond.' : 'Déposez vos rushes, votre musique et vos images dans la fenêtre. Les originaux ne sont jamais modifiés.'}</p>}

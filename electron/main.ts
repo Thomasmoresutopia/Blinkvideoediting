@@ -231,11 +231,31 @@ const api: Record<string, (...a: any[]) => any> = {
   'media.url': async (url: string) => { const u = new URL(url); if (!/^https?:$/.test(u.protocol)) throw new Error('Adresse http(s) attendue.'); const r = await net.fetch(url); if (!r.ok) throw new Error(`Téléchargement refusé (${r.status}).`); const ct = r.headers.get('content-type') ?? '', ext = path.extname(u.pathname) || (ct.includes('png') ? '.png' : ct.includes('jpeg') ? '.jpg' : ct.includes('webp') ? '.webp' : ct.includes('mpeg') && ct.includes('audio') ? '.mp3' : ct.includes('wav') ? '.wav' : ct.includes('quicktime') ? '.mov' : '.mp4'), f = path.join(D('telechargements'), (path.basename(u.pathname, ext).replace(/[^\w.-]/g, '_').slice(0, 60) || 'media') + '-' + Date.now().toString(36) + ext); fs.writeFileSync(f, Buffer.from(await r.arrayBuffer())); return importFile(f) },
   /** Médias d'une version gardée qui ne sont plus dans le projet : remis en service. */
   'media.adopt': async (ms: Media[]) => { for (const m of ms) { if (m.comp && !fs.existsSync(m.path)) { m.path = ''; m.status = 'pending'; delete m.rendered; for (const k of ['proxy', 'pcm', 'peaks', 'strip'] as const) delete m[k] } else if (!fs.existsSync(m.path)) m.error = Relink.GONE } await revive(ms.filter(m => m.path)); return ms },
-  'gemini.understand': (id: string, file: string, from: number, to: number, audio: boolean) => {
+  'gemini.saved': async (refs:{id:string;path:string}[]) => {
+    const files = (await fs.promises.readdir(F.cacheDir())).filter(f=>(f.includes('-gem-flash38-v1-') || f.includes('-gem-lite1-')) && f.endsWith('.txt'))
+    const notes = []
+    for (const ref of refs) {
+      const m = known.get(ref.id)
+      if (!m || m.path!==ref.path || !fs.existsSync(m.path)) continue
+      for (const file of files) {
+        const match = file.match(/^[a-f0-9]+-((?:gem-flash38-v1|gem-lite1)-([0-9.]+)-([0-9.]+)-([01]))\.txt$/)
+        if (!match) continue
+        const location = F.cached(m.path,match[1],'.txt')
+        if (path.basename(location)!==file) continue
+        const description = await fs.promises.readFile(location,'utf8').catch(()=>'')
+        if (description) notes.push({media:m.id,from:Number(match[2]),to:Number(match[3]),audio:match[4]==='1',description})
+      }
+    }
+    return notes
+  },
+  'gemini.stopAuto': () => {
+    for(const j of jobs.values()) if(j.state==='run' && j.label==='Analyse automatique Gemini') j.ctl.abort()
+  },
+  'gemini.understand': (id: string, file: string, from: number, to: number, audio: boolean, background=false) => {
     const m = known.get(id)
     if (!m || m.path !== file) throw Error('Source indisponible.')
     if ([...jobs.values()].some(j => j.label === 'Gemini · Compréhension' && j.state === 'run')) throw Error('Gemini est déjà en cours.')
-    return job('Gemini · Compréhension', (_p, signal) => understand(m, from, to, audio, key('gemini'), signal)).promise
+    return job(background?'Analyse automatique Gemini':'Gemini · Compréhension', (_p, signal) => understand(m, from, to, audio, key('gemini'), signal, background)).promise
   },
   'gemini.run': (refs:{id:string;path:string}[],step:number,sound:boolean,query:string,preview=false,detached=false) => {
     const k=key('gemini')

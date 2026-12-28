@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { call } from '../app/native'
 import { set, useStore } from '../app/store'
-import { ask } from '../agent/session'
+import { analyze, automatic, consent, useAnalysis } from '../app/analysis'
+import { ask, askSpend } from '../agent/session'
 import type { Media } from '../core/types'
 
 type Hit={id:string;start:number;end:number;audio:boolean}
@@ -9,6 +10,12 @@ export function Gemini({media}:{media:Media[]}) {
   const [step,interval]=useState(3), [audio,sound]=useState(false), [secret,key]=useState('')
   const [q,query]=useState(''), [msg,note]=useState(''), [hits,show]=useState<Hit[]>([])
   const [busy,wait]=useState(false), [confirm,review]=useState(false)
+  const analysis = useAnalysis()
+  async function enable() {
+    const project = analysis.project
+    if (await askSpend('Analyse automatique du projet',consent(audio)) && project===useAnalysis.getState().project)
+      automatic(audio?'audio':'silent')
+  }
   const stored=useStore(s=>s.settings.keys?.gemini)
   const jobs = useStore(s=>s.jobs)
   const playing = useStore(s=>s.playing)
@@ -22,7 +29,7 @@ export function Gemini({media}:{media:Media[]}) {
   const cost=images*0.00012+seconds*0.00016
   function reset(){preview(undefined);review(false); show([]); note('')}
   async function save(v:string){
-    try {set({settings:await call('settings.key','gemini',v.trim())});key('');reset()}
+    try {if(!v) automatic('off'); set({settings:await call('settings.key','gemini',v.trim())});key('');reset()}
     catch {note('Impossible de modifier la clé.')}
   }
   async function run(search:boolean,scan=false){
@@ -54,11 +61,26 @@ export function Gemini({media}:{media:Media[]}) {
     if(!pending || busy || job) return
     const {m,from,to}=pending
     choose(undefined); wait(true)
-    try {describe(await call('gemini.understand',m.id,m.path,from,to,audio))}
+    try {describe(await analyze(m,from,to,audio))}
     catch(e:any){note(e.message)} finally {wait(false)}
   }
   return <details data-humain className="gem" onKeyDown={e=>e.stopPropagation()}>
-    <summary>Recherche Gemini · {media.length} vidéo(s)</summary>
+    <summary>Gemini · {analysis.mode==='off'?'Analyse et recherche':'Analyse automatique'}</summary>
+    {stored && <label><input type="checkbox" checked={audio} onChange={e=>{sound(e.target.checked); reset()}}/> Inclure le son lors de l’envoi</label>}
+    {stored && (analysis.mode==='off' ?
+      <button className="btn pri" onClick={enable}>Analyser automatiquement les vidéos du projet</button> :
+      <div><p>Analyse automatique · {analysis.mode==='audio'?'avec son':'sans son'} · {analysis.error||analysis.status}</p>
+        <button className="btn" onClick={()=>automatic('off')}>Désactiver l’analyse automatique</button>
+        {analysis.error && <button className="btn" onClick={()=>automatic(analysis.mode)}>Reprendre</button>}
+      </div>)}
+    {analysis.notes.length>0 && <details>
+      <summary>{analysis.notes.length} passage(s) pour le montage</summary>
+      {analysis.notes.slice(0,20).map(n=><div className="gem-hit" key={JSON.stringify([n.media,n.from,n.to,n.audio])}>
+        <b>{media.find(m=>m.id===n.media)?.name??n.media} · {n.from}–{n.to} s</b>
+        <p>{n.description}</p>
+        <button className="btn" onClick={()=>ask('Monte les moments forts du média '+n.media+' entre '+n.from+' et '+n.to+' secondes à partir de video_notes. Ajoute les extraits à la suite avec add_clips.')}>Monter avec l’agent</button>
+      </div>)}
+    </details>}
     <p>Google Gemini Embedding 2 · Cloud</p>
     {!stored ? <>
       <input type="password" autoComplete="off" placeholder="Clé API Google AI Studio" aria-label="Clé API Google AI Studio" value={secret} onChange={e=>key(e.target.value)}/>
@@ -66,11 +88,11 @@ export function Gemini({media}:{media:Media[]}) {
       <button className="btn pri" disabled={!secret.trim()} onClick={()=>save(secret)}>Enregistrer la clé</button>
     </> : <>
       <small>Clé · {stored==='session'?'cette session':'trousseau'}</small> <button disabled={busy||indexing} onClick={()=>save('')}>Retirer la clé</button>
-      <fieldset disabled={busy||!!job}>
+      <fieldset disabled={busy||!!job||media.length===0}>
         <select aria-label="Fréquence Gemini" value={step} onChange={e=>{interval(+e.target.value);reset()}}>
           <option value={3}>Équilibré · 1 image / 3 s</option><option value={10}>Éco · 1 image / 10 s</option><option value={0}>Par plan · 3 s maximum</option>
         </select>
-        <label><input type="checkbox" checked={audio} onChange={e=>{sound(e.target.checked); reset()}}/> Inclure le son · mono 32 kbit/s</label>
+
         {step===0 && !plan ? <p>Repérage local des coupes et estimation avant envoi. Images de 640 px maximum.</p> : <p>{!step && plan && plan.shots+' plans · '}{images} images · {Math.ceil(seconds)} s de son<br/>≈ {cost.toFixed(4)} $ US hors cache, au tarif payant indicatif</p>}
         <p>Les plans courts peuvent manquer. Google peut utiliser les contenus de l’offre gratuite pour améliorer ses produits.</p>
         {indexing ? <p>Indexation en arrière-plan · recherche disponible sur les passages prêts.</p> : confirm ? <>

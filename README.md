@@ -2,6 +2,12 @@
 
 Montage, étalonnage et effets visuels pilotés à la voix par l'agent IA de votre choix. Application de bureau, projets et rushes sur votre machine.
 
+## Version 1.9.7 · Analyse à l’import et montage
+
+Dans **Montage → Médias → Gemini**, enregistrez la clé, cochez **Inclure le son** si le dialogue compte puis activez **Analyser automatiquement les vidéos du projet**. L’autorisation s’applique aux vidéos présentes et futures du projet sur cette machine. Pour changer le traitement du son, désactivez puis réactivez l’analyse avec le réglage voulu. Google peut facturer les traitements.
+
+Les vidéos passent une à une dans Gemini 3.5 Flash-Lite par tranches de deux minutes maximum, à une image par seconde. Les repères des fiches partent du début de chaque extrait. Les descriptions sont mises en cache et disponibles à l’agent. Les actions brèves et les détails visuels demandent une vérification ciblée. Le bouton **Monter avec l’agent** demande un montage à partir de la fiche. Pour une sélection plus large, demandez par exemple « Monte les meilleures réactions dans l’ordre chronologique ». L’agent peut consulter les fiches avec `video_notes`, contrôler l’analyse automatique avec `auto_video` et placer les extraits avec `add_clips`.
+
 ## Version 1.9.5 · Recherche Gemini
 
 L’indexation se poursuit en arrière-plan, par lots de huit extraits maximum. Sur Linux, la lecture et l’export suspendent l’extraction Gemini. Les envois déjà engagés peuvent se terminer. Vous pouvez chercher dans les passages déjà traités ou arrêter le travail et le reprendre avec les mêmes réglages.
