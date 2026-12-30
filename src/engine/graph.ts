@@ -246,10 +246,10 @@ export class GraphRun {
   /** Photographie une scène. `n` : le nœud de rendu ; sans lui, une prise simple, pour voir n'importe quel nœud 3D. */
   private shoot(n: GraphNode | undefined, id: string | undefined, f: number): Step {
     const { p, c, w, h, eye } = this.x, s = this.stage(id, f), d = nodeDef('render-3d')!, v = (k: string): any => at(n?.params[k], f - c.start, d.params.find(q => q.id === k)!.def), back = n?.in.A && this.by.has(n.in.A) && v('view') === 'image' && !eye ? this.step(n.in.A, f) : undefined
-    const mid = s.at(f), cam = eye ?? mid.findLast(i => i.kind === 'camera' && i.p.on)?.cam, sh = v('view') === 'image' ? cam?.shutter ?? 0 : 0, fine = this.R.gl.depth === 'f32', q = Math.round(+v('quality')), N = fine ? q : Math.min(q, 8)
+    const mid = s.at(f), cam = eye ?? mid.findLast(i => i.kind === 'camera' && i.p.on)?.cam, sh = v('view') === 'image' ? cam?.shutter ?? 0 : 0, fine = this.R.gl.depth === 'f32', q = Math.round(+v('quality')), N = fine ? q : Math.min(q, 8), quick = this.R.coarse
     const key = (l: Item[]) => JSON.stringify(l.map(i => [i.key, i.M.map(x => +x.toFixed(6)), i.p, i.cam, i.from])), a = sh > 0 && !eye ? key(s.at(f - sh / 2)) : '', b = sh > 0 && !eye ? key(s.at(f + sh / 2)) : '', m = key(mid), live = a !== b || a !== '' && a !== m, T = live ? Math.max(2, N) : 1, times = live ? Array.from({ length: T }, (_, i) => s.at(f + ((i + 0.5) / T - 0.5) * sh)) : [mid]
     const vs = ['ambient', 'fog', 'fogColor', 'view', 'near', 'far'].map(v); void p
-    return { deps: back ? [...s.deps, back] : s.deps, sig: JSON.stringify(['3d', s.sig, m, live ? [a, b] : 0, vs, N, eye, w, h]), uses: 0, run: t => this.R.space.render({ at: times, tex: t.slice(0, s.deps.length), w, h, samples: N, view: vs[3], near: +vs[4], far: Math.max(+vs[4] + 1e-3, +vs[5]), ambient: +vs[0], fog: +vs[1], fogColor: this.R.linear(String(vs[2])), back: back ? t[s.deps.length] : undefined, eye, clip: c.id, linear: this.R.linear }) }
+    return { deps: back ? [...s.deps, back] : s.deps, sig: JSON.stringify(['3d', s.sig, m, live ? [a, b] : 0, vs, N, eye, w, h]), uses: 0, run: t => this.R.space.render({ at: times, tex: t.slice(0, s.deps.length), w, h, samples: N, view: vs[3], near: +vs[4], far: Math.max(+vs[4] + 1e-3, +vs[5]), ambient: +vs[0], fog: +vs[1], fogColor: this.R.linear(String(vs[2])), back: back ? t[s.deps.length] : undefined, eye, quick, clip: c.id, linear: this.R.linear }) }
   }
 
   // ——— Signatures et images nécessaires
@@ -282,7 +282,7 @@ export class GraphRun {
     }
     for (const t of new Set([kept, ...tags.values()])) if (t !== prev) g.free(t); return prev!
   }
-  private key(s: Step): number | null { if (s.key !== undefined) return s.key; s.key = null; const k = s.deps.map(d => this.key(d)); return s.key = s.sig === null || k.includes(null) ? null : this.R.memo.id(s.sig + '|' + k.join(',') + '|' + this.x.w + 'x' + this.x.h) }
+  private key(s: Step): number | null { if (s.key !== undefined) return s.key; s.key = null; const k = s.deps.map(d => this.key(d)); return s.key = s.sig === null || k.includes(null) ? null : this.R.memo.id(s.sig + '|' + k.join(',') + '|' + this.x.w + 'x' + this.x.h + (this.R.coarse ? '~' : '')) }
   private count(s: Step) { if (s.uses++) return; const k = this.key(s), t = k === null ? undefined : this.R.memo.get(k); if (t) { s.tex = t; s.hit = true; return } for (const d of s.deps) this.count(d) }
   private done(s: Step) { if (--s.uses || !s.tex || s.hit) return; const k = s.key; if (k !== null && k !== undefined && this.R.memo.worth(k) && this.R.memo.put(k, s.tex)) { s.tex = undefined; return } this.R.gl.free(s.tex); s.tex = undefined }
   private exec(s: Step): Tex {
