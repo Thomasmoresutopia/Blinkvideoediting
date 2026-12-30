@@ -2,6 +2,7 @@
 import { live as liveMission, pause as pauseMission, resume as resumeMission } from '../app/missions'
 import { remarks as remarksNow } from '../app/watch'
 import { ask, cancelAgent } from '../agent/session'
+import { findBeats } from '../app/rhythm'
 import { call } from '../app/native'
 import { commit, current, dispatch, finder, fresh, get, jump, open, play, redo, saveAs, seek, set, tlOf, toast, undo, undoTurn, type Page } from '../app/store'
 import { fullGrade } from '../core/grades'
@@ -75,6 +76,8 @@ const PLACE: [RegExp, string, string][] = [[/telephone/, 'telephone', 'Au télé
 const heard = (): string[] => { const l = [...new Set(need().map(sound).filter(Boolean).map(c => c!.id))]; if (!l.length) throw new Error('Il n’y a pas de son à cet endroit.'); return l }
 const title = (s: string) => s[0].toUpperCase() + s.slice(1), s = (n: number) => n > 1 ? 's' : '', err = (e: any) => String(e?.message ?? e).replace(/^.*?Error: /, '')
 /** Un travail plus long qu'une phrase : on répond tout de suite, on prévient à la fin. */
+/** Musiques du montage : les sons posés sur une piste de musique, sinon ceux qui ne viennent pas d'un plan filmé. */
+const music = () => { const p = get().project, tl = tlOf(), l = Object.values(tl.clips).filter(c => c.media && !c.link && tl.tracks.find(t => t.id === c.track)?.kind === 'audio' && p.media[c.media]?.kind === 'audio'), m = l.filter(c => tl.tracks.find(t => t.id === c.track)?.role === 'musique'); return [...new Set((m.length ? m : l).map(c => c.media!))] }
 const later = (start: Done, job: Promise<string>): Done => { job.then(m => { toast(m); say(`${m}.`) }, e => { toast(err(e), true); if (!/Annulé/.test(err(e))) say(err(e)) }); return start }
 const VOICES = ['F1', 'M1', 'F2', 'M2', 'F3', 'M3', 'F4', 'M4', 'F5', 'M5']
 
@@ -124,6 +127,9 @@ const A: Record<string, (...a: string[]) => R | Promise<R>> = {
     void exportFile({ format: id }).then(r => { toast(`Prêt : ${name(r.file)}`); say(`C’est prêt : ${what}, dans le dossier Vidéos.`) }, e => { const m = String(e?.message ?? e).replace(/^.*?Error: /, ''); toast(m, true); if (!/Annulé/.test(m)) say(`L’export s’est arrêté. ${m}`) })
     return { text: `Export : ${F.label}`, say: `J’exporte ${what}. Je vous préviens quand c’est prêt.` }
   },
+  beatFind: () => { const l = music(); if (!l.length) return null; return later({ text: 'Je cherche les temps', say: 'J’écoute la musique.' }, Promise.all(l.map(m => findBeats(m))).then(r => { const b = r.filter(x => x.beats.length); if (!b.length) throw new Error('Aucune pulsation trouvée'); return `${Math.round(b[0].bpm)} temps par minute${b[0].sure < 0.3 ? ', pulsation peu nette' : ''}` })) },
+  beatCut: () => { const l = music(); if (!l.length) return null; return later({ text: 'Je cale les coupes', say: 'J’écoute la musique, puis je cale les coupes.' }, Promise.all(l.map(m => findBeats(m))).then(() => { const r = dispatch('cut_on_beats', {}, { by: 'voice' }), n = r.moved + r.already, k = r.too_far + r.no_handles; return `${n} coupe${n > 1 ? 's' : ''} sur un temps${k ? `, ${k} laissée${k > 1 ? 's' : ''} en place` : ''}` })) },
+  stopJob: () => { const l = Object.values(get().jobs).filter(j => j.state === 'run'); if (!l.length) return { text: 'Aucun calcul en cours', bad: true }; l.forEach(j => void call('jobs.cancel', j.id)); return { text: l.length > 1 ? `${l.length} calculs arrêtés` : 'Calcul arrêté' } },
   noDeliver: () => { const l = Object.values(get().jobs).filter(j => j.state === 'run' && j.label.startsWith('Export')); if (!l.length) return { text: 'Aucun export en cours', bad: true }; l.forEach(j => void call('jobs.cancel', j.id)); return 'Export annulé' },
   louder: db => louder(1, db), quieter: db => louder(-1, db), trackUp: (w, db) => bus(w, 1, db), trackDown: (w, db) => bus(w, -1, db), trackMute: w => quiet(w, true), trackOn: w => quiet(w, false), muteClip: () => { const c = need().map(sound).filter(Boolean) as Clip[]; if (!c.length) return null; dispatch('update_clips', { clips: c.map(x => x.id), audio: { mute: true } }, by); return 'Son du plan coupé' }, unmuteClip: () => { const c = need().map(sound).filter(Boolean) as Clip[]; if (!c.length) return null; dispatch('update_clips', { clips: c.map(x => x.id), audio: { mute: false } }, by); return 'Son du plan remis' },
   again: () => last ? last.again(last.at) : null, less: () => last ? last.again(-last.at / 2) : null,

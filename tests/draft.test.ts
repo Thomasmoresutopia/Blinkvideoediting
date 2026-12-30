@@ -34,3 +34,7 @@ it('lit un scénario, ses scènes et ses répliques, et retrouve les rushes', ()
   const p = film(); p.film!.scenes = s.map((x, i) => ({ id: 's' + i, name: x.name, text: x.text, media: [], by: 'dit' as const })).reverse(); const b = draft(p, newTimeline('x'), { style: 'scenario' }); expect(b.lines.map(l => l.quote)).toEqual(['J’ai aimé ce métier plus que tout.', 'Mon père disait que le bois ne pardonne jamais.'])
 })
 it('ne modifie jamais les rushes', () => { const p = film(), before = JSON.stringify(p.media); draft(p, newTimeline('x'), { style: 'dramatique' }); expect(JSON.stringify(p.media)).toBe(before) })
+it('depuis un scénario, les prises non choisies restent proposées avec leur raison', () => {
+  const p = film(); p.media.c = talk('c', [['v2', 'Mon père disait que le bois ne pardonne jamais.']]); p.film!.scenes = [{ id: 's', name: 'INT. ATELIER', text: 'LE LUTHIER : Mon père disait que le bois ne pardonne jamais.', media: ['a', 'c'], by: 'dit' as const }]
+  const b = draft(p, newTimeline('x'), { style: 'scenario' }), l = b.lines[0]; expect(b.lines).toHaveLength(1); expect(l.rejected).toHaveLength(1); expect(new Set([l.media, l.rejected![0].media])).toEqual(new Set(['a', 'c'])); expect(l.rejected![0].why).toContain('même texte')
+})

@@ -15,6 +15,8 @@ export interface Word { t: number; d: number; w: string }
 export interface Segment { t: number; d: number; text: string; words: Word[] }
 export interface Transcript { language: string; model: string; segments: Segment[] }
 
+/** Pulsation d'une musique, en secondes du fichier. */
+export interface Rhythm { bpm: number; beats: number[]; /** Rangs des premiers temps de mesure, supposés. */ bars: number[]; meter: number; sure: number; sections: { from: number; to: number; bpm: number; level: number }[]; hits: number[] }
 export interface MediaAnalysis {
   /** Changements de plan, en secondes. */
   scenes?: number[]
@@ -54,6 +56,7 @@ export interface Media {
   notes?: string
   transcript?: Transcript
   analysis?: MediaAnalysis
+  rhythm?: Rhythm
   /** Heure de tournage du début du fichier, en secondes depuis minuit : timecode de la caméra ou de l'enregistreur. */
   tc?: number
   /** Son enregistré à part : temps dans ce son = temps dans le rush × (1 + drift) + offset. */

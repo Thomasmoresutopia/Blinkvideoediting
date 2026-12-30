@@ -12,6 +12,7 @@ import { shapeOf, varsOf } from '../comp/types'
 import * as ops from './ops'
 import * as post from './post'
 import { spaceCommands } from './commands-space'
+import { rhythmCommands } from './rhythm'
 import { filmCommands } from './commands-film'
 import { groupOf } from './grades'
 import { creditRows, rollFrames, rollStep } from './credits'
@@ -269,6 +270,7 @@ cmd('apply_look', a => `Appliquer le look ${a.look}`, `Ajoute un look à la suit
 })
 
 filmCommands({ cmd: cmd as any, Time, Ids, T, sel, vis, snd, merge, brief, animatable, cloneGrade, title: () => TitleShape, num })
+rhythmCommands({ cmd: cmd as any, Time, Ids, T, sel, vis, snd, merge, brief, animatable, cloneGrade, title: () => TitleShape, num })
 spaceCommands({ cmd: cmd as any, Time, Ids, T, sel, vis, snd, merge, brief, animatable, cloneGrade, title: () => TitleShape, num }, { checkParams: (c, type, v) => nodeParams(c.p, type, v), topVideo })
 
 // ——— Effets, masques, suivi

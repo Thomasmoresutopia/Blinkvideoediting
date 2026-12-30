@@ -12,7 +12,7 @@ import type { Clip, Mask, Shape } from '../core/types'
 import { encodeOut, gamutMatrix, OUTPUTS } from '../engine/color'
 import { nodeDef } from '../engine/nodes'
 import { pull } from './GradeTools'
-import { FloorHandles, in3d, SpaceBar, SpaceHandles } from './Space'
+import { DropHandles, FloorHandles, in3d, SpaceBar, SpaceHandles } from './Space'
 import { active, app3, clamp, clipEnd, inv3, lastFrame as duration, srcTime, tc } from '../core/util'
 import { fmt, IconBtn, Select, useSize } from './kit'
 import { maskOf, read, setMask, shapeAt, write } from './params'
@@ -71,6 +71,7 @@ function Handles({ W, H }: { W: number; H: number }) {
     const m = maskOf(c, s.maskAt) ?? { shapes: [] }, M = maskMap(c, m, f), I = inv3(M), Q = (x: number, y: number) => { const [u, v] = app3(M, x, y); return [u * W, v * H] as const }, close = (p: number[][]) => { setMask(c, s.maskAt, { ...m, shapes: [...m.shapes, { type: 'poly', pts: p, soft: 0 }] }); setPen([]); set({ overlay: 'mask' }) }
     return <svg ref={svg} className="ov pick" onPointerDown={e => { if (e.button) return; const b = app3(I, ...N(e)), z = pen[0] && Q(pen[0][0], pen[0][1]), r = svg.current!.getBoundingClientRect(); if (z && pen.length > 2 && Math.hypot(z[0] - (e.clientX - r.left), z[1] - (e.clientY - r.top)) < 10) { close(pen); return } const base = pen; let q = [b[0], b[1], 0, 0, 0, 0]; setPen([...base, q]); drag(e, n => { const h = app3(I, ...n); q = [b[0], b[1], b[0] - h[0], b[1] - h[1], h[0] - b[0], h[1] - b[1]]; setPen([...base, q]) }) }} onDoubleClick={() => { if (pen.length > 3) close(pen.slice(0, -1)) }}><path d={path(pen, Q, true)} className="shape" style={{ fill: 'none' }} />{pen.map((p, i) => { const [x, y] = Q(p[0], p[1]); return <circle key={i} cx={x} cy={y} r={i ? 4 : 6} className={i ? 'hd' : 'hd full'} /> })}</svg>
   }
+  if (s.overlay === 'drop') return <DropHandles c={c} f={f} W={W} H={H} />
   if (s.overlay === 'floor') return <FloorHandles c={c} f={f} W={W} H={H} />
   if (s.overlay === 'node') {
     const n = c.graph?.nodes.find(q => q.id === s.gsel[0]), d = n && nodeDef(n.type, s.project.shaders); if (s.eye || in3d(n?.type)) return <SpaceHandles c={c} f={f} W={W} H={H} />; if (!n || !d) return null

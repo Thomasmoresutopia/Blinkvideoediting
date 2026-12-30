@@ -5,7 +5,7 @@ import type { Person } from '../core/film'
 import { CARDS } from '../core/shots'
 import type { Media } from '../core/types'
 import { uid } from '../core/util'
-import { call } from './native'
+import { call, callUntil } from './native'
 import { film, mem } from './proposals'
 import { get, resource } from './store'
 
@@ -19,15 +19,15 @@ export async function understand(ids: string[] | undefined, o: { content?: boole
   const p = get().project, l = (ids ?? Object.keys(p.media)).map(i => p.media[i]).filter(m => m && m.kind !== 'audio' && !m.comp && m.status === 'ready'), out: Read[] = []
   for (const m of l) {
     if (signal?.aborted) throw new Error('Annulé'); const r: Read = { media: m.id, name: m.name, cards: 0 }
-    try { if (o.again || !cardsFor(m.id) || o.content && !files.has(m.id)) { const cuts = m.kind === 'image' ? [] : m.analysis?.scenes ?? (await call('media.analyze', m).catch(() => null))?.scenes ?? [], x = await call<{ cards: Card[]; vectors?: string }>('shots.see', m, cuts, !!o.content); if (x.vectors) files.set(m.id, x.vectors); film(f => { f.cards = { ...f.cards, [m.id]: merge(f.cards?.[m.id], x.cards) } }) } r.cards = cardsFor(m.id)?.length ?? 0 } catch (e: any) { if (/Annulé/.test(e.message)) throw e; r.error = e.message } out.push(r)
+    try { if (o.again || !cardsFor(m.id) || o.content && !files.has(m.id)) { const cuts = m.kind === 'image' ? [] : m.analysis?.scenes ?? (await callUntil(signal, 'media.analyze', m).catch(() => null))?.scenes ?? [], x = await callUntil<{ cards: Card[]; vectors?: string }>(signal, 'shots.see', m, cuts, !!o.content); if (x.vectors) files.set(m.id, x.vectors); film(f => { f.cards = { ...f.cards, [m.id]: merge(f.cards?.[m.id], x.cards) } }) } r.cards = cardsFor(m.id)?.length ?? 0 } catch (e: any) { if (/Annulé/.test(e.message)) throw e; r.error = e.message } out.push(r)
   }
-  if (o.voices) for (const m of (ids ?? Object.keys(p.media)).map(i => get().project.media[i]).filter(m => m?.transcript && m.hasAudio && (!m.voices || o.again))) { if (signal?.aborted) throw new Error('Annulé'); const v = await hearVoices(m); const r = out.find(x => x.media === m.id) ?? (out.push({ media: m.id, name: m.name, cards: 0 }), out[out.length - 1]); r.voices = v.length }
+  if (o.voices) for (const m of (ids ?? Object.keys(p.media)).map(i => get().project.media[i]).filter(m => m?.transcript && m.hasAudio && (!m.voices || o.again))) { if (signal?.aborted) throw new Error('Annulé'); const v = await hearVoices(m, signal); const r = out.find(x => x.media === m.id) ?? (out.push({ media: m.id, name: m.name, cards: 0 }), out[out.length - 1]); r.voices = v.length }
   return out
 }
 const dot = (a: number[], b: number[]) => a.reduce((s, x, i) => s + x * b[i], 0)
 /** Sépare les voix d'un rush, puis reconnaît celles déjà entendues ailleurs. Une ressemblance de voix reste une supposition, à confirmer. */
-export async function hearVoices(m: Media): Promise<Voice[]> {
-  const speech = wordsOf(m).map(w => ({ t: w.t, d: Math.min(w.d, 1.2) })); if (!speech.length) return []; const v = await call<Voice[]>('shots.voices', m, speech); resource(p => { p.media[m.id].voices = v })
+export async function hearVoices(m: Media, signal?: AbortSignal): Promise<Voice[]> {
+  const speech = wordsOf(m).map(w => ({ t: w.t, d: Math.min(w.d, 1.2) })); if (!speech.length) return []; const v = await callUntil<Voice[]>(signal, 'shots.voices', m, speech); resource(p => { p.media[m.id].voices = v })
   film(f => { const all = Object.values(get().project.media); f.people = [...(f.people ?? [])]; for (const x of v) { const k = `${m.id}/${x.id}`; if (f.people.some(p => p.voices?.includes(k))) continue; let best: Person | undefined, b = sameVoice; for (const p of f.people) for (const r of p.voices ?? []) { const [mi, vi] = r.split('/'), q = mi === m.id ? undefined : all.find(q => q.id === mi)?.voices?.find(y => y.id === vi); if (q) { const s = dot(q.print, x.print); if (s > b) { b = s; best = p } } } if (best) best.voices = [...best.voices!, k]; else if (x.seconds > 2) f.people.push({ id: uid('pe'), name: `Voix ${f.people.filter(p => /^Voix \d+$/.test(p.name)).length + 1}`, voices: [k], by: 'suppose' }) } }); return v
 }
 /** Le contenu des images se cherche si l'index existe déjà ; sinon seules les mesures répondent, et la réponse le dit. */

@@ -3,6 +3,7 @@ import { boundaries, prepareParts } from './gemini'
 import * as F from './ffmpeg'
 import * as Shots from './shots'
 import * as S from './speech'
+import * as Beats from './beats'
 import * as Sync from './sync'
 import * as V from './vision'
 import { prepared } from './warp'
@@ -36,6 +37,8 @@ const fns: Record<string, (a: any, p: (f: number, m?: string) => void, s: AbortS
     const heard = new Map<string, Sync.Sound | null>(); let n = 0; for (const f of a.files) { p(0.8 * n++ / a.files.length, 'Écoute des prises'); heard.set(f.id, await Sync.load(f.path, s).catch(e => { if (s.aborted) throw e; return null })) }
     const out: any[] = []; n = 0; for (const [x, y] of a.pairs) { if (s.aborted) throw new Error('Annulé'); p(0.8 + 0.2 * n++ / a.pairs.length, 'Comparaison'); const A = heard.get(x), B = heard.get(y), m = A && B ? Sync.align(A, B) : null; if (m) out.push({ a: x, b: y, ...m, sure: m.score >= Sync.SURE }); await new Promise(k => setImmediate(k)) } return out
   },
+  /** Temps d'une musique. */
+  beats: async (a: { path: string }, p, s) => { p(0.05, 'Écoute'); const x = await Sync.decode(a.path, Beats.RATE, s); p(0.4, 'Recherche des temps'); if (s.aborted) throw new Error('Annulé'); return Beats.beats(x) },
   warp: a => prepared(a.path, a.filter, a.warp),
   backend: async () => V.backend(),
 }

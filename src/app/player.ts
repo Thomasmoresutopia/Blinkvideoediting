@@ -161,6 +161,11 @@ export class Player {
   }
   /** Valeurs vidéo exactes de l'image affichée, en flottants : ce que montrent les instruments. En HDR, le vrai signal de sortie. */
   measure(w = 480): { data: Float32Array; w: number; h: number } | null { if (!this.last) return null; const { p, f } = this.last, tl = active(p); const { map } = this.frames(p, this.R.needs(p, tl, f), true), g = this.R.gl, d = g.depth; g.depth = 'f32'; try { const out = this.R.output(tl, this.R.render(p, tl, f, map, { scale: Math.min(1, w / tl.width) }), 'f32')!; return { data: this.R.readF(out), w: out.w, h: out.h } } finally { g.depth = d; g.endFrame() } }
+  /** Un plan seul, tel que filmé et recadré au montage, en lumière linéaire. `graph` : une composition d'essai à la place de la sienne. */
+  async plate(p: Project, tl: Timeline, c: Clip, f: number, width = 960, graph?: Clip['graph']): Promise<{ data: Float32Array; w: number; h: number }> {
+    const k: Clip = { ...c, graph, fx: undefined, grade: undefined, track: 'v', tin: undefined, tout: undefined, opacity: undefined } as any, t: Timeline = { ...tl, id: 'mesure', grade: undefined, markers: [], tracks: [{ id: 'v', kind: 'video', name: 'V' }], clips: { [c.id]: k } }, q: Project = { ...p, active: t.id, timelines: { ...p.timelines, [t.id]: t } }, o = { scale: Math.min(1, width / tl.width) }, ns = this.R.needs(q, t, f, o), z = await this.prepared(q, ns)
+    await this.ask(z, ns, true); const g = this.R.gl, x = this.R.render(z, active(z), f, this.frames(z, ns, true).map, o), r = { data: this.R.readF(x), w: x.w, h: x.h }; g.endFrame(); return r
+  }
   /** Mesure l'image affichée, en petit. */
   sample(w = 480): { data: Uint8Array; w: number; h: number } | null { if (!this.last) return null; const { p, f } = this.last, tl = active(p); const { map } = this.frames(p, this.R.needs(p, tl, f), true); const out = this.R.output(tl, this.R.render(p, tl, f, map, { scale: Math.min(1, w / tl.width) }), 'u8', { preview: true })!; const r = { data: this.R.read(out), w: out.w, h: out.h }; this.R.gl.endFrame(); return r }
   thumb = async (p: Project, tl: Timeline, f: number, width = 160) => { const r = await this.grab(p, tl, f, { width, now: true }); return new ImageData(new Uint8ClampedArray(r.data.buffer as ArrayBuffer), r.w, r.h) }

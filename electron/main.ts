@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { mediaIn } from '../src/core/nest'
 import { claudeAdapter, claudeReady } from './adapter'
 import * as Seq from './sequence'
@@ -46,10 +47,12 @@ const key = (k: string) => { const v = settings.keys[k]; if (!v) return kept.get
 
 // ——— Tâches longues
 export interface Job { id: string; label: string; progress: number; message: string; state: 'run' | 'done' | 'error'; error?: string; at: number }
-const jobs = new Map<string, Job & { ctl: AbortController; promise: Promise<any> }>(); let jn = 0
-const pub = ({ ctl: _c, promise: _p, ...j }: any): Job => j
+const jobs = new Map<string, Job & { ctl: AbortController; promise: Promise<any>; tag?: string }>(); let jn = 0
+/** Étiquette du calcul demandé par un outil : l'outil peut l'arrêter sans connaître son numéro. */
+const tags = new AsyncLocalStorage<string>(), dropped = new Set<string>()
+const pub = ({ ctl: _c, promise: _p, tag: _t, ...j }: any): Job => j
 function job<T>(label: string, fn: (p: (f: number, m?: string) => void, s: AbortSignal) => Promise<T>): { id: string; promise: Promise<T> } {
-  const id = 'j' + ++jn, ctl = new AbortController(), j: any = { id, label, progress: 0, message: '', state: 'run', at: Date.now(), ctl }; jobs.set(id, j); send('job', pub(j)); let last = 0
+  const id = 'j' + ++jn, ctl = new AbortController(), j: any = { id, label, progress: 0, message: '', state: 'run', at: Date.now(), ctl, tag: tags.getStore() }; jobs.set(id, j); if (j.tag && dropped.has(j.tag)) ctl.abort(); send('job', pub(j)); let last = 0
   libBusy(); j.promise = fn((f, m) => { j.progress = f; if (m) j.message = m; if (Date.now() - last > 100) { last = Date.now(); send('job', pub(j)) } }, ctl.signal).then(r => { j.state = 'done'; j.progress = 1; send('job', pub(j)); return r }, e => { j.state = 'error'; j.error = ctl.signal.aborted ? 'Annulé' : e.message; send('job', pub(j)); throw new Error(j.error) }); j.promise.catch(() => {}).then(libBusy); return { id, promise: j.promise }
 }
 
@@ -307,6 +310,7 @@ const api: Record<string, (...a: any[]) => any> = {
   /** Mixage d'un sous-montage : déjà fait, ou écrit minute par minute. */
   'audio.nest': (key: string) => { const f = F.nestFile(key), pk = f + '.pk'; return fs.existsSync(f) && fs.existsSync(pk) ? { path: allow(f), peaks: new Uint8Array(fs.readFileSync(pk)) } : null },
   'audio.nest.write': (key: string, at: number, b?: Uint8Array, peaks?: Uint8Array) => { const f = F.nestFile(key), t = f + '.part'; if (b) { const h = fs.openSync(t, at ? 'r+' : 'w'); try { fs.writeSync(h, b, 0, b.length, at * 8) } finally { fs.closeSync(h) } } if (!peaks) return null; fs.writeFileSync(f + '.pk', peaks); fs.renameSync(t, f); return allow(f) },
+  'audio.beats': (m: Media) => job(`Temps de ${m.name}`, (p, s) => compute('beats', { path: m.path }, p, s)).promise,
   'audio.align': (files: { id: string; path: string }[], pairs: [string, string][]) => job('Synchronisation du son', (p, s) => compute('align', { files, pairs }, p, s)).promise,
   /** Copie d'un son ramenée à l'horloge de la caméra : deux appareils dérivent de quelques images par heure. */
   'audio.conform': (m: Media, drift: number) => job(`Mise à l’heure de ${m.name}`, async (_, s) => { const out = outFile('son-cale', '.wav'); let best = [48000, 48000], e = Infinity; for (let r = 96000; r < 192000; r++) { const q = Math.round(r * (1 + drift)), d = Math.abs(q / r - 1 - drift); if (d < e) { e = d; best = [r, q] } } await F.run(['-y', '-i', m.path, '-vn', '-map', '0:a:0', '-af', `aresample=${best[0]}:async=1:first_pts=0,asetrate=${best[1]},aresample=48000`, '-c:a', 'pcm_s24le', out], { signal: s }); const n = await importFile(out, { by: 'derived', from: m.id }); n.name = m.name.replace(/(\.\w+)?$/, ' (calé).wav'); return n }).promise,
@@ -345,7 +349,8 @@ const api: Record<string, (...a: any[]) => any> = {
   'vfx.scan': (roots: string[], names: string[]) => { const files: string[] = []; for (const r of roots) { const dir = path.resolve(r.replace(/^~(?=$|[\\/])/, os.homedir())); if (!fs.existsSync(dir)) continue; files.push(...(fs.readdirSync(dir, { recursive: true }) as string[]).filter(f => EXT.test(f)).slice(0, 200000).map(f => path.join(dir, f))) } const g = Seq.gather([...new Set(files)], () => 1), all = [...g.seqs.map(s => ({ path: Seq.nameOf(s), one: Seq.fileAt(s, s.to) })), ...g.rest.filter(f => /\.(mov|mp4|mxf|mkv)$/i.test(f)).map(f => ({ path: f, one: f }))], out: any[] = []; for (const x of all) { const b = path.basename(x.path).toLowerCase(); if (/[_.-]plaque[_.-]/.test(b) || path.basename(path.dirname(x.path)).toLowerCase() === 'plaque') continue; const n = names.filter(k => b.startsWith(k.toLowerCase()) && !/[a-z0-9]/.test(b[k.length] ?? '')).sort((p, q) => q.length - p.length)[0]; if (n) out.push({ name: n, path: x.path, version: +(b.match(/v(\d{1,4})(?!.*v\d)/)?.[1] ?? 0), at: fs.statSync(x.one).mtimeMs }) } return out },
   'dialog.subtitles': async () => (await dialog.showOpenDialog(win!, { title: 'Sous-titres', filters: [{ name: 'Sous-titres', extensions: ['srt', 'vtt', 'ass', 'ssa'] }], properties: ['openFile'] })).filePaths[0],
   'file.write': (name: string, text: string) => { fs.mkdirSync(path.dirname(name), { recursive: true }); fs.writeFileSync(name, text); return name },
-  'jobs.list': () => [...jobs.values()].map(pub), 'jobs.cancel': (id: string) => jobs.get(id)?.ctl.abort(),
+  'jobs.list': () => [...jobs.values()].map(pub), 'jobs.cancel': (id: string) => { const l = [...jobs.values()].filter(j => j.id === id || j.tag === id); if (id.startsWith('outil-')) dropped.add(id); l.forEach(j => j.ctl.abort()) },
+  'job.tagged': async (tag: string, name: string, ...a: any[]) => { const f = api[name]; if (!f || name === 'job.tagged') throw new Error(`Appel inconnu : ${name}`); try { return await tags.run(tag, () => f(...a)) } finally { dropped.delete(tag) } },
   'shots.ready': () => fs.existsSync(path.join(conf().models, 'recherche/onnx-community/siglip2-base-patch32-256-ONNX')),
   'shots.see': (m: Media, cuts: number[], vectors: boolean) => job(`Lecture de ${m.name}`, (p, s) => compute('see', { media: m, cuts, vectors, models: conf().models }, p, s)).promise,
   'shots.voices': (m: Media, speech: any[]) => job(`Voix de ${m.name}`, (p, s) => compute('voices', { media: m, speech }, p, s)).promise,

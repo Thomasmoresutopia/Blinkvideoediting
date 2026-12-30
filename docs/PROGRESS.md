@@ -1,9 +1,26 @@
 # Avancement réel de la 3.0
 
-Mis à jour à chaque lot. « Essayé » veut dire : par le vrai chemin, dans l'application lancée, avec un client MCP pour l'agent.
+Mis à jour à chaque lot. « Essayé » veut dire : par le vrai chemin, dans l'application lancée, avec un client MCP pour l'agent. Les mesures sont dans [BENCHMARKS.md](BENCHMARKS.md), les limites dans [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
-| Phase | État | Ce qui est fait et essayé |
-| --- | --- | --- |
-| 0 | Fait | Audit, recherche, mesures, architecture |
-| 1 | Fait | Écriture d'un seul tenant, copies échelonnées, récupération par l'interface et par l'agent, projet abîmé rouvert depuis sa copie saine, projets bancals remis d'aplomb, pannes de disque affichées, fermeture bloquée si l'enregistrement échoue, longs montages |
-| 2 à 10 | À faire | |
+| Phase | État | Ce qui est fait et essayé | Essais |
+| --- | --- | --- | --- |
+| 0 | Fait | Audit, recherche, mesures de départ, architecture | `tests/bench/measure.mjs` |
+| 1 | Fait | Écriture d'un seul tenant, copies échelonnées, récupération par l'interface et par l'agent, projet abîmé rouvert depuis sa copie saine, projets bancals remis d'aplomb, pannes de disque affichées, fermeture bloquée si l'enregistrement échoue, longs montages | `safe.mjs`, `safe.test.ts`, `long.test.ts` |
+| 2 | Fait | Propositions simulées, conséquences calculées, accord total ou partiel, recalcul si le projet a changé, plans protégés, modèles locaux et compatibles OpenAI, budget, mode économique, mode local strict | `proposals.mjs`, `proposals.test.ts`, `guard.test.ts`, `toolbox.test.ts` |
+| 3 | Fait | Mémoire du film à quatre niveaux, préférences gardées seulement avec accord, graphe, écran « Mon film » | `film.test.ts`, `rushes.mjs` |
+| 4 | Fait | Fiches de plans, voix séparées et reconnues, recherche en français avec raisons, répliques, réactions, comparaison des prises, raccords | `rushes.mjs`, `find.test.ts`, `shots.test.ts` |
+| 5 | Fait | Premier jet, six styles de variantes, scénario relié aux rushes, conducteur relié au montage, missions reprises après une coupure | `mission.mjs`, `draft.test.ts` |
+| 6 | Fait | Espaces Mon film, Studio et Décisions, conducteur en cartes, comparaison côte à côte, zone montrée du doigt | `film.mjs` |
+| 7 | Fait | Contrôle sur trois niveaux, veille par catégorie, relecture du fichier livré | `film.mjs`, `mission.mjs` |
+| 8 | Fait | Reprise après une perte de la carte graphique, lecture qui s'allège, flash noir au changement de fichier de travail corrigé | `gpu.mjs`, `measure.mjs` |
+| 9 | Fait | Objet posé dans un plan filmé avec ses doutes et son ancrage mesuré, passage derrière un détourage ou un relief, grain et netteté accordés, bilan de caméra image par image, correction d'un passage, zones exclues, groupes et pivots, diagnostic de modèle, calculs longs suivis, arrêtés et relancés | `place.mjs`, `place-ui.mjs`, `groups.mjs`, `jobs.mjs`, `plate.test.ts` |
+| 10 | Fait | Vingt scénarios rejouables, temps d'une musique et coupes calées, treize métiers, paquets | `bench/scenarios.mjs`, `beats.test.ts` |
+
+## Défauts trouvés par les essais de la phase 9 et 10
+
+| Défaut | Correction |
+| --- | --- |
+| Un second objet posé dans un plan qui en portait déjà un était inscrit deux fois ; les grouper faisait disparaître le premier | L'insertion ne recopie plus un nœud présent |
+| Un calcul arrêté par l'agent continuait en silence sur la machine | Le signal d'arrêt va jusqu'au processus de calcul, pour le détourage, la profondeur, le suivi, la caméra, l'effacement, le ralenti, l'agrandissement, la transcription et la lecture des rushes |
+| Les suppositions faites en posant un objet disparaissaient au changement de page | Elles restent affichées jusqu'à ce que l'utilisateur les valide |
+| Aucun moyen de trouver les temps d'une musique | `find_beats`, `cut_on_beats`, traits sur la forme d'onde, aimantation, ordre parlé |
