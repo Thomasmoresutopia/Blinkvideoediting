@@ -61,7 +61,7 @@ export function draft(p: Project, tl: Timeline, a: DraftAsk): Board {
   const used = (x: Phrase) => a.avoid?.some(v => v.media === x.media && Math.min(v.to, x.to) - Math.max(v.from, x.from) > 0.3) ? 0.45 : 0, base0 = new Map(left.map(x => [x, score(x) - used(x)])), dup = new Map(left.map(x => [x, 0])); let known = 0
   while (left.length) {
     for (; known < take.length; known++) for (const x of left) { const n = near(take[known], x); if (n > dup.get(x)!) dup.set(x, n) }
-    let bi = 0, bv = -Infinity; left.forEach((x, i) => { const v = base0.get(x)! - dup.get(x)! * 0.8; if (v > bv) { bv = v; bi = i } }); const x = left.splice(bi, 1)[0]
+    let bi = 0, bv = -Infinity; left.forEach((x, i) => { const n = dup.get(x)!, v = base0.get(x)! - n * 0.8 - (n >= 0.6 ? 0.7 : 0) /* redire presque la même phrase ne vient qu'en dernier recours */; if (v > bv) { bv = v; bi = i } }); const x = left.splice(bi, 1)[0]
     if (take.includes(x)) continue; if (take.length && score(x) < -0.2) break; if (!add(x) && fit(take) > target * 0.9) break
   }
   const best = [...take].sort((x, y) => score(y) - score(x)), head = first ?? (a.style === 'dramatique' || a.open === '' || a.style === 'courte' ? best[0] : undefined); let seq = [...new Set(take)].sort(time); if (head) seq = [head, ...seq.filter(x => x !== head)]; if (a.style === 'dramatique' && seq.length > 3) { const end = best.find(x => x !== head); if (end) seq = [...seq.filter(x => x !== end), end] }
