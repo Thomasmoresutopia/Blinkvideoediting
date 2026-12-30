@@ -7,16 +7,14 @@ import * as Beats from './beats'
 import * as Sync from './sync'
 import * as V from './vision'
 import { prepared } from './warp'
-import { net } from 'electron'
+import { modelsFetch } from './fetch-models'
 
-// Les modèles se téléchargent par la pile réseau du système, avec son proxy et ses certificats ; celle de Node prend le relais si besoin.
-const direct = globalThis.fetch
-globalThis.fetch = async (u: any, o?: any) => { try { return await net.fetch(u instanceof URL ? u.href : u, o) } catch (e) { if (o?.signal?.aborted) throw e; return direct(u, o) } }
+let models = ''; modelsFetch(() => ['whisper', 'recherche'].map(d => `${models}/${d}`))
 
 const port: any = (process as any).parentPort ?? { on: (_: string, f: any) => process.on('message', (d: any) => f({ data: d })), postMessage: (d: any) => process.send!(d) }
 const live = new Map<number, AbortController>()
 const fns: Record<string, (a: any, p: (f: number, m?: string) => void, s: AbortSignal) => Promise<any>> = {
-  init: async a => { F.configure(a.ffmpeg, a.cache); V.setModelDir(a.models); S.setSpeechDir(a.models + '/whisper') },
+  init: async a => { models = a.models; F.configure(a.ffmpeg, a.cache); V.setModelDir(a.models); S.setSpeechDir(a.models + '/whisper') },
   geminiCuts: (a, p, s) => boundaries(a.media,s),
   geminiParts: (a, p, s) => prepareParts(a.items,a.size,s),
   see: (a, p, s) => Shots.see(a.media, a.cuts, { vectors: a.vectors, models: a.models }, p, s),

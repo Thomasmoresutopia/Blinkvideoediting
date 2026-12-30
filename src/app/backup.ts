@@ -2,24 +2,25 @@
 import { create } from 'zustand'
 import type { Project } from '../core/types'
 import { call } from './native'
-import { dirty, get, load, set, tlOf, toast } from './store'
+import { dirty, get, load, set, tlOf, toast, useStore } from './store'
 
 export interface Copy { id: string; at: number; name: string; clips: number; media: number; bytes: number; file?: string }
 /** Dernière copie faite, ou panne en cours. */
 export const useSafe = create<{ at: number; error: string }>(() => ({ at: 0, error: '' }))
 const filled = (p: Project) => Object.keys(p.media).length > 0 || Object.values(p.timelines).some(t => Object.keys(t.clips).length > 0)
-let last: Project | null = null, busy = false, again = false
+let last: Project | null = null, busy = false, again = false, /** Durée de la dernière copie, en ms. */ took = 0
 /** Met le projet ouvert à l'abri. Une panne reste affichée jusqu'à la première copie réussie. */
 export async function backup(force = false): Promise<boolean> {
   const s = get(); if (!force && s.project === last || !filled(s.project)) return !useSafe.getState().error
   if (busy) { again = true; return !useSafe.getState().error } busy = true
-  try { const r = await call<{ at: number }>('project.autosave', s.project, s.file ?? undefined); last = s.project; if (useSafe.getState().error) toast('Les copies de secours fonctionnent de nouveau.'); useSafe.setState({ at: r.at, error: '' }); return true }
+  try { const t = performance.now(), r = await call<{ at: number }>('project.autosave', s.project, s.file ?? undefined); took = performance.now() - t; last = s.project; if (useSafe.getState().error) toast('Les copies de secours fonctionnent de nouveau.'); useSafe.setState({ at: r.at, error: '' }); return true }
   catch (e: any) { if (!useSafe.getState().error) toast(e.message, true); useSafe.setState({ error: e.message }); return false }
   finally { busy = false; if (again) { again = false; void backup() } }
 }
 /** Avant de quitter un projet pour un autre : rien ne se perd, même jamais enregistré. */
 export async function shelter() { const s = get(); if (!dirty(s) || !filled(s.project)) return; const name = s.project.name; if (!await backup(true)) throw new Error(`${useSafe.getState().error} Le projet ouvert reste à l’écran.`); toast(`« ${name} » est gardé dans Récupérer un projet.`) }
-export const watchBackups = () => setInterval(() => { void backup() }, 8000)
+/** Une copie part deux secondes après le premier geste non gardé, même si le travail continue. Un très gros projet espace ses copies pour ne jamais gêner la main. */
+export const watchBackups = () => { let t = 0, seen = get().project; const soon = () => { if (t) return; t = window.setTimeout(async () => { t = 0; await backup() }, Math.max(2000, took * 20)) }; useStore.subscribe(s => { if (s.project !== seen) { seen = s.project; soon() } }); return setInterval(() => { void backup() }, 8000) }
 export const kept = () => call<Copy[]>('project.kept')
 export const copiesOf = (id = get().project.id) => call<Copy[]>('project.copies', id)
 /** Rouvre une copie. Elle n'a pas de fichier : l'enregistrer demande un nom, l'original n'est jamais écrasé. */
