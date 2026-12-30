@@ -37,7 +37,7 @@ export async function detect(custom?: string) { const o = await Promise.all(AGEN
 
 export type AgentEvent = { type: 'text' | 'thought'; text: string } | { type: 'tool'; id: string; title?: string; name?: string; status?: string; detail?: string } | { type: 'plan'; entries: { content: string; status: string }[] } | { type: 'mode'; options: any[] } | { type: 'usage'; used: number; size: number; cost?: number } | { type: 'exit'; error?: string }
 export interface Ask { title: string; detail: string; options: { id: string; name: string; kind: string }[] }
-interface Opts { id: string; custom?: string; cwd: string; adapters: string; node: string; mcp: { url: string; token: string; bridge: string }; onEvent: (e: AgentEvent) => void; onAsk: (a: Ask) => Promise<string | null>; log: (s: string) => void }
+interface Opts { id: string; custom?: string; cwd: string; adapters: string; /** Prépare l'adaptateur de Claude Code et rend son fichier. */ claude: () => Promise<string>; node: string; mcp: { url: string; token: string; bridge: string }; onEvent: (e: AgentEvent) => void; onAsk: (a: Ask) => Promise<string | null>; log: (s: string) => void }
 export class AgentLink {
   private c?: ChildProcess; private conn?: any; private session = ''; private err = ''; options: any[] = []; caps: any; private stopped = false
   constructor(private o: Opts) {}
@@ -47,7 +47,7 @@ export class AgentLink {
     if (this.o.id === 'custom') { const p = this.o.custom!.match(/"[^"]*"|\S+/g)!.map(s => s.replace(/^"|"$/g, '')); cmd = (await which([p[0]])) ?? p[0]; args = p.slice(1) }
     else {
       const bin = await which(def!.bin); if (!bin) throw new Error(`${def!.label} n'est pas installé sur cette machine.${def!.install ? ` Dans un terminal : ${def!.install}` : ` Voir ${def!.url}`}`)
-      if (def!.adapter) { cmd = this.o.node; args = [path.join(this.o.adapters, def!.adapter + '.mjs')]; env.ELECTRON_RUN_AS_NODE = '1'; env[def!.adapter === 'claude' ? 'CLAUDE_CODE_EXECUTABLE' : 'CODEX_PATH'] = bin } else { cmd = bin; args = def!.args }
+      if (def!.adapter) { cmd = this.o.node; args = [def!.adapter === 'claude' ? await this.o.claude() : path.join(this.o.adapters, def!.adapter + '.mjs')]; env.ELECTRON_RUN_AS_NODE = '1'; env[def!.adapter === 'claude' ? 'CLAUDE_CODE_EXECUTABLE' : 'CODEX_PATH'] = bin } else { cmd = bin; args = def!.args }
     }
     const win = process.platform === 'win32' && /\.(cmd|bat)$/i.test(cmd)
     this.c = spawn(win ? `"${cmd}"` : cmd, args, { cwd: this.o.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: win })

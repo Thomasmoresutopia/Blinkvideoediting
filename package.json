@@ -5,6 +5,12 @@
   "description": "Montage, étalonnage et effets visuels pilotés à la voix par votre agent IA",
   "license": "GPL-3.0-or-later",
   "author": "Contrechamp",
+  "homepage": "https://github.com/Thomasmoresutopia/Blinkvideoediting",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Thomasmoresutopia/Blinkvideoediting.git"
+  },
+  "bugs": "https://github.com/Thomasmoresutopia/Blinkvideoediting/issues",
   "type": "module",
   "main": "dist-electron/main.cjs",
   "dependencies": {
@@ -66,7 +72,7 @@
   "build": {
     "appId": "studio.contrechamp.app",
     "productName": "Contrechamp",
-    "copyright": "GPL-3.0-or-later",
+    "copyright": "Contrechamp et ses contributeurs, GPL-3.0-or-later",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -74,6 +80,7 @@
     "files": [
       "dist",
       "dist-electron",
+      "LICENSE",
       "package.json",
       "!**/*.map"
     ],
@@ -108,7 +115,8 @@
       "files": [
         "!node_modules/onnxruntime-node/bin/napi-v6/darwin",
         "!node_modules/onnxruntime-node/bin/napi-v6/linux",
-        "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64"
+        "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64",
+        "!node_modules/onnxruntime-node/bin/napi-v6/win32/x64/DirectML.dll"
       ],
       "extraResources": [
         {
@@ -171,6 +179,16 @@
         }
       ]
     },
-    "publish": null
+    "publish": null,
+    "extraResources": [
+      {
+        "from": "LICENSE",
+        "to": "LICENSE.txt"
+      },
+      {
+        "from": "dist-electron/LICENCES-TIERCES.txt",
+        "to": "LICENCES-TIERCES.txt"
+      }
+    ]
   }
 }

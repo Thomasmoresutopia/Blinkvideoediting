@@ -2,6 +2,8 @@
 
 Montage, étalonnage et effets visuels pilotés à la voix par l'agent IA de votre choix. Application de bureau, projets et rushes sur votre machine.
 
+**Contrechamp est un logiciel libre**, sous licence [GNU GPL version 3 ou ultérieure](LICENSE), comme Blender. Vous pouvez l’utiliser, l’étudier, le modifier et le partager, y compris pour un travail payé. Les films que vous faites avec lui vous appartiennent. Pour participer : [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Version 2.0 · Finir un film
 
 Chaque fonction existe à la souris, à la voix et comme outil de l’agent.
@@ -93,7 +95,7 @@ Le nouvel outil MCP `propose_script` reçoit des lignes ordonnées. Exécuter d�
 | `src/audio` | Graphe de mixage et mesure de sonie BS.1770 |
 | `src/agent` | Outils donnés à l'agent, tours de dialogue |
 | `src/voice` | Écoute mains libres, une centaine d'ordres compris sans l'agent, numéros à l'écran, réponse parlée |
-| `electron/voice-worker.ts` | Processus de la voix : détection de parole, reconnaissance (Parakeet) et synthèse (Supertonic), sur la machine |
+| `electron/voice-worker.ts` | Processus de la voix : détection de parole, reconnaissance (TinyASR) et synthèse (Supertonic), sur la machine |
 | `src/comp` | Compositions animées : réglages, charte, empreinte |
 | `src/ui` | Interface |
 | `modeles` | Modèles animés, aides d'animation, guides de style d'OpenMotion |
@@ -148,7 +150,7 @@ Les essais vidéo nécessitent FFmpeg dans le PATH. Pour les tests WebGL, instal
     node tests/looks.mjs                        # étalonner à la souris, relire .cube et CDL ailleurs
     node tests/graph.mjs                        # composer dans l’application, puis exporter
     node tests/search.mjs                       # recherche de fichiers ; CONTRECHAMP_MODELS=<dossier> ajoute le contenu
-    CONTRECHAMP_MODELS=<dossier avec ears, mouth et vad> node tests/voice.mjs  # l'application pilotée par du son dans le micro, rien d'autre
+    CONTRECHAMP_MODELS=<dossier avec ears-fr-de, mouth et vad> node tests/voice.mjs  # l'application pilotée par du son dans le micro, rien d'autre
     node tests/scene.mjs <dossier>              # fabrique une scène à trois caméras et une perche
     SCENE=<dossier> node tests/post.mjs [son|cam|prise|pistes|reprise|generique|salle]  # toute la postproduction ; CLAIRMETA=<script> fait contrôler la copie cinéma
     OPENMOTION=<dossier d'un projet> node tests/compositions.mjs  # compositions, charte, versions, archive
@@ -157,4 +159,6 @@ Les essais vidéo nécessitent FFmpeg dans le PATH. Pour les tests WebGL, instal
 
 ## Licences
 
-Contrechamp : GPL-3.0-or-later. FFmpeg 6.1.1 (GPL, binaire de `ffmpeg-static`), polices Archivo, Inter, Bricolage Grotesque, Space Grotesk, Fraunces, Instrument Serif, Anton et JetBrains Mono (OFL), anime.js (MIT). Guides de style et catalogue tirés d'OpenMotion (Apache-2.0, voir `modeles/openmotion/NOTICE.md`). Modèles téléchargés à la première utilisation : SAM 2.1, Depth Anything V2 Small, LaMa, Whisper (Apache-2.0 / MIT), RIFE et Silero VAD (MIT), SigLIP 2, CLAP et Opus-MT fr-en (Apache-2.0), Real-ESRGAN (BSD-3), Parakeet TDT 0.6B v3 de NVIDIA (CC BY 4.0, conversion ONNX d’Ilya Stupakov), Supertonic 3 de Supertone (OpenRAIL-M).
+Contrechamp : GPL-3.0-or-later, texte complet dans [LICENSE](LICENSE). Une modification redistribuée doit l’être sous la même licence, avec son code source.
+
+Chaque compilation rassemble dans `LICENCES-TIERCES.txt` la licence de tous les paquets réellement embarqués, et s’arrête si l’un d’eux n’est pas libre. Les composants repris hors de npm (FFmpeg, TinyASR, Draco, OpenMotion) et les modèles téléchargés sont décrits dans [build/licences.txt](build/licences.txt). Deux d’entre eux sont gratuits sans être libres, et ne sont donc pas livrés : la voix de synthèse Supertonic 3 (OpenRAIL-M) et le SDK de Claude Code (Anthropic), reçu seulement par ceux qui choisissent cet agent.
