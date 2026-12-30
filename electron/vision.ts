@@ -1,5 +1,6 @@
 // Modèles d'image locaux. Tout tourne sur la machine : aucun plan ne sort de l'ordinateur.
 import { PACKS } from './ears'
+import { Follower, solveTracks } from './solve'
 import * as ort from 'onnxruntime-node'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -245,4 +246,13 @@ export async function upscale(m: Media, r: Range, factor: number, out: string, o
     } await wr.end()
   } catch (e) { wr.abort(); throw e } finally { rd.close() }
   return { from: img ? 0 : a / m.fps, width: ow, height: oh }
+}
+
+/** Retrouve la caméra d'un plan filmé : suit des centaines de points du décor, puis calcule la place de la caméra à chaque image. `matte` : sujets mobiles à ne pas suivre. */
+export async function solve(m: Media, r: Range, o: { focal?: number; sensor: number; matte?: { path: string; from: number; to: number; fps: number; width: number; height: number } }, onP: P, signal?: AbortSignal) {
+  const [a, b] = frames(m, r), n = b - a, k = Math.min(1, 1280 / Math.max(m.width, m.height)), w = even(m.width * k), h = even(m.height * k); if (n < 8) throw new Error('Il faut au moins huit images pour retrouver la caméra.'); if (n > 3000) throw new Error('Plan trop long : retrouvez la caméra sur deux minutes au plus, en coupant le plan ou en donnant from et to.')
+  const abort = () => { if (signal?.aborted) throw new Error('Annulé') }, rd = mediaReader(m, (await probe(m.path)).video!.pix, { w, h, fmt: 'rgb24' }), mw = 160, mh = Math.max(2, Math.round(160 * h / w)), mm = o.matte, mr = mm && mediaReader({ path: mm.path, fps: mm.fps, kind: mm.fps < 0.01 ? 'image' : 'video', width: mm.width, height: mm.height, colorTags: { matrix: 'bt709', range: 'tv' } } as any, 'yuv420p', { w: mw, h: mh, fmt: 'rgb24' }), masks: (Uint8Array | null)[] = []
+  const T = new Follower(480, mm ? (x, y, f) => { const d = masks[f]; if (!d) return false; const X = Math.floor(x * mw), Y = Math.floor(y * mh); for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) { const p = X + i, q = Y + j; if (p >= 0 && q >= 0 && p < mw && q < mh && d[(q * mw + p) * 3] > 40) return true } return false } : undefined); let gray: ReturnType<typeof contrast> | undefined
+  try { for (let i = 0; i < n; i++) { abort(); const d = await rd.frame(a + i); if (!d) throw new Error('Une image du plan est illisible.'); if (mr) { const t = Math.round(((a + i) / m.fps - mm!.from) * mm!.fps), q = t >= 0 && (mm!.fps < 0.01 || t < Math.round((mm!.to - mm!.from) * mm!.fps)) ? await mr.frame(mm!.fps < 0.01 ? 0 : t) : null; masks[i] = q ? Uint8Array.from(q) : null } gray ??= contrast(d, w, h); T.push(gray(d)); onP(0.5 * (i + 1) / n, `Points du décor ${i + 1}/${n}`) } } finally { rd.close(); mr?.close() }
+  const s = solveTracks(T.tracks, n, m.width / m.height, { focal: o.focal ? o.focal / o.sensor : undefined, onP: (f, t) => onP(0.5 + 0.5 * f, t), abort }); onP(1); return { ...s, from: a / m.fps, fps: m.fps, focal: s.F * o.sensor / 2, sensor: o.sensor, frames: n }
 }

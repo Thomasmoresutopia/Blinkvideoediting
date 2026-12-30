@@ -23,10 +23,20 @@ export function simplify(l: Pt[], tol: number): Pt[] {
   while (st.length) { const [a, b] = st.pop()!, p = P(a), q = P(b), dx = q[0] - p[0], dy = q[1] - p[1], L = Math.hypot(dx, dy); let m = tol, k = -1; for (let i = a + 1; i < b; i++) { const r = P(i), d = L > 1e-9 ? Math.abs((r[0] - p[0]) * dy - (r[1] - p[1]) * dx) / L : Math.hypot(r[0] - p[0], r[1] - p[1]); if (d > m) { m = d; k = i } } if (k > 0) { keep[k] = 1; st.push([a, k], [k, b]) } }
   return l.filter((_, i) => keep[i])
 }
+/** Rend leurs angles aux contours : le tracé coupe un coin d'un petit pan d'un pixel, on prolonge les deux côtés jusqu'à leur rencontre. Sans cela, le biseau d'un angle rentrant se retourne. */
+export function sharpen(l: Pt[], tol: number): Pt[] {
+  const d = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]), off = (p: Pt, a: Pt, b: Pt) => { const L = d(a, b); return L < 1e-9 ? d(p, a) : Math.abs((p[0] - a[0]) * (b[1] - a[1]) - (p[1] - a[1]) * (b[0] - a[0])) / L }
+  const flat = (q: Pt[]) => { for (let go = true; go && q.length > 4;) { go = false; for (let i = 0; i < q.length && q.length > 4; i++) { const a = q[(i + q.length - 1) % q.length], b = q[(i + 1) % q.length]; if (d(q[i], b) < 0.05 || off(q[i], a, b) < tol) { q.splice(i, 1); go = true; i-- } } } return q }
+  let q = flat([...l]); const n = q.length, long = q.map((p, i) => d(p, q[(i + 1) % n]) > 4); if (!long.some(Boolean)) return q
+  // Chaque passage court entre deux longs côtés est un coin si leurs droites se croisent juste à côté.
+  const s = long.indexOf(true), out: Pt[] = []; for (let k = 0; k < n;) { const i = (s + k) % n; let j = 1; while (j < n && !long[(i + j) % n]) j++; const run = Array.from({ length: j }, (_, t) => q[(i + 1 + t) % n]), a = q[i], b = run[0], c = run[run.length - 1], e = q[(i + j + 1) % n]; let len = 0; for (let t = 1; t < run.length; t++) len += d(run[t - 1], run[t])
+    if (run.length > 1 && len < 2.6) { const ux = b[0] - a[0], uy = b[1] - a[1], vx = e[0] - c[0], vy = e[1] - c[1], D = ux * vy - uy * vx; if (Math.abs(D) > 0.35 * Math.hypot(ux, uy) * Math.hypot(vx, vy)) { const t = ((c[0] - a[0]) * vy - (c[1] - a[1]) * vx) / D, X: Pt = [a[0] + ux * t, a[1] + uy * t]; if (d(X, b) < 2.6 && d(X, c) < 2.6) { out.push(X); k += j; continue } } } out.push(...run); k += j }
+  return out.length > 2 ? out : q
+}
 export function inside(p: Pt, l: Pt[]) { let c = false; for (let i = 0, j = l.length - 1; i < l.length; j = i++) if ((l[i][1] > p[1]) !== (l[j][1] > p[1]) && p[0] < (l[j][0] - l[i][0]) * (p[1] - l[i][1]) / (l[j][1] - l[i][1]) + l[i][0]) c = !c; return c }
 /** Formes pleines avec leurs trous. */
-export function solids(a: ArrayLike<number>, w: number, h: number, tol = 0.12): { out: Pt[]; holes: Pt[][] }[] {
-  const ls = contours(a, w, h).map(l => simplify(l, tol)).filter(l => l.length > 2 && Math.abs(area(l)) > 2), pos = ls.filter(l => area(l) > 0).map(out => ({ out, holes: [] as Pt[][], a: area(out) })).sort((x, y) => x.a - y.a)
+export function solids(a: ArrayLike<number>, w: number, h: number, tol = 0.16): { out: Pt[]; holes: Pt[][] }[] {
+  const ls = contours(a, w, h).map(l => sharpen(simplify(l, tol), tol)).filter(l => l.length > 2 && Math.abs(area(l)) > 2), pos = ls.filter(l => area(l) > 0).map(out => ({ out, holes: [] as Pt[][], a: area(out) })).sort((x, y) => x.a - y.a)
   for (const l of ls) if (area(l) < 0) pos.find(q => q.a > -area(l) && inside(l[0], q.out))?.holes.push(l)
   return pos
 }

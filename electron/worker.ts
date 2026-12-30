@@ -20,6 +20,7 @@ const fns: Record<string, (a: any, p: (f: number, m?: string) => void, s: AbortS
   segment: (a, p, s) => V.segment(a.media, a.range, a.clicks, a.out, p, s),
   depth: (a, p, s) => V.depth(a.media, a.range, a.out, p, s),
   track: (a, p, s) => V.track(a.media, a.range, a.ref, a.model, a.region, p, s),
+  solve: (a, p, s) => V.solve(a.media, a.range, a.o, p, s),
   remove: (a, p, s) => V.removeObject(a.media, a.matte, a.range, a.grow, a.out, p, s),
   interpolate: (a, p, s) => V.interpolate(a.media, a.range, a.factor, a.out, p, s),
   upscale: (a, p, s) => V.upscale(a.media, a.range, a.factor, a.out, p, s),
