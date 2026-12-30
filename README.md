@@ -2,6 +2,21 @@
 
 Montage, étalonnage et effets visuels pilotés à la voix par l'agent IA de votre choix. Application de bureau, projets et rushes sur votre machine.
 
+## Version 2.0 · Finir un film
+
+Chaque fonction existe à la souris, à la voix et comme outil de l’agent.
+
+- **Sous-montages.** Clic droit sur des plans, **Réunir en sous-montage**. Le double-clic l’ouvre, **Revenir au film** en sort. Il se coupe, s’étalonne et change de vitesse comme un seul plan.
+- **Vitesse variable.** Réglages → Vitesse : cinq préréglages, puis une courbe dont on tire les points. Le son garde sa hauteur.
+- **Console.** Page Son : traitements sur chaque plan, piste, bus et sur la sortie (égaliseur, compresseur, porte de bruit, dé-esseur, réverbération, écho, saturation, son filtré, limiteur), départs, automatisation, égalisation des dialogues.
+- **Groupes et versions.** Page Étalonnage : des nœuds communs à une scène, avant ou après ceux du plan, et plusieurs étalonnages gardés pour un même plan.
+- **Trucages.** Page Livraison : envoi des plans en EXR, DPX ou TIFF avec marges et feuille de route, puis remontée de la dernière version revenue. Une suite d’images s’importe comme un rush.
+- **Livraison.** File d’attente, un fichier par plan ou par marqueur, timecode incrusté, comparaison de deux timelines, import de sous-titres SRT, VTT et ASS.
+
+Vers Resolve, Premiere ou Avid, un sous-montage est déplié et une vitesse variable devient sa vitesse moyenne : l’export le signale.
+
+Essais après compilation : `node tests/finish.mjs`, `node tests/finish-ui.mjs`, `node tests/finish-agent.mjs`.
+
 ## Version 1.9.9 · Analyse à l’import et montage
 
 Dans **Montage → Médias → Gemini**, enregistrez la clé, cochez **Inclure le son et les fichiers audio** pour traiter aussi les dialogues et les sons séparés puis activez **Analyser automatiquement les médias du projet**. L’autorisation s’applique aux vidéos présentes et futures du projet sur cette machine. Pour changer le traitement du son, désactivez puis réactivez l’analyse avec le réglage voulu. Google peut facturer les traitements.

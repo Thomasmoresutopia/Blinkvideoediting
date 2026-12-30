@@ -1,4 +1,5 @@
 // Visionneuse : l'image, ses poignées, et le transport.
+import { fullGrade } from '../core/grades'
 import { Cams } from './Cams'
 import { ChevronFirst, ChevronLast, Columns2, Crosshair, Maximize, Pause, Play, Repeat, SkipBack, SkipForward, Sun } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
@@ -43,11 +44,11 @@ function Handles({ W, H }: { W: number; H: number }) {
   const drag = (e: React.PointerEvent, mv: (n: [number, number], ev: PointerEvent) => void) => { e.preventDefault(); e.stopPropagation(); const t = window, M = (ev: Event) => mv(N(ev as PointerEvent), ev as PointerEvent), U = () => { t.removeEventListener('pointermove', M); t.removeEventListener('pointerup', U) }; t.addEventListener('pointermove', M); t.addEventListener('pointerup', U) }
   if (!player || s.playing || !c || f < c.start || f >= clipEnd(c)) return s.overlay === 'none' ? null : <svg ref={svg} className="ov" />; const P = (x: number, y: number) => { const [u, v] = fromClip(c, f, x, y); return [u * W, v * H] as const }
   if (s.overlay === 'qualify' || s.overlay === 'warp') return <svg ref={svg} className="ov pick" onContextMenu={e => e.preventDefault()} onPointerDown={e => {
-    const id = c.grade?.nodes.find(n => n.id === s.node)?.id; if (!id) return; const a = N(e), l = [a], how = e.altKey || e.button === 2 ? 'remove' as const : e.shiftKey ? 'add' as const : 'replace' as const
+    const id = fullGrade(tl, c)?.nodes.find(n => n.id === s.node)?.id; if (!id) return; const a = N(e), l = [a], how = e.altKey || e.button === 2 ? 'remove' as const : e.shiftKey ? 'add' as const : 'replace' as const
     if (s.overlay === 'qualify') { setPen([a]); pull(e, m => { const q = N(m), b = l[l.length - 1]; if (Math.hypot(q[0] - b[0], q[1] - b[1]) > 0.02 && l.length < 12) { l.push(q); setPen([...l]) } }, () => { setPen([]); attempt(() => pickKey(tlOf().clips[c.id], id, f, l, how)) }); return }
     // Maillage : la couleur saisie dans l'image se déplace avec le pointeur, de côté pour la teinte, en hauteur pour la saturation.
-    let base: number[][] | null = null, now = a; const put = () => { if (base) { const q = base[base.length - 1], v = [q[0], q[1], (now[0] - a[0]) * 0.5, clamp((a[1] - now[1]) * 0.8, -q[1], 1 - q[1]), 0]; attempt(() => commit([['grade', { clips: [c.id], node: id, set: { warp: { pts: [...base!.slice(0, -1), v.map(z => +z.toFixed(4))], size: tlOf().clips[c.id].grade?.nodes.find(n => n.id === id)?.warp?.size ?? 0.16 } } }]], { key: 'wa' + id, select: false, label: 'Maillage de couleur' })) } }
-    attempt(async () => { const [v] = await coloursAt(tlOf().clips[c.id], id, f, [a]), [h, sa] = hsl(v); base = [...tlOf().clips[c.id].grade?.nodes.find(n => n.id === id)?.warp?.pts ?? [], [h, sa, 0, 0, 0]]; put() }); pull(e, m => { now = N(m); put() })
+    let base: number[][] | null = null, now = a; const put = () => { if (base) { const q = base[base.length - 1], v = [q[0], q[1], (now[0] - a[0]) * 0.5, clamp((a[1] - now[1]) * 0.8, -q[1], 1 - q[1]), 0]; attempt(() => commit([['grade', { clips: [c.id], node: id, set: { warp: { pts: [...base!.slice(0, -1), v.map(z => +z.toFixed(4))], size: fullGrade(tlOf(), tlOf().clips[c.id])?.nodes.find(n => n.id === id)?.warp?.size ?? 0.16 } } }]], { key: 'wa' + id, select: false, label: 'Maillage de couleur' })) } }
+    attempt(async () => { const [v] = await coloursAt(tlOf().clips[c.id], id, f, [a]), [h, sa] = hsl(v); base = [...fullGrade(tlOf(), tlOf().clips[c.id])?.nodes.find(n => n.id === id)?.warp?.pts ?? [], [h, sa, 0, 0, 0]]; put() }); pull(e, m => { now = N(m); put() })
   }}>{pen.map((q, i) => <circle key={i} cx={q[0] * W} cy={q[1] * H} r={4} className="pa" />)}</svg>
   if (s.overlay === 'pick') return <svg ref={svg} className="ov pick" onPointerDown={e => { const [x, y] = N(e); set({ picks: [...s.picks, { x, y, add: !(e.altKey || e.button === 2) }] }) }} onContextMenu={e => e.preventDefault()}>{s.picks.map((p, i) => <g key={i} transform={`translate(${p.x * W},${p.y * H})`}><circle r={7} className={p.add ? 'pa' : 'ps'} /><path d={p.add ? 'M-3 0h6M0-3v6' : 'M-3 0h6'} stroke="#000" strokeWidth={1.6} /></g>)}</svg>
   if (s.overlay === 'transform') {

@@ -58,12 +58,12 @@ export function dispatch(name: string, args: any, o: { by?: Author; turn?: strin
 /** Plusieurs commandes en une étape : tout passe, ou rien. */
 export function commit(cmds: [string, any][], o: { by?: Author; turn?: string; key?: string; label?: string; select?: boolean; /** Rejoue le geste depuis cet état : un glisser reste une seule étape. */ from?: Project } = {}): any[] {
   const s = get(), by = o.by ?? 'user', out: any[] = []; let select: string[] | undefined, label = o.label
-  const last = s.past[s.past.length - 1], cont = !!(o.key && last?.key === o.key && last.after === s.project && (o.from ? last.before === o.from : Date.now() - last.at < 1500)), base = o.from ?? s.project
+  const last = s.past[s.past.length - 1], cont = !!(o.key && last?.key === o.key && last.after === s.project && (o.from ? last.before === o.from : Date.now() - last.at < 1500)), base = o.from ? o.from.media === s.project.media && o.from.mattes === s.project.mattes ? o.from : carry(o.from, {}) : s.project
   const after = produce(base, d => {
     for (const [n, a] of cmds) { const c = COMMANDS.get(n); if (!c) throw new Error(`Commande inconnue : ${n}`); const args = c.args.parse(a), ctx: any = { p: d, tl: active(d as any), by, playhead: s.playhead, selection: select ?? s.selection.filter(i => active(d as any).clips[i]) }; const r = c.run(ctx, args); out.push(r === undefined ? null : JSON.parse(JSON.stringify(r))); if (ctx.select) select = ctx.select; label ??= c.label(args) }
   }) as Project
   if (after === base) { if (o.from && cont) set({ project: base, past: s.past.slice(0, -1) }); return out }
-  push(base, after, { label: label ?? '', by, turn: o.turn, key: o.key }, cont)
+  push(o.from ?? base, after, { label: label ?? '', by, turn: o.turn, key: o.key }, cont)
   const tl = active(after); set(x => ({ selection: (o.select !== false && select ? select : x.selection).filter(i => tl.clips[i]), playhead: Math.max(0, x.playhead) })); return out
 }
 function push(before: Project, after: Project, e: { label: string; by: Author; turn?: string; key?: string }, cont = false) {
@@ -71,7 +71,7 @@ function push(before: Project, after: Project, e: { label: string; by: Author; t
   set({ project: after, past, future: [] }); if (!cont) listeners.forEach(f => f({ ...e, before, after }))
 }
 /** Ajoute une ressource (matte, suivi, média) : conservée même si l'on annule des gestes de montage. */
-export function resource(f: (p: Project) => void) { const n = produce(get().project, d => { f(d as Project) }) as Project; set({ project: n }) }
+export function resource(f: (p: Project) => void) { const n = produce(get().project, d => { f(d as Project) }) as Project, s = get(), l = s.past[s.past.length - 1]; if (n === s.project) return; /* Le geste en cours garde son étape quand une vignette arrive au milieu. */ set({ project: n, ...(l?.after === s.project ? { past: [...s.past.slice(0, -1), { ...l, after: n }] } : {}) }) }
 export const addMedia = (m: Media) => addMedias([m])
 export function addMedias(ms: Media[]) { resource(p => { for (const m of ms) p.media[m.id] = { ...m, ...pendingUpd.get(m.id) } }); for (const m of ms) pendingUpd.delete(m.id) }
 /** Nouvelles de la préparation (vignettes, ondes, copies fluides), groupées : cent fichiers prêts ne font pas cent rafraîchissements, ni un projet « modifié ». */

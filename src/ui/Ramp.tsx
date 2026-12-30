@@ -1,0 +1,21 @@
+// Vitesse variable d'un plan : une courbe dont on déplace les points.
+import { useEffect, useRef, useState } from 'react'
+import { attempt, commit, get, seek, useStore } from '../app/store'
+import { RAMPS } from '../core/commands-film'
+import type { Clip, Key } from '../core/types'
+import { at, clamp, speedOf } from '../core/util'
+import { fmt, Num } from './kit'
+
+const W = 300, H = 110, MAX = 4, Y = (v: number) => H - 8 - (H - 16) * Math.sqrt(clamp(v / MAX)), V = (y: number) => clamp((H - 8 - y) / (H - 16)) ** 2 * MAX
+export function RampEd({ c }: { c: Clip }) {
+  const svg = useRef<SVGSVGElement>(null), hold = useRef<{ i: number; from: any; k: Key<number>[]; n: number; key?: string } | null>(null), [sel, setSel] = useState(0), f = useStore(s => s.playhead) - c.start, k = c.ramp?.k ?? [], n = c.dur, send = (keys: Key<number>[], key?: string, from?: any) => attempt(() => commit([['set_ramp', { clip: c.id, keep_duration: true, keys: keys.map(q => ({ t: Math.round(q.t), v: +q.v.toFixed(3), ...(q.e ? { ease: q.e } : {}) })) }]], { key, from, select: false, label: 'Vitesse variable' }))
+  useEffect(() => { if (sel >= k.length) setSel(0) }, [k.length])
+  const N = (e: React.PointerEvent | React.MouseEvent) => { const r = svg.current!.getBoundingClientRect(); return [clamp((e.clientX - r.left) / r.width) * n, V((e.clientY - r.top) / r.height * H)] }, near = (e: React.PointerEvent | React.MouseEvent) => { const r = svg.current!.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top; return k.findIndex(q => Math.hypot(q.t / n * r.width - x, Y(q.v) / H * r.height - y) < 11) }
+  const presets = <div className="lib">{Object.entries(RAMPS).map(([id, r]) => <button type="button" key={id} title={r.doc} onClick={() => attempt(() => commit([['set_ramp', { clip: c.id, preset: id }]], { select: false, label: `Vitesse : ${r.label.toLowerCase()}` }))}>{r.label}</button>)}{!!c.ramp && <button type="button" onClick={() => attempt(() => commit([['set_speed', { clips: [c.id], speed: 1 }]], { select: false }))}>Vitesse constante</button>}</div>
+  if (!c.ramp) return <div className="ramp"><h4>Vitesse variable</h4>{presets}</div>
+  return <div className="ramp"><h4>Vitesse variable <small>{fmt(speedOf(c), 2)} en moyenne</small></h4><svg ref={svg} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="application" aria-label="Courbe de vitesse : cliquer ajoute un point, double-clic le retire"
+    onPointerDown={e => { const [t, v] = N(e), i = near(e); e.currentTarget.setPointerCapture(e.pointerId); if (i >= 0) { setSel(i); hold.current = { i, from: get().project, k, n }; return } const from = get().project, q: Key<number>[] = [...k, { t: Math.round(t), v }].sort((a, b) => a.t - b.t); const key = 'rp' + Date.now(); send(q, key, from); const j = q.findIndex(x => x.t === Math.round(t)); setSel(j); hold.current = { i: j, from, k: q, n, key } }}
+    onPointerMove={e => { const h = hold.current; if (!h || !(e.buttons & 1)) return; const [t, v] = N(e), i = h.i, a = i ? h.k[i - 1].t + 1 : 0, b = i < h.k.length - 1 ? h.k[i + 1].t - 1 : h.n; const s = Math.abs(v - 1) < 0.06 ? 1 : v; send(h.k.map((q, j) => j === i ? { ...q, t: clamp(t, a, b), v: s } : q), h.key ??= 'rp' + Date.now(), h.from) }} onPointerUp={() => { hold.current = null }} onDoubleClick={e => { const i = near(e); if (i >= 0 && k.length > 1) send(k.filter((_, j) => j !== i)) }}>
+    {[0.25, 0.5, 1, 2].map(v => <g key={v} className={v === 1 ? 'one' : 'gr'}><line x1={0} x2={W} y1={Y(v)} y2={Y(v)} /></g>)}<path d={'M' + Array.from({ length: 121 }, (_, i) => `${i / 120 * W},${Y(at(c.ramp, i / 120 * n, 1) as number)}`).join('L')} />{k.map((q, i) => <circle key={i} className={i === sel ? 'on' : ''} cx={q.t / n * W} cy={Y(q.v)} r={5} />)}{f >= 0 && f < n && <line className="now" x1={f / n * W} x2={f / n * W} y1={0} y2={H} />}</svg>
+    {k[sel] && <div className="rowf"><Num label="Vitesse du point" value={k[sel].v * 100} min={0} max={2000} step={0.5} digits={0} unit="%" onChange={v => send(k.map((q, i) => i === sel ? { ...q, v: v / 100 } : q), 'rv' + c.id)} /><button type="button" className="txt" onClick={() => seek(c.start + Math.round(k[sel].t))}>Aller au point</button><button type="button" className="txt" disabled={k.length < 2} onClick={() => send(k.filter((_, i) => i !== sel))}>Retirer</button></div>}{presets}</div>
+}
