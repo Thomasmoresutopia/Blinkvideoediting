@@ -238,13 +238,18 @@ export class GraphRun {
     const M = v.model ? this.R.loadModel(String(v.model)) : undefined, z = M?.camera?.(toSec(tl, g - c.start)); if (z) return { m: z.m, focal: +v.sensor / (this.x.w / this.x.h) / 2 / Math.tan(z.fovy * Math.PI / 360), sensor: +v.sensor, focus: +v.focus || 5, fstop, shutter }
     const aim = v.aim === 'vers un point', m = aim ? look(v.pos, v.target, +v.roll) : mul4(trs(v.pos), rot4(add(v.rot as V3, [0, 0, +v.roll]))); return { m, focal: +v.focal, sensor: +v.sensor, focus: +v.focus || (aim ? Math.max(0.01, len(sub(v.pos, v.target))) : 5), fstop, shutter }
   }
+  /** La scène à un instant, sans rien dessiner : les poignées et l'agent la lisent. `node` : celui que la visionneuse montre. */
+  scene(f: number, node?: string): { items: Item[]; cam?: Cam; render?: string } {
+    const solid = (n?: GraphNode) => !!n && nodeDef(n.type)?.op === 'solid', r = node && this.by.get(node)?.type === 'render-3d' ? this.by.get(node) : this.g.nodes.find(n => n.type === 'render-3d' && n.on !== false), top = node && solid(this.by.get(node)) ? node : r?.in.image, items = this.stage(top, f).at(f)
+    return { items, cam: this.x.eye ?? items.findLast(i => i.kind === 'camera' && i.p.on)?.cam, render: r?.id }
+  }
   /** Photographie une scène. `n` : le nœud de rendu ; sans lui, une prise simple, pour voir n'importe quel nœud 3D. */
   private shoot(n: GraphNode | undefined, id: string | undefined, f: number): Step {
-    const { p, c, w, h, eye } = this.x, s = this.stage(id, f), d = nodeDef('render-3d')!, v = (k: string): any => at(n?.params[k], f - c.start, d.params.find(q => q.id === k)!.def), back = n?.in.A && this.by.has(n.in.A) && v('view') === 'image' ? this.step(n.in.A, f) : undefined
+    const { p, c, w, h, eye } = this.x, s = this.stage(id, f), d = nodeDef('render-3d')!, v = (k: string): any => at(n?.params[k], f - c.start, d.params.find(q => q.id === k)!.def), back = n?.in.A && this.by.has(n.in.A) && v('view') === 'image' && !eye ? this.step(n.in.A, f) : undefined
     const mid = s.at(f), cam = eye ?? mid.findLast(i => i.kind === 'camera' && i.p.on)?.cam, sh = v('view') === 'image' ? cam?.shutter ?? 0 : 0, fine = this.R.gl.depth === 'f32', q = Math.round(+v('quality')), N = fine ? q : Math.min(q, 8)
     const key = (l: Item[]) => JSON.stringify(l.map(i => [i.key, i.M.map(x => +x.toFixed(6)), i.p, i.cam, i.from])), a = sh > 0 && !eye ? key(s.at(f - sh / 2)) : '', b = sh > 0 && !eye ? key(s.at(f + sh / 2)) : '', m = key(mid), live = a !== b || a !== '' && a !== m, T = live ? Math.max(2, N) : 1, times = live ? Array.from({ length: T }, (_, i) => s.at(f + ((i + 0.5) / T - 0.5) * sh)) : [mid]
     const vs = ['ambient', 'fog', 'fogColor', 'view', 'near', 'far'].map(v); void p
-    return { deps: back ? [...s.deps, back] : s.deps, sig: JSON.stringify(['3d', s.sig, m, live ? [a, b] : 0, vs, N, eye, w, h]), uses: 0, run: t => this.R.space.render({ at: times, tex: t.slice(0, s.deps.length), w, h, samples: N, view: vs[3], near: +vs[4], far: Math.max(+vs[4] + 1e-3, +vs[5]), ambient: +vs[0], fog: +vs[1], fogColor: this.R.linear(String(vs[2])), back: back ? t[s.deps.length] : undefined, eye, linear: this.R.linear }) }
+    return { deps: back ? [...s.deps, back] : s.deps, sig: JSON.stringify(['3d', s.sig, m, live ? [a, b] : 0, vs, N, eye, w, h]), uses: 0, run: t => this.R.space.render({ at: times, tex: t.slice(0, s.deps.length), w, h, samples: N, view: vs[3], near: +vs[4], far: Math.max(+vs[4] + 1e-3, +vs[5]), ambient: +vs[0], fog: +vs[1], fogColor: this.R.linear(String(vs[2])), back: back ? t[s.deps.length] : undefined, eye, clip: c.id, linear: this.R.linear }) }
   }
 
   // ——— Signatures et images nécessaires

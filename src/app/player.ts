@@ -60,7 +60,7 @@ export class Player {
     let prev = get(); useStore.subscribe(s => {
       const o = prev; prev = s
       if (s.project !== o.project) { if (sameFilm(s.project, o.project)) { if (this.last && this.R.needs(s.project, active(s.project), Math.min(s.playhead, Math.max(0, duration(active(s.project)) - 1))).some(n => n.kind === 'media' && s.project.media[n.id]?.proxy !== o.project.media[n.id]?.proxy)) this.draw() } else { needLuts(s.project).then(p => { if (p.size) this.draw() }); if (s.playing) this.audio.restart(); this.draw() } }
-      else if (s.playhead !== o.playhead && !s.playing || s.view !== o.view || s.compare !== o.compare || s.node !== o.node || s.gview !== o.gview || s.gview && s.selection !== o.selection) this.draw()
+      else if (s.playhead !== o.playhead && !s.playing || s.view !== o.view || s.compare !== o.compare || s.node !== o.node || s.gview !== o.gview || s.eye !== o.eye || s.gview && s.selection !== o.selection) this.draw()
       if (s.playing !== o.playing) s.playing ? this.start() : this.stop()
     }); seeks.add(() => { if (get().playing) this.audio.start(get().playhead); this.draw() })
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); toast('La carte graphique a été réinitialisée. Rouvrez la fenêtre si l’image ne revient pas.', true) })
@@ -91,7 +91,7 @@ export class Player {
     return { map, full }
   }
   /** Ce que montre la visionneuse : le montage, ou la sortie d'un nœud de composition. */
-  private seen(p: Project, f: number): RenderOpts { const s = get(); if (!s.gview || p !== s.project) return {}; const c = current(s); return c?.graph?.nodes.some(n => n.id === s.gview) && f >= c.start && f < clipEnd(c) ? { node: { clip: c.id, id: s.gview } } : {} }
+  private seen(p: Project, f: number): RenderOpts { const s = get(); if (!s.gview || p !== s.project) return {}; const c = current(s); return c?.graph?.nodes.some(n => n.id === s.gview) && f >= c.start && f < clipEnd(c) ? { node: { clip: c.id, id: s.gview }, ...(s.eye ? { eye: s.eye } : {}) } : {} }
   private held?: Tex
   /** Valeur exacte, en lumière linéaire, du pixel affiché en (u, v). */
   probe(u: number, v: number): Float32Array | null { const t = this.held; if (!t) return null; const gl = this.R.gl.gl, o = new Float32Array(4); gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo!); gl.readPixels(Math.min(t.w - 1, Math.max(0, Math.floor(u * t.w))), Math.min(t.h - 1, Math.max(0, Math.floor(v * t.h))), 1, 1, gl.RGBA, gl.FLOAT, o); return o }

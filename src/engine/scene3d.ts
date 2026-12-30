@@ -57,6 +57,7 @@ export interface Shot {
   /** Les mêmes objets à chaque instant de l'obturation, du début à la fin. */ at: Item[][]
   tex: Tex[]; w: number; h: number; samples: number; view: 'image' | 'profondeur'; near: number; far: number; fog: number; fogColor: number[]; ambient: number; back?: Tex
   /** Autre point de vue, pour travailler autour de la scène. */ eye?: Cam
+  /** Plan auquel appartient la scène. */ clip?: string
   linear: (hex: string) => number[]
 }
 
@@ -83,7 +84,7 @@ export class Scene3D {
   private tick = 0; private aniso: number
   loadModel: ModelLoader = () => undefined
   /** Caméra et scène du dernier rendu, pour les poignées de la visionneuse. */
-  last?: { cam: Cam; items: Item[]; boxes: Map<string, { box: number[]; M: M4 }> }
+  last?: { clip?: string; cam: Cam; items: Item[]; boxes: Map<string, { box: number[]; M: M4 }> }
   constructor(private g: GL) {
     const r = this.r = new THREE.WebGLRenderer({ canvas: g.canvas as HTMLCanvasElement, context: g.gl, antialias: false, alpha: false, depth: false })
     r.outputColorSpace = THREE.LinearSRGBColorSpace; r.toneMapping = THREE.NoToneMapping; r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.autoClear = false; r.debug.checkShaderErrors = true
@@ -192,7 +193,7 @@ export class Scene3D {
     for (const l of lives) { tmp.setFromObject(l.obj!, l.item.kind === 'model'); if (tmp.isEmpty()) continue; if (!l.ground) { all.union(tmp); if (l.obj!.castShadow || l.item.kind === 'model') cast.union(tmp) } const o = l.obj!, own = l.item.kind === 'model' ? this.loadModel(String(l.item.p.model))!.box : (o as THREE.Mesh).geometry.boundingBox!; boxes.set(l.key, { box: [...own.min.toArray(), ...own.max.toArray()], M: o.matrix.toArray() }) }
     if (all.isEmpty()) for (const l of lives) all.union(tmp.setFromObject(l.obj!)); if (all.isEmpty()) all.set(new THREE.Vector3(-0.5, -0.5, -0.5), new THREE.Vector3(0.5, 0.5, 0.5)); if (cast.isEmpty()) cast.copy(all)
     const asp = s.w / s.h, auto = (): Cam => { const only = lives.every(l => l.card || l.ground); if (only) return camDefault(asp); const b = new THREE.Sphere(); all.getBoundingSphere(b); const c = b.center.toArray() as V3, z = b.radius / Math.sin(Math.atan(Math.min(S35 / asp, S35) / 2 / 35)) * 0.92; return { m: look(add(c, mul(unit([0.45, 0.32, 1]), z)), c), focal: 35, sensor: S35, focus: z, fstop: 0, shutter: 0 } }
-    const camKey = cams.at(-1)?.key, camOf = (at: Item[]) => s.eye ?? at.find(i => i.key === camKey)?.cam, c0 = camOf(mid) ?? auto(); this.last = { cam: c0, items: mid, boxes }
+    const camKey = cams.at(-1)?.key, camOf = (at: Item[]) => s.eye ?? at.find(i => i.key === camKey)?.cam, c0 = camOf(mid) ?? auto(); this.last = { clip: s.clip, cam: c0, items: mid, boxes }
 
     const rig = lights.map(i => this.lamp(i, cast, scene, s, bare)), reach = len(sub(all.getCenter(new THREE.Vector3()).toArray() as V3, at4(c0.m))) + all.getSize(new THREE.Vector3()).length(), far = Math.max(1000, reach * 4), near = Math.max(0.005, Math.min(0.05, reach / 200))
     const depth = s.view === 'profondeur', moving = s.at.length > 1, soft = !depth && rig.some(l => l.soft > 0), dof = !depth && c0.fstop > 0 && !s.eye, N = depth ? 1 : moving || soft || dof ? Math.max(2, s.samples) : this.g.depth === 'f32' ? Math.min(s.samples, 16) : 1, ms = depth || N > 1 ? 0 : 4 /* sans mélanger les deux : un bord posé sur celui de l'image doit rester plein */

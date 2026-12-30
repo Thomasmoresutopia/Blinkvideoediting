@@ -9,7 +9,7 @@ import { effectDef, type EffectDef } from './effects'
 import type { Pass } from './define'
 import { eased, transitionDef, type TransitionDef } from './transitions'
 import { GL, type Tex } from './gl'
-import type { Cam } from './space'
+import { camDefault, inv4, mul4, type Cam, type M4 } from './space'
 import * as SH from './shaders'
 import { Scene3D, type ModelLoader } from './scene3d'
 import { drawCredits, drawTitle } from './title'
@@ -67,6 +67,13 @@ export class Renderer {
   get space() { if (!this.stage) { this.stage = new Scene3D(this.gl); this.stage.loadModel = id => this.loadModel(id) } return this.stage }
   /** Dernière scène rendue, s'il y en a une : la visionneuse y accroche ses poignées. */
   get stage3d() { return this.stage?.last }
+  /** Objets, caméra et encombrements de la scène 3D d'un plan à l'image f. */
+  look3d(p: Project, tl: Timeline, c: Clip, f: number, o: { node?: string; eye?: Cam } = {}) {
+    if (!c.graph) return; const m = c.media ? p.media[c.media] : undefined, w = m?.width || tl.width, h = m?.height || tl.height, s = new GraphRun(this, { ...this.graphCtx(p, tl, c), w, h, eye: o.eye }, c.graph).scene(f, o.node); if (!s.render && !s.items.length) return
+    // Les encombrements viennent de la dernière image dessinée ; un objet qui a bougé depuis les emmène.
+    const l = this.stage?.last?.clip === c.id ? this.stage.last : undefined, boxes = new Map<string, { box: number[]; M: M4 }>(); for (const i of s.items) { const b = l?.boxes.get(i.key), was = l?.items.find(q => q.key === i.key); if (b && was) boxes.set(i.key, { box: b.box, M: mul4(mul4(i.M, inv4(was.M)), b.M) }) }
+    return { ...s, cam: s.cam ?? l?.cam ?? camDefault(w / h), aspect: w / h, boxes }
+  }
   linear = linAp1
   constructor(canvas: HTMLCanvasElement | OffscreenCanvas) { this.gl = new GL(canvas); this.canvas2d = new OffscreenCanvas(8, 8) }
 

@@ -8,6 +8,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { COMMANDS, newProject } from '../core/commands'
 import type { Author, Clip, Grade, Media, Project, Timeline } from '../core/types'
 import type { Status } from '../core/search'
+import type { Cam } from '../engine/space'
 import { active, clamp, clipEnd, group, lane, lastFrame as duration, rankAt, fpsOf } from '../core/util'
 import { call, type Job } from './native'
 
@@ -23,7 +24,7 @@ export interface UI {
   /** Exports à la suite. */ queue: import('../agent/film-tools').QueueItem[]
   project: Project; file: string | null; saved: Project | null; past: Entry[]; future: Entry[]
   playhead: number; playing: boolean; selection: string[]; inOut: [number, number] | null; hover: string | null
-  page: Page; tab: string; tool: 'select' | 'blade'; snap: boolean; zoom: number; node: string | null; fx: string | null; view: number; compare: Compare | null; overlay: 'none' | 'transform' | 'mask' | 'pick' | 'qualify' | 'warp' | 'node' | 'colour' | 'pen'; loop: boolean
+  page: Page; tab: string; tool: 'select' | 'blade'; snap: boolean; zoom: number; node: string | null; fx: string | null; view: number; compare: Compare | null; overlay: 'none' | 'transform' | 'mask' | 'pick' | 'qualify' | 'warp' | 'node' | 'colour' | 'pen' | 'floor'; /** Vue libre autour d'une scène 3D, sans toucher à la caméra du film. */ eye: Cam | null; gizmo: 'move' | 'turn' | 'scale'; loop: boolean
   /** Bord dont on choisit la transition. */ trans: 'in' | 'out' | null
   /** Nœuds de composition choisis, et celui dont la visionneuse montre la sortie. */ gsel: string[]; gview: string | null
   /** Masque en cours d'édition : clip, fx:<id>, grade:<id> ou node:<id>. */ maskAt: string
@@ -34,7 +35,7 @@ export interface UI {
 }
 const p0 = newProject('Sans titre')
 export const useStore = create<UI>(() => ({
-  queue: [], project: p0, file: null, saved: p0, past: [], future: [], playhead: 0, playing: false, selection: [], inOut: null, hover: null, page: 'montage', tab: 'medias', tool: 'select', snap: true, zoom: 4, node: null, fx: null, gsel: [], gview: null, view: 0, compare: null, overlay: 'none', loop: false, trans: null, maskAt: 'clip', jobs: {}, turns: [],
+  queue: [], project: p0, file: null, saved: p0, past: [], future: [], playhead: 0, playing: false, selection: [], inOut: null, hover: null, page: 'montage', tab: 'medias', tool: 'select', snap: true, zoom: 4, node: null, fx: null, gsel: [], gview: null, view: 0, compare: null, overlay: 'none', eye: null, gizmo: 'move', loop: false, trans: null, maskAt: 'clip', jobs: {}, turns: [],
   agent: { id: '', state: 'off', options: [], list: [] }, asks: [], toast: null, settings: { keys: {}, recent: [] }, boot: null, dialog: null, mediaSel: [], voice: { state: 'off', level: 0 }, numbers: false, help: false, rec: null, cams: true, picks: [], finder: { open: false, n: 0 }, library: null,
 }))
 export const get = useStore.getState, set = useStore.setState
@@ -43,7 +44,7 @@ export const useUI = <K extends keyof UI>(...k: K[]): { [Q in K]: UI[Q] } => use
 /** Chaque page retrouve l'onglet qu'on y avait laissé, sinon le sien. */
 const tabOf: Partial<Record<Page, string>> = { effets: 'effets', composition: 'noeud', son: 'mixage', livraison: 'export' }
 /** La vue d'un nœud ne vaut que sur la page Composition, pour le plan où il se trouve. */
-useStore.subscribe((s, o) => { if (s.page !== o.page && o.page === 'composition' && (s.gview || s.view > 1)) set({ gview: null, view: 0 }) })
+useStore.subscribe((s, o) => { if (s.page !== o.page && o.page === 'composition' && (s.gview || s.view > 1)) set({ gview: null, view: 0 }); if (s.eye && !s.gview) set({ eye: null }) })
 useStore.subscribe((s, o) => { if (s.page !== o.page && s.tab === o.tab) { const t = tabOf[s.page] ?? 'medias'; tabOf[o.page] = o.tab; if (t !== s.tab) set({ tab: t }) } })
 export const tlOf = (s: UI = get()): Timeline => active(s.project)
 export const toast = (text: string, bad = false) => set({ toast: { text, bad, at: Date.now() } })
