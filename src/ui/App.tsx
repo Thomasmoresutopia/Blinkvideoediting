@@ -1,3 +1,4 @@
+import { watchAnalysis } from '../app/analysis'
 import { Redo2, Search, Settings2, Undo2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { detectAgents, registerTools, startAgent } from '../agent/session'
@@ -7,6 +8,7 @@ import { attempt, commit, current, dirty, dispatch, finder, get, importPaths, ju
 import { newProject } from '../core/commands'
 import type { Media } from '../core/types'
 import { clipEnd, fpsOf, lastFrame as duration } from '../core/util'
+import { silenceReply } from '../voice/speech'
 import { talk, wakeUp } from '../voice/mic'
 import { Dialogs } from './Dialogs'
 import { Finder } from './Finder'
@@ -25,6 +27,18 @@ const PAGES: [Page, string][] = [['montage', 'Montage'], ['etalonnage', 'Étalon
 let booted = false
 async function boot() {
   if (booted) return; booted = true
+  watchAnalysis()
+  window.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || e.isComposing || e.repeat) return
+    const {voice, settings, agent} = get()
+    if (!voice.speechPending && !(settings.speak && agent.state === 'busy' && !voice.replyMuted)) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    silenceReply()
+  }, true)
+  useStore.subscribe((s, old) => {
+    if (old.settings.speak && !s.settings.speak) silenceReply()
+  })
   native.on.job((j: Job) => { set(s => { const jobs = { ...s.jobs, [j.id]: j }; for (const k of Object.keys(jobs).slice(0, -40)) if (jobs[k].state !== 'run') delete jobs[k]; return { jobs } }) }); native.on.media((id: string, x: Partial<Media>) => updateMedia(id, x)); native.on.notice((t: string) => toast(t, true)); native.on.open((f: string) => attempt(() => open(f)))
   native.on.library((x: any) => set({ library: x })); useStore.subscribe((s, o) => { if (s.playing !== o.playing) call('playing', s.playing).catch(() => {}) })
   native.on.closing(async () => { const s = get(); if (Object.keys(s.project.media).length || Object.keys(tlOf(s).clips).length) await call('project.autosave', s.project, s.file ?? undefined).catch(() => {}); if (s.file && dirty(s)) await call('project.save', s.project, s.file).catch(() => {}); native.closed() })

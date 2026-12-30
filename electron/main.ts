@@ -1,4 +1,4 @@
-import { processGemini, understand } from './gemini'
+import { processGemini, understand, type Part, type Slice } from './gemini'
 import { app, BrowserWindow, dialog, ipcMain, net, powerSaveBlocker, protocol, safeStorage, session, shell, powerMonitor, utilityProcess, type UtilityProcess } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -131,6 +131,22 @@ async function make(k: Need, m: Media) {
   await job(`Préparation de ${m.name}`, async (pr, s) => k === 'son' ? upd(m, { pcm: await F.pcm(m.path) }) : upd(m, { proxy: await F.proxy(m, f => pr(f, 'Copie fluide'), s), status: 'ready' })).promise
 }
 let exporting = 0
+function prioritizePlayback() {
+  worker?.postMessage({geminiHold: playing || exporting > 0})
+}
+
+function geminiBackground(signal: AbortSignal) {
+  function prepare<T>(fn: string, args: object) {
+    signal.throwIfAborted()
+    const result = compute<T>(fn,args,undefined,signal)
+    prioritizePlayback()
+    return result
+  }
+  return {
+    cuts: (media:Media) => prepare<number[]>('geminiCuts',{media}),
+    prepare: (items:Slice[],size:number) => prepare<Part[]>('geminiParts',{items,size})
+  }
+}
 function pump() {
   for (const k of ['apercu', 'son', 'copie'] as const) while (!(exporting && k === 'copie') && live[k] < WIDTH[k] && (k !== 'copie' || !live.apercu && !todo.apercu.size || [...todo.copie].some(i => !known.get(i)?.proxy))) {
     const m = next(k); if (!m) break; live[k]++
@@ -215,13 +231,33 @@ const api: Record<string, (...a: any[]) => any> = {
   'media.url': async (url: string) => { const u = new URL(url); if (!/^https?:$/.test(u.protocol)) throw new Error('Adresse http(s) attendue.'); const r = await net.fetch(url); if (!r.ok) throw new Error(`Téléchargement refusé (${r.status}).`); const ct = r.headers.get('content-type') ?? '', ext = path.extname(u.pathname) || (ct.includes('png') ? '.png' : ct.includes('jpeg') ? '.jpg' : ct.includes('webp') ? '.webp' : ct.includes('mpeg') && ct.includes('audio') ? '.mp3' : ct.includes('wav') ? '.wav' : ct.includes('quicktime') ? '.mov' : '.mp4'), f = path.join(D('telechargements'), (path.basename(u.pathname, ext).replace(/[^\w.-]/g, '_').slice(0, 60) || 'media') + '-' + Date.now().toString(36) + ext); fs.writeFileSync(f, Buffer.from(await r.arrayBuffer())); return importFile(f) },
   /** Médias d'une version gardée qui ne sont plus dans le projet : remis en service. */
   'media.adopt': async (ms: Media[]) => { for (const m of ms) { if (m.comp && !fs.existsSync(m.path)) { m.path = ''; m.status = 'pending'; delete m.rendered; for (const k of ['proxy', 'pcm', 'peaks', 'strip'] as const) delete m[k] } else if (!fs.existsSync(m.path)) m.error = Relink.GONE } await revive(ms.filter(m => m.path)); return ms },
-  'gemini.understand': (id: string, file: string, from: number, to: number, audio: boolean) => {
+  'gemini.saved': async (refs:{id:string;path:string}[]) => {
+    const files = (await fs.promises.readdir(F.cacheDir())).filter(f=>(f.includes('-gem-flash38-v1-') || f.includes('-gem-lite1-')) && f.endsWith('.txt'))
+    const notes = []
+    for (const ref of refs) {
+      const m = known.get(ref.id)
+      if (!m || m.path!==ref.path || !fs.existsSync(m.path)) continue
+      for (const file of files) {
+        const match = file.match(/^[a-f0-9]+-((?:gem-flash38-v1|gem-lite1)-([0-9.]+)-([0-9.]+)-([01]))\.txt$/)
+        if (!match) continue
+        const location = F.cached(m.path,match[1],'.txt')
+        if (path.basename(location)!==file) continue
+        const description = await fs.promises.readFile(location,'utf8').catch(()=>'')
+        if (description) notes.push({media:m.id,from:Number(match[2]),to:Number(match[3]),audio:match[4]==='1',description})
+      }
+    }
+    return notes
+  },
+  'gemini.stopAuto': () => {
+    for(const j of jobs.values()) if(j.state==='run' && j.label==='Analyse automatique Gemini') j.ctl.abort()
+  },
+  'gemini.understand': (id: string, file: string, from: number, to: number, audio: boolean, background=false) => {
     const m = known.get(id)
     if (!m || m.path !== file) throw Error('Source indisponible.')
-    if ([...jobs.values()].some(j => j.label.startsWith('Gemini ·') && j.state === 'run')) throw Error('Gemini est déjà en cours.')
-    return job('Gemini · Compréhension', (_p, signal) => understand(m, from, to, audio, key('gemini'), signal)).promise
+    if ([...jobs.values()].some(j => j.label === 'Gemini · Compréhension' && j.state === 'run')) throw Error('Gemini est déjà en cours.')
+    return job(background?'Analyse automatique Gemini':'Gemini · Compréhension', (_p, signal) => understand(m, from, to, audio, key('gemini'), signal, background)).promise
   },
-  'gemini.run': (refs:{id:string;path:string}[],step:number,sound:boolean,query:string,preview=false) => {
+  'gemini.run': (refs:{id:string;path:string}[],step:number,sound:boolean,query:string,preview=false,detached=false) => {
     const k=key('gemini')
     if (!k || !refs.length) throw Error('Clé ou sélection absente.')
     const ms=refs.map(r=>{
@@ -229,8 +265,14 @@ const api: Record<string, (...a: any[]) => any> = {
       if (!m || m.path!==r.path) throw Error('Source indisponible.')
       return m
     })
-    if ([...jobs.values()].some(j=>j.label.startsWith('Gemini ·') && j.state==='run')) throw Error('Gemini est déjà en cours.')
-    return job(preview?'Gemini · Repérage':query?'Gemini · Recherche':'Gemini · Indexation',(p,s)=>processGemini(ms,step,sound,k,query,p,s,preview)).promise
+    const label = preview ? 'Gemini · Repérage' : query ? 'Gemini · Recherche' : 'Gemini · Indexation'
+    if ([...jobs.values()].some(j => j.label === label && j.state === 'run')) throw Error(label+' déjà en cours.')
+    const task = job(label,(p,s)=>processGemini(ms,step,sound,k,query,p,s,preview,geminiBackground(s)))
+    if (detached && !preview && !query) {
+      task.promise.catch(() => {})
+      return {job:task.id,background:true}
+    }
+    return task.promise
   },
   'media.survey': (id: string, file: string, count: number) => {
     const m = known.get(id)
@@ -283,13 +325,13 @@ const api: Record<string, (...a: any[]) => any> = {
   'library.pick': async () => (await dialog.showOpenDialog(win!, { title: 'Dossier à inclure dans la recherche', properties: ['openDirectory', 'multiSelections'] })).filePaths,
   /** Écoute ou lecture d'un résultat : seulement un fichier de l'index. */
   'library.preview': async (p: string) => { const e = await ask('entry', p); if (!e) throw new Error('Fichier hors de la recherche.'); return allow(e.path) },
-  playing: (on: boolean) => { playing = on; libBusy() },
+  playing: (on: boolean) => { playing = on; prioritizePlayback(); libBusy() },
   'cloud.generate': (model: string, a: any, src: any, label: string) => job(label, async (p, s) => { const f: any = { images: src.images }; if (src.video) f.video = await extract(src.video, src.range, src.min); if (src.mask) f.mask = await extract(src.mask, src.maskRange, src.min); if (src.audio) f.audio = await wav(src.audio, src.audioRange); const files = await cloud.generate(key('fal'), model, a, f, D('creations'), p, s); return Promise.all(files.map(x => importFile(x, { by: 'ai', from: src.from, at: src.range?.from, prompt: a.prompt, model }))) }).promise,
   'frame.save': (png: Uint8Array) => { const f = outFile('image', '.png'); fs.writeFileSync(f, png); return f },
   'voice.state': async () => voice('has', {}), 'voice.ears': () => warm('ears', 'Écoute de vos ordres'), 'voice.mouth': () => warm('mouth', 'Voix de Contrechamp'), 'voice.do': (fn: string, a: any) => { if (!['open', 'hold', 'loud', 'drop', 'words', 'say'].includes(fn)) throw new Error('refusé'); return voice(fn, a) }, 'voice.lang': async () => { if (vox) await voice('lang', { lang: settings.language, size: await size() }) },
   'files.browse': browse, 'project.place': place,
   dictate: async (pcm: Float32Array) => compute('dictate', { pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength), size: await size(), language: settings.language || undefined }), 'speech.warm': async () => { const s = await size(); return job('Reconnaissance vocale', p => compute('warm', { size: s }, p)).promise },
-  'export.start': (p: Project, o: ExportOpts, l: Record<string, string>) => { const tl = p.timelines[o.timeline], gone = new Set(Object.values(tl.clips).filter(c => c.media && c.on !== false && c.start < (o.to ?? Infinity) && c.start + c.dur > (o.from ?? 0)).map(c => p.media[c.media!]).filter(m => m && !fs.existsSync(m.path)).map(m => m.name)); if (gone.size) throw new Error(`${gone.size > 1 ? `${gone.size} rushes du film sont introuvables` : 'Un rush du film est introuvable'} : ${[...gone].slice(0, 4).join(', ')}${gone.size > 4 ? ` et ${gone.size - 4} autre${gone.size > 5 ? 's' : ''}` : ''}. Reliez-les depuis l’onglet Médias avant d’exporter.`); const j = runExport(p, o, l); exporting++; F.hold(true); return j.promise.finally(() => { if (!--exporting) { F.hold(false); pump() } }) },
+  'export.start': (p: Project, o: ExportOpts, l: Record<string, string>) => { const tl = p.timelines[o.timeline], gone = new Set(Object.values(tl.clips).filter(c => c.media && c.on !== false && c.start < (o.to ?? Infinity) && c.start + c.dur > (o.from ?? 0)).map(c => p.media[c.media!]).filter(m => m && !fs.existsSync(m.path)).map(m => m.name)); if (gone.size) throw new Error(`${gone.size > 1 ? `${gone.size} rushes du film sont introuvables` : 'Un rush du film est introuvable'} : ${[...gone].slice(0, 4).join(', ')}${gone.size > 4 ? ` et ${gone.size - 4} autre${gone.size > 5 ? 's' : ''}` : ''}. Reliez-les depuis l’onglet Médias avant d’exporter.`); const j = runExport(p, o, l); exporting++; prioritizePlayback(); F.hold(true); return j.promise.finally(() => { if (!--exporting) { prioritizePlayback(); F.hold(false); pump() } }) },
   /** Une seule image, calculée comme à l'export depuis les rushes d'origine. */
   'export.frame': async (p: Project, timeline: string, f: number, l: Record<string, string>) => { const d = fs.mkdtempSync(path.join(F.cacheDir(), 'image-')); try { await runExport(p, { timeline, format: 'png', out: path.join(d, 'i.png'), from: f, to: f + 1, loudness: null } as ExportOpts, l).promise; return new Uint8Array(fs.readFileSync(path.join(d, 'i', `${String(f).padStart(6, '0')}.png`))) } finally { fs.rmSync(d, { recursive: true, force: true }) } },
   'loudness.file': (f: string) => F.loudnessOf(f),

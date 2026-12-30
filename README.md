@@ -2,7 +2,17 @@
 
 Montage, étalonnage et effets visuels pilotés à la voix par l'agent IA de votre choix. Application de bureau, projets et rushes sur votre machine.
 
-## Version 1.9.3 · Recherche Gemini
+## Version 1.9.9 · Analyse à l’import et montage
+
+Dans **Montage → Médias → Gemini**, enregistrez la clé, cochez **Inclure le son et les fichiers audio** pour traiter aussi les dialogues et les sons séparés puis activez **Analyser automatiquement les médias du projet**. L’autorisation s’applique aux vidéos présentes et futures du projet sur cette machine. Pour changer le traitement du son, désactivez puis réactivez l’analyse avec le réglage voulu. Google peut facturer les traitements.
+
+Les images sont envoyées en JPEG, les fichiers audio autorisés en MP3 mono. Les vidéos passent une à une dans Gemini 3.5 Flash-Lite par tranches de trois minutes maximum, à une image toutes les deux secondes. Les extraits de 15 s ou moins gardent une image par seconde. Le son autorisé reste continu. Les réponses automatiques sont limitées à 1 024 tokens par extrait. La recherche par mots-clés dans les fiches est locale. La demande de montage inclut au maximum quatre extraits de description de 220 caractères chacun. L’agent peut demander davantage de détails avec video_notes. Les repères des fiches partent du début de chaque extrait. Les descriptions sont mises en cache et disponibles à l’agent. Les actions brèves et les détails visuels demandent une vérification ciblée. Le bouton **Monter avec l’agent** demande un montage à partir de la fiche. Pour une sélection plus large, demandez par exemple « Monte les meilleures réactions dans l’ordre chronologique ». L’agent peut consulter les fiches avec `video_notes`, contrôler l’analyse automatique avec `auto_video` et placer les extraits avec `add_clips`.
+
+## Version 1.9.5 · Recherche Gemini
+
+L’indexation se poursuit en arrière-plan, par lots de huit extraits maximum. Sur Linux, la lecture et l’export suspendent l’extraction Gemini. Les envois déjà engagés peuvent se terminer. Vous pouvez chercher dans les passages déjà traités ou arrêter le travail et le reprendre avec les mêmes réglages.
+
+Avec l’agent, essayez « Indexe les vidéos sélectionnées en arrière-plan ». L’outil `video_index` permet de démarrer, suivre et arrêter cette tâche. `search_video` interroge les passages prêts et `understand_video` décrit un extrait.
 
 Dans **Montage → Médias**, sélectionnez les rushes et ouvrez **Recherche Gemini**. Sans sélection, la liste filtrée est utilisée. Créez une clé API sur https://aistudio.google.com/apikey et collez-la dans le champ dédié. Elle est conservée dans le trousseau lorsque disponible, sinon pour la session. Le bouton **Retirer la clé** la supprime de l’application.
 
