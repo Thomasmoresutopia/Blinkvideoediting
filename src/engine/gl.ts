@@ -12,6 +12,7 @@ export class GL {
   private live = new Set<Tex>()
   private cur!: { p: WebGLProgram; u: Map<string, WebGLUniformLocation | null> }
   private unit = 0
+  private tri: WebGLBuffer
   private bound: unknown[] = []; private none?: WebGLTexture
   maxTex: number
   /** Textures entières normalisées sur 16 bits, quand la carte sait y dessiner. */
@@ -25,7 +26,7 @@ export class GL {
     if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) throw new Error('La carte graphique ne gère pas le rendu flottant.')
     gl.getExtension('OES_texture_float_linear')
     this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE)
-    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b)
+    const b = this.tri = gl.createBuffer()!; gl.bindBuffer(gl.ARRAY_BUFFER, b)
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
     const x = this.n16 = gl.getExtension('EXT_texture_norm16')
@@ -69,6 +70,8 @@ export class GL {
   /** Rend une texture gardée par `keep` à la réserve. */
   adopt(t: Tex) { this.live.add(t); this.free(t) }
   drop(t: Tex) { this.gl.deleteTexture(t.t); if (t.fbo) this.gl.deleteFramebuffer(t.fbo) }
+  /** Un autre moteur vient de dessiner dans ce contexte : on oublie ce qu'on croyait posé, et on repose le triangle plein écran. */
+  forget() { const gl = this.gl; this.bound = []; gl.bindVertexArray(null); gl.bindBuffer(gl.ARRAY_BUFFER, this.tri); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); for (let i = 0; i < 16; i++) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, null) } }
   use(frag: string) { this.cur = this.compile(frag); this.gl.useProgram(this.cur.p); this.unit = 0; return this }
   loc(n: string) { let l = this.cur.u.get(n); if (l === undefined) { l = this.gl.getUniformLocation(this.cur.p, n); this.cur.u.set(n, l) } return l }
   f(n: string, ...v: number[]) { const l = this.loc(n), gl = this.gl; if (l) v.length === 1 ? gl.uniform1f(l, v[0]) : v.length === 2 ? gl.uniform2f(l, v[0], v[1]) : v.length === 3 ? gl.uniform3f(l, v[0], v[1], v[2]) : gl.uniform4f(l, v[0], v[1], v[2], v[3]); return this }

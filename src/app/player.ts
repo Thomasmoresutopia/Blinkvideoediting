@@ -8,6 +8,7 @@ import { allGrades } from '../core/grades'
 import { parseCube, type Lut } from '../engine/curves'
 import type { Tex } from '../engine/gl'
 import { Renderer, type Frame, type Need, type RenderOpts } from '../engine/renderer'
+import { modelOf, needModels } from './models3d'
 import { call, url } from './native'
 import { current, get, seeks, set, toast, useStore } from './store'
 
@@ -45,7 +46,7 @@ class Stream {
 interface Slot { tex: WebGLTexture; w: number; h: number; stacked?: boolean; bytes: number; used: number }
 
 const LUTS = new Map<string, Lut | null>()
-export async function needLuts(p: Project) { const paths = new Set<string>(); for (const t of Object.values(p.timelines)) for (const g of allGrades(t)) for (const n of g?.nodes ?? []) if (n.lut) paths.add(n.lut.path); for (const l of p.looks) for (const n of l.grade.nodes) if (n.lut) paths.add(n.lut.path); for (const f of paths) if (!LUTS.has(f)) { LUTS.set(f, null); try { LUTS.set(f, parseCube(await call('lut.read', f))) } catch (e: any) { toast(`LUT : ${e.message}`, true) } } return paths }
+export async function needLuts(p: Project) { const paths = new Set<string>(); for (const t of Object.values(p.timelines)) for (const g of allGrades(t)) for (const n of g?.nodes ?? []) if (n.lut) paths.add(n.lut.path); for (const l of p.looks) for (const n of l.grade.nodes) if (n.lut) paths.add(n.lut.path); for (const f of paths) if (!LUTS.has(f)) { LUTS.set(f, null); try { LUTS.set(f, parseCube(await call('lut.read', f))) } catch (e: any) { toast(`LUT : ${e.message}`, true) } } for (const id of await needModels(p)) paths.add(id); return paths }
 
 /** Seule la préparation des rushes a avancé : ni le montage ni les réglages d'image n'ont bougé. */
 const sameFilm = (a: Project, b: Project) => a.timelines === b.timelines && a.active === b.active && a.mattes === b.mattes && a.trackers === b.trackers && a.shaders === b.shaders && a.looks === b.looks && Object.keys(b.media).every(k => { const x = a.media[k], y = b.media[k]; return x === y || x && x.space === y.space && x.duration === y.duration && x.path === y.path })
@@ -55,7 +56,7 @@ export class Player {
   size = { w: 960, h: 540 }; dropped = 0; shown = 0; onFrame = new Set<(f: number) => void>(); private raf = 0; private pending = 0; private drawing = false; private again = false; level = [0, 0]
   audio = new Sound()
   constructor(canvas: HTMLCanvasElement) {
-    this.canvas = canvas; this.R = new Renderer(canvas); this.R.loadLut = p => LUTS.get(p) ?? undefined
+    this.canvas = canvas; this.R = new Renderer(canvas); this.R.loadLut = p => LUTS.get(p) ?? undefined; this.R.loadModel = modelOf
     let prev = get(); useStore.subscribe(s => {
       const o = prev; prev = s
       if (s.project !== o.project) { if (sameFilm(s.project, o.project)) { if (this.last && this.R.needs(s.project, active(s.project), Math.min(s.playhead, Math.max(0, duration(active(s.project)) - 1))).some(n => n.kind === 'media' && s.project.media[n.id]?.proxy !== o.project.media[n.id]?.proxy)) this.draw() } else { needLuts(s.project).then(p => { if (p.size) this.draw() }); if (s.playing) this.audio.restart(); this.draw() } }

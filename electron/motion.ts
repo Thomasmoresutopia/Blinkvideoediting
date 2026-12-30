@@ -75,6 +75,15 @@ async function local(files: Record<string, string>, dir: string, notes: string[]
 
 // ——— Projet complet en un seul fichier
 /** Rassemble le projet et tous ses fichiers. Les copies fluides ne suivent pas : elles se refont. */
+export const MODEL = /\.(glb|gltf|fbx|obj|stl|ply|usdz|usda|usdc|usd)$/i
+/** Fichiers dont un modèle a besoin à côté de lui : tampons, matières, textures. */
+export function kin(file: string): string[] {
+  const d = path.dirname(file), has = (l: string[]) => [...new Set(l.map(x => { let r = x.trim().replace(/\\/g, '/'); try { r = decodeURIComponent(r) } catch { /* déjà en clair */ } return path.resolve(d, /^([a-z]:|\/)/i.test(r) ? path.posix.basename(r) : r) }))].filter(f => f.startsWith(d + path.sep) && fs.existsSync(f) && fs.statSync(f).isFile())
+  if (/\.gltf$/i.test(file)) { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return has([...(j.buffers ?? []), ...(j.images ?? [])].map((x: any) => x.uri).filter((u: any) => typeof u === 'string' && !/^(data|https?):/.test(u))) } catch { return [] } }
+  if (/\.obj$/i.test(file)) { const fd = fs.openSync(file, 'r'), b = Buffer.alloc(65536), n = fs.readSync(fd, b, 0, b.length, 0); fs.closeSync(fd); const m = has([...b.toString('utf8', 0, n).matchAll(/^mtllib\s+(.+)$/gm)].map(x => x[1])); return [...m, ...m.flatMap(f => has([...fs.readFileSync(f, 'utf8').matchAll(/^\s*(?:map_\w+|bump|disp|norm|refl)\s+(?:-\w+\s+[\d. -]+)*(.+)$/gmi)].map(x => x[1])))] }
+  if (/\.fbx$/i.test(file)) { const s = fs.readFileSync(file).toString('latin1'); return has([...new Set([...s.matchAll(/([\w .()\-]+\.(?:png|jpe?g|tga|bmp|tiff?|webp))/gi)].map(x => x[1].trim()))].slice(0, 400)) }
+  return []
+}
 export function pack(p: Project, out: string, used: Set<string> | null, onP: (f: number, m?: string) => void, signal: AbortSignal): Promise<{ file: string; size: number; missing: string[] }> {
   const q: Project = structuredClone(p), z = new yazl.ZipFile(), names = new Map<string, string>(), missing: string[] = []; let total = 0
   const add = (file: string | undefined, sub: string): string | undefined => { if (!file) return; if (names.has(file)) return names.get(file); if (!fs.existsSync(file)) { missing.push(path.basename(file)); return } let n = `${sub}/${path.basename(file).normalize('NFC').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')}`; const x = path.posix.extname(n); for (let k = 2; [...names.values()].some(v => v.toLowerCase() === n.toLowerCase()); k++) n = `${sub}/${path.basename(file, x).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')}-${k}${x}`; names.set(file, n); total += fs.statSync(file).size; z.addFile(file, n, { compress: TEXT.test(n) }); return n }
@@ -85,6 +94,7 @@ export function pack(p: Project, out: string, used: Set<string> | null, onP: (f:
   }
   for (const m of Object.values(q.mattes)) m.path = add(m.path, 'mattes') ?? m.path; if (q.brand) { q.brand.logo = add(q.brand.logo, 'marque'); for (const f of q.brand.faces ?? []) f.path = add(f.path, 'marque') ?? f.path }
   for (const t of Object.values(q.timelines)) for (const g of [t.grade, ...Object.values(t.clips).map(c => c.grade)]) for (const n of g?.nodes ?? []) if (n.lut) n.lut.path = add(n.lut.path, 'lut') ?? n.lut.path
+  for (const m of Object.values(q.models ?? {})) { if (!fs.existsSync(m.path)) { missing.push(path.basename(m.path)); continue } const d = path.dirname(m.path), n = `modeles/${m.id.replace(/\W/g, '')}`; for (const f of [m.path, ...kin(m.path)]) { const t = `${n}/${path.relative(d, f).replace(/\\/g, '/')}`; if (t.includes('..') || [...names.values()].includes(t)) continue; names.set(`${m.id}:${f}`, t); total += fs.statSync(f).size; z.addFile(f, t) } m.path = `${n}/${path.basename(m.path)}` }
   z.addBuffer(Buffer.from(JSON.stringify({ format: 'contrechamp.archive', version: 1, name: p.name })), 'archive.json'); z.addBuffer(Buffer.from(JSON.stringify(q)), 'projet.contrechamp'); const tmp = out + '.part', w = fs.createWriteStream(tmp)
   return new Promise((ok, no) => { let n = 0; const stop = (e: Error) => { w.destroy(); fs.rmSync(tmp, { force: true }); no(e) }; signal.addEventListener('abort', () => stop(new Error('Annulé')), { once: true }); z.on('error', (e: any) => stop(e)); w.on('error', stop); z.outputStream.on('data', (b: Buffer) => { n += b.length; onP(total ? Math.min(0.99, n / total) : 0.5, `${Math.round(n / 1e6)} Mo`) }); w.on('close', () => { if (signal.aborted) return; fs.renameSync(tmp, out); ok({ file: out, size: fs.statSync(out).size, missing }) }); z.outputStream.pipe(w); z.end() })
 }
@@ -93,7 +103,7 @@ export async function unpack(zip: string, into: string): Promise<string> {
   const name = path.basename(zip).replace(/(\.contrechamp)?\.zip$/i, ''); let dir = path.join(into, name); for (let k = 2; fs.existsSync(dir); k++) dir = path.join(into, `${name} ${k}`); fs.mkdirSync(dir, { recursive: true })
   try {
     const l = await unzip(zip, dir); if (!l.includes('projet.contrechamp')) throw new Error('Cette archive ne contient pas de projet Contrechamp.'); const f = path.join(dir, 'projet.contrechamp'), p: Project = JSON.parse(fs.readFileSync(f, 'utf8')), abs = (x?: string) => x && !path.isAbsolute(x) && !/^[a-z]:[\\/]/i.test(x) ? safe(dir, x) : x
-    for (const m of Object.values(p.media)) { m.path = abs(m.path) ?? ''; if (m.comp?.dir) m.comp.dir = abs(m.comp.dir) } for (const m of Object.values(p.mattes)) m.path = abs(m.path)!; if (p.brand) { p.brand.logo = abs(p.brand.logo); for (const x of p.brand.faces ?? []) x.path = abs(x.path)! } for (const t of Object.values(p.timelines)) for (const g of [t.grade, ...Object.values(t.clips).map(c => c.grade)]) for (const n of g?.nodes ?? []) if (n.lut) n.lut.path = abs(n.lut.path)!
+    for (const m of Object.values(p.media)) { m.path = abs(m.path) ?? ''; if (m.comp?.dir) m.comp.dir = abs(m.comp.dir) } for (const m of [...Object.values(p.mattes), ...Object.values(p.models ?? {})]) m.path = abs(m.path)!; if (p.brand) { p.brand.logo = abs(p.brand.logo); for (const x of p.brand.faces ?? []) x.path = abs(x.path)! } for (const t of Object.values(p.timelines)) for (const g of [t.grade, ...Object.values(t.clips).map(c => c.grade)]) for (const n of g?.nodes ?? []) if (n.lut) n.lut.path = abs(n.lut.path)!
     const to = path.join(dir, `${name}.contrechamp`); fs.writeFileSync(to, JSON.stringify(p)); fs.rmSync(f); fs.rmSync(path.join(dir, 'archive.json'), { force: true }); return to
   } catch (e) { fs.rmSync(dir, { recursive: true, force: true }); throw e }
 }

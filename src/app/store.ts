@@ -1,3 +1,4 @@
+import type { Imported } from './models3d'
 import { mediaIn } from '../core/nest'
 import type { Draft } from '../core/script'
 // État de l'application. Le projet vit ici ; toute modification passe par `dispatch`, quel que soit son auteur.
@@ -132,14 +133,16 @@ export async function saveAs(name?: string, folder?: string) {
 export async function fresh(name?: string) { const s = get(); if (dirty(s) && (Object.keys(s.project.media).length || Object.keys(tlOf(s).clips).length)) await saveAs(); load({ project: newProject(name ?? 'Sans titre'), file: null }); if (name) await saveAs(name); return get().file }
 export async function open(f?: string) { f ??= await call('dialog.open'); if (f) load(await call('project.open', f)) }
 /** Importe des fichiers ou des dossiers. Les médias apparaissent par paquets, sans attendre la fin d'un gros dossier. */
-export async function importPaths(paths: string[]): Promise<{ media: Media[]; errors: string[] }> {
-  const files = await call<string[]>('media.expand', paths), have = new Map(Object.values(get().project.media).map(m => [m.seq?.files ?? m.path, m])), fresh = files.filter(f => !have.has(f)), done = new Map<string, Media>(), errors: string[] = []
+export async function importPaths(all: string[]): Promise<{ media: Media[]; errors: string[]; models: Imported[] }> {
+  const three = all.filter(f => /\.(glb|gltf|fbx|obj|stl|ply|usdz|usda|usdc|usd)$/i.test(f)), solid = three.length ? await (await import('./models3d')).importModels(three) : { models: [], errors: [] }, paths = all.filter(f => !three.includes(f))
+  if (!paths.length) { if (solid.errors.length) toast(solid.errors[0], true); return { media: [], ...solid } }
+  const files = await call<string[]>('media.expand', paths), have = new Map(Object.values(get().project.media).map(m => [m.seq?.files ?? m.path, m])), fresh = files.filter(f => !have.has(f)), done = new Map<string, Media>(), errors: string[] = [...solid.errors]
   for (let i = 0; i < fresh.length; i += 24) {
     const ms: Media[] = []; for (const m of await call<any[]>('media.import', fresh.slice(i, i + 24), +fpsOf(tlOf()).toFixed(3))) if (m.error && !m.id) errors.push(`${m.path?.split(/[\\/]/).pop()} : ${m.error}`); else ms.push(m)
     const s = get(), v = ms.find(m => m.kind === 'video'), empty = !Object.values(s.project.media).some(m => m.kind === 'video') && !Object.keys(tlOf(s).clips).length
     if (ms.length) { addMedias(ms); for (const m of ms) done.set(m.seq?.files ?? m.path, m) } if (empty && v) adopt(v); if (fresh.length > 48) toast(`${Math.min(i + 24, fresh.length)} fichiers importés sur ${fresh.length}`)
   }
-  if (errors.length) toast(errors.length > 1 ? `${errors.length} fichiers refusés. ${errors[0]}` : errors[0], true); return { media: files.flatMap(f => done.get(f) ?? have.get(f) ?? []), errors }
+  if (errors.length) toast(errors.length > 1 ? `${errors.length} fichiers refusés. ${errors[0]}` : errors[0], true); return { media: files.flatMap(f => done.get(f) ?? have.get(f) ?? []), errors, models: solid.models }
 }
 /** Un résultat de recherche, avec le passage trouvé s'il y en a un. */
 export interface Pick { path: string; in?: number; duration?: number }

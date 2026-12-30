@@ -1,5 +1,6 @@
 // Modèle de projet : la seule source de vérité, partagée par l'interface, l'agent et le rendu.
 import type { Brand, Comp } from '../comp/types'
+import type { Solve } from '../engine/space'
 
 export type Ease = 'linear' | 'in' | 'out' | 'inout' | 'hold' | [number, number, number, number]
 export interface Key<T> { t: number; v: T; e?: Ease }
@@ -257,15 +258,20 @@ export interface Timeline {
 export interface Matte { id: string; media: string; label: string; kind: 'object' | 'depth'; path: string; from: number; to: number; fps: number; width: number; height: number }
 export interface Tracker { id: string; media: string; label: string; from: number; fps: number; /** Homographies 3×3 (coordonnées normalisées) de l'image de référence vers chaque image. */ m: number[][]; ref: number; quality: number }
 export interface CustomShader { id: string; label: string; kind: 'effect' | 'generator' | 'transition'; glsl: string; params: ParamDef[]; doc?: string }
-export interface ParamDef { id: string; label: string; type: 'float' | 'color' | 'bool' | 'enum' | 'point' | 'angle' | 'text' | 'media' | 'matte' | 'tracker'; min?: number; max?: number; def: any; opts?: string[]; unit?: string }
+export interface ParamDef { id: string; label: string; type: 'float' | 'color' | 'bool' | 'enum' | 'point' | 'vec' | 'angle' | 'text' | 'media' | 'matte' | 'tracker' | 'model' | 'solve'; min?: number; max?: number; def: any; opts?: string[]; unit?: string }
 export interface Look { id: string; name: string; grade: Grade }
 
+/** Objet 3D importé. `path` : le fichier d'origine, lu tel quel. */
+export interface Model3D { id: string; name: string; path: string; /** Animations du fichier : nom et durée. */ anims: { name: string; s: number }[]; tris: number; size: [number, number, number]; cams?: number }
 export interface Still { id: string; name: string; clip: Clip; /** Image dans le plan. */ f: number; width: number; height: number }
 export interface Project {
   v: 1
   id: string
   name: string
   media: Record<string, Media>
+  /** Objets 3D importés, et caméras retrouvées à partir d'un plan filmé. */
+  models?: Record<string, Model3D>
+  solves?: Record<string, Solve>
   timelines: Record<string, Timeline>
   active: string
   mattes: Record<string, Matte>

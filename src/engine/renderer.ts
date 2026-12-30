@@ -9,14 +9,16 @@ import { effectDef, type EffectDef } from './effects'
 import type { Pass } from './define'
 import { eased, transitionDef, type TransitionDef } from './transitions'
 import { GL, type Tex } from './gl'
+import type { Cam } from './space'
 import * as SH from './shaders'
+import { Scene3D, type ModelLoader } from './scene3d'
 import { drawCredits, drawTitle } from './title'
 import { exprGlsl, nodeDef } from './nodes'
 import { GraphRun, Memo, nodeSource, usesBelow, zoomOf, type Ctx } from './graph'
 
 export interface Frame { tex: WebGLTexture; w: number; h: number; stacked?: boolean; premul?: boolean; /** Image voisine, en attendant la bonne : rien de ce qu'elle donne n'est gardé en mémoire. */ stand?: boolean }
 export interface Need { key: string; kind: 'media' | 'matte'; id: string; t: number }
-export interface RenderOpts { scale?: number; /** Rend les plans bruts, sans étalonnage. */ noGrade?: boolean; noFx?: boolean; /** Lumière de scène telle quelle, sans mise en image ni étalonnage ni effets : ce que voient les premiers effets. */ raw?: boolean; /** Montre la sortie d'un nœud de composition au lieu du montage. */ node?: { clip: string; id: string }; /** Relève les couleurs qui arrivent à un nœud d'étalonnage, en points du plan. */ tap?: { clip: string; node: string; pts: number[][]; out: number[][] }; only?: string; hide?: string[]; skipSubtitles?: boolean }
+export interface RenderOpts { scale?: number; /** Rend les plans bruts, sans étalonnage. */ noGrade?: boolean; noFx?: boolean; /** Lumière de scène telle quelle, sans mise en image ni étalonnage ni effets : ce que voient les premiers effets. */ raw?: boolean; /** Montre la sortie d'un nœud de composition au lieu du montage. */ node?: { clip: string; id: string }; /** Autre point de vue sur la scène 3D de ce nœud. */ eye?: Cam; /** Relève les couleurs qui arrivent à un nœud d'étalonnage, en points du plan. */ tap?: { clip: string; node: string; pts: number[][]; out: number[][] }; only?: string; hide?: string[]; skipSubtitles?: boolean }
 export type LutLoader = (path: string) => Lut | undefined
 
 const I3 = [1, 0, 0, 0, 1, 0, 0, 0, 1]
@@ -27,7 +29,7 @@ const T = (x: number, y: number) => [1, 0, x, 0, 1, y, 0, 0, 1]
 const S = (x: number, y: number) => [x, 0, 0, 0, y, 0, 0, 0, 1]
 const linAp1 = (() => { const M = gamutMatrix('rec709', 'ap1'); return (h: string) => { const c = rgb(h).map(v => v ** 2.4); return [0, 1, 2].map(i => M[i * 3] * c[0] + M[i * 3 + 1] * c[1] + M[i * 3 + 2] * c[2]) } })()
 
-export const paramUniform = (p: ParamDef) => `uniform ${p.type === 'color' ? 'vec3' : p.type === 'point' ? 'vec2' : p.type === 'bool' ? 'bool' : p.type === 'enum' ? 'int' : 'float'} p_${p.id};\n`
+export const paramUniform = (p: ParamDef) => `uniform ${p.type === 'color' ? 'vec3' : p.type === 'point' ? 'vec2' : p.type === 'vec' ? 'vec3' : p.type === 'bool' ? 'bool' : p.type === 'enum' ? 'int' : 'float'} p_${p.id};\n`
 export const effectSource = (params: ParamDef[], glsl: string) => SH.FX_HEAD + params.map(paramUniform).join('') + glsl
 export const transitionSource = (params: ParamDef[], glsl: string) => SH.TR_HEAD + params.map(paramUniform).join('') + glsl
 
@@ -59,6 +61,12 @@ export class Renderer {
   memo = new Memo(this)
   private tick = 0
   loadLut: LutLoader = () => undefined
+  /** Rendu des scènes 3D, préparé la première fois qu'un graphe en contient une. */
+  private stage?: Scene3D
+  loadModel: ModelLoader = () => undefined
+  get space() { if (!this.stage) { this.stage = new Scene3D(this.gl); this.stage.loadModel = id => this.loadModel(id) } return this.stage }
+  /** Dernière scène rendue, s'il y en a une : la visionneuse y accroche ses poignées. */
+  get stage3d() { return this.stage?.last }
   linear = linAp1
   constructor(canvas: HTMLCanvasElement | OffscreenCanvas) { this.gl = new GL(canvas); this.canvas2d = new OffscreenCanvas(8, 8) }
 
@@ -301,7 +309,7 @@ export class Renderer {
   setParams(defs: ParamDef[], params: Record<string, any>, t: number) {
     for (const d of defs) {
       const v = at(params[d.id], t, d.def), n = 'p_' + d.id
-      if (d.type === 'color') this.gl.f(n, ...(linAp1(String(v)))); else if (d.type === 'point') this.gl.f(n, +v[0], +v[1])
+      if (d.type === 'color') this.gl.f(n, ...(linAp1(String(v)))); else if (d.type === 'point') this.gl.f(n, +v[0], +v[1]); else if (d.type === 'vec') this.gl.f(n, +v[0], +v[1], +v[2])
       else if (d.type === 'bool') this.gl.i(n, v ? 1 : 0); else if (d.type === 'enum') this.gl.i(n, Math.max(0, (d.opts ?? []).indexOf(v))); else if (d.type === 'float' || d.type === 'angle') this.gl.f(n, +v)
     }
   }
@@ -376,7 +384,7 @@ export class Renderer {
     } else if (c.kind === 'title') base = q => this.title(tl, c, alive(c.title!.text) ? { ...c.title!, text: fillIn(p, tl, q, c.title!.text) } : c.title!, W, H, q - c.start)
     else if (c.kind === 'generator') base = q => { const z = g.clear(g.tex(W, H)), r = this.effect(p, tl, c, { type: c.gen!.type, params: c.gen!.params }, z, q, frames); if (r !== z) g.free(z); return r }
     else base = () => g.use(SH.MIX_MASK).s('uA', below).s('uB', below).f('uK', 1).i('uHas', 0).draw(g.tex(W, H))
-    if (gr) { const node = o.node?.clip === c.id ? o.node.id : undefined; src = new GraphRun(this, { ...this.graphCtx(p, tl, c), w, h, frames, plan: base, below }, c.graph!).render(f, node) }
+    if (gr) { const node = o.node?.clip === c.id ? o.node.id : undefined; src = new GraphRun(this, { ...this.graphCtx(p, tl, c), w, h, frames, plan: base, below, eye: node ? o.eye : undefined }, c.graph!).render(f, node) }
     else src = base(f)!
     const step = (n: Tex) => { if (n !== src) { g.free(src); src = n } }
     const fx = o.noFx || o.raw ? [] : (c.fx ?? []).filter(e => e.on), stage = (e: Effect) => this.def(p, e.type)?.stage ?? 'post'

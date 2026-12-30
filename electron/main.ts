@@ -76,7 +76,7 @@ const warm = (k: 'ears' | 'mouth', label: string) => warming[k] ??= job(label, p
 const places = () => { const l = (['desktop', 'documents', 'downloads', 'videos', 'music', 'pictures'] as const).map(k => { try { return app.getPath(k) } catch { return '' } }), d = process.platform === 'win32' ? [...'CDEFGHIJKLMNOPQRSTUVWXYZ'].map(c => c + ':\\') : process.platform === 'darwin' ? ['/Volumes'] : ['/media', '/mnt', path.join('/media', os.userInfo().username)]; return [...new Set([os.homedir(), ...l, ...d])].filter(x => x && fs.existsSync(x)) }
 function browse(dir?: string) {
   if (!dir) return { places: places() }; const d = path.resolve(dir.replace(/^~(?=$|[\\/])/, os.homedir())), all = fs.readdirSync(d, { withFileTypes: true }).filter(e => !e.name.startsWith('.') && !e.name.startsWith('$')).sort((a, b) => a.name.localeCompare(b.name, 'fr', { numeric: true })), size = (n: string) => { try { return fs.statSync(path.join(d, n)).size } catch { return 0 } }
-  return { folder: d, parent: path.dirname(d), folders: all.filter(e => e.isDirectory()).map(e => e.name).slice(0, 300), files: all.filter(e => e.isFile() && (EXT.test(e.name) || /\.(contrechamp|zip|cube|srt|edl|xml|fcpxml|otio|aaf)$/i.test(e.name))).slice(0, 500).map(e => ({ name: e.name, mb: +(size(e.name) / 1e6).toFixed(1) })), other: all.filter(e => e.isFile()).length }
+  return { folder: d, parent: path.dirname(d), folders: all.filter(e => e.isDirectory()).map(e => e.name).slice(0, 300), files: all.filter(e => e.isFile() && (EXT.test(e.name) || /\.(contrechamp|zip|cube|srt|edl|xml|fcpxml|otio|aaf|glb|gltf|fbx|obj|stl|ply|usdz)$/i.test(e.name))).slice(0, 500).map(e => ({ name: e.name, mb: +(size(e.name) / 1e6).toFixed(1) })), other: all.filter(e => e.isFile()).length }
 }
 /** Emplacement d'un projet nommé à la voix, sans fenêtre à remplir : Documents/Contrechamp. */
 function place(name: string, dir?: string) { const d = dir ? path.resolve(dir.replace(/^~(?=$|[\\/])/, os.homedir())) : path.join(app.getPath('documents'), 'Contrechamp'), n = name.replace(/\.contrechamp$/i, '').replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 80) || 'Mon film'; fs.mkdirSync(d, { recursive: true }); for (let i = 1; ; i++) { const f = path.join(d, `${n}${i > 1 ? ' ' + i : ''}.contrechamp`); if (!fs.existsSync(f)) return f } }
@@ -98,7 +98,9 @@ const setLibrary = async (x: Partial<Settings['library']>) => { const c = settin
 
 // ——— Accès aux fichiers : l'interface ne peut lire que les médias du projet et le cache
 const allowed = new Set<string>(); const allow = (p?: string) => { if (p) allowed.add(path.resolve(p)); return p }
-const mayRead = (p: string) => { const r = path.resolve(p); return allowed.has(r) || r.startsWith(path.resolve(F.cacheDir()) + path.sep) || r.startsWith(path.join(app.getPath('userData'), 'recherche', 'vignettes') + path.sep) }
+/** Dossiers des modèles 3D du projet : leurs textures et leurs tampons se lisent à côté d'eux, et rien d'autre. */
+const besides = new Set<string>(), KIN = /\.(bin|mtl|png|jpe?g|webp|tga|bmp|gif|tiff?)$/i
+const mayRead = (p: string) => { const r = path.resolve(p); return allowed.has(r) || KIN.test(r) && [...besides].some(d => r.startsWith(d + path.sep)) || r.startsWith(path.resolve(F.cacheDir()) + path.sep) || r.startsWith(path.join(app.getPath('userData'), 'recherche', 'vignettes') + path.sep) }
 const TYPES: Record<string, string> = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.avif': 'image/avif', '.bmp': 'image/bmp', '.mp3': 'audio/mpeg' }
 function serve(q: Request): Response { const f = decodeURIComponent(new URL(q.url).pathname.slice(1)); return mayRead(f) ? pieces(f, q, TYPES[path.extname(f).toLowerCase()] ?? 'application/octet-stream') : new Response('Accès refusé', { status: 403 }) }
 /** Un fichier du disque, en entier ou par morceaux. */
@@ -202,7 +204,9 @@ async function openProject(f: string) {
   const dir = path.dirname(f), lost = Object.values(p.media).filter(m => m.path && !fs.existsSync(m.path)), back = Relink.near(lost, [dir, path.dirname(dir)]), missing: string[] = []
   for (const m of lost) { const x = back.get(m.id); if (x) moved(m, x); else { missing.push(m.path); m.error = Relink.GONE } }
   used = []; await revive(Object.values(p.media).filter(m => m.path))
-  for (const x of Object.values(p.mattes)) allow(x.path); allow(p.brand?.logo); return { project: p, file: f, missing }
+  for (const x of Object.values(p.mattes)) allow(x.path); allow(p.brand?.logo)
+  for (const m of Object.values(p.models ?? {})) if (!fs.existsSync(m.path)) { const n = path.basename(m.path.replace(/\\/g, '/')), g = [path.join(dir, n), path.join(dir, 'modeles', n)].find(x => fs.existsSync(x)); if (g) m.path = g; else missing.push(m.path) }
+  return { project: p, file: f, missing }
 }
 const moved = (m: Media, to: string) => { if (m.proxy === m.path) m.proxy = to; m.path = to; delete m.error }
 /** Remet des médias en service. Un rush absent dont la copie fluide existe encore reste montable ; seul l'export le réclame. */
@@ -232,7 +236,7 @@ const api: Record<string, (...a: any[]) => any> = {
   boot: async () => ({ settings: publicSettings(), platform: process.platform, version: app.getVersion(), open: openArg, mcp: { url: mcp.url(), port: mcp.port }, home: os.homedir(), videos: app.getPath('videos'), /** Essais automatiques : ni micro, ni téléchargement au lancement. */ mute: !!process.env.CONTRECHAMP_MUET }),
   'settings.set': (x: Partial<Settings>) => { const { keys: _k, ...r } = x; delete (r as any).library; Object.assign(settings, r); saveSettings(); return publicSettings() },
   'settings.key': (k: string, v: string) => { kept.delete(k); if (v && !vault()) { delete settings.keys[k]; kept.set(k, v.trim()) } else if (v) settings.keys[k] = 'enc:' + safeStorage.encryptString(v.trim()).toString('base64'); else delete settings.keys[k]; saveSettings(); return publicSettings() },
-  'dialog.import': async () => { const r = await dialog.showOpenDialog(win!, { title: 'Importer des médias', properties: ['openFile', 'multiSelections', ...(process.platform === 'darwin' ? ['openDirectory' as const] : [])] }); return r.filePaths },
+  'dialog.import': async () => { const r = await dialog.showOpenDialog(win!, { title: 'Importer des médias ou des modèles 3D', properties: ['openFile', 'multiSelections', ...(process.platform === 'darwin' ? ['openDirectory' as const] : [])] }); return r.filePaths },
   'dialog.open': async () => (await dialog.showOpenDialog(win!, { filters: [{ name: 'Projet Contrechamp', extensions: ['contrechamp'] }], properties: ['openFile'] })).filePaths[0],
   'dialog.save': async (name: string, ext: string, label: string) => (await dialog.showSaveDialog(win!, { defaultPath: path.isAbsolute(name) ? name : path.join(app.getPath('videos'), name), filters: [{ name: label, extensions: [ext] }] })).filePath,
   'dialog.lut': async () => (await dialog.showOpenDialog(win!, { filters: [{ name: 'LUT', extensions: ['cube'] }], properties: ['openFile'] })).filePaths[0],
@@ -307,6 +311,7 @@ const api: Record<string, (...a: any[]) => any> = {
   'comp.templates': () => Motion.templates(HERE), 'comp.styles': () => Motion.styles(HERE), 'comp.catalogue': () => Motion.catalogue(HERE).guides, 'comp.guide': (id: string) => Motion.guide(HERE, id), 'comp.fromCatalogue': (id: string) => Motion.fromCatalogue(HERE, id, D('compositions')),
   /** Dossier, page HTML ou archive ZIP d'OpenMotion ou de HyperFrames. */
   'comp.import': async (f: string) => { const x = path.resolve(f); if (/\.zip$/i.test(x)) { const t = fs.mkdtempSync(path.join(D('compositions'), 'zip-')); try { await Motion.unzip(x, t); return await Motion.fromFolder(t, D('compositions')) } finally { fs.rmSync(t, { recursive: true, force: true }) } } return Motion.fromFolder(fs.statSync(x).isDirectory() ? x : path.dirname(x), D('compositions')) },
+  'model.open': (f: string) => { const p = path.resolve(f); if (!Motion.MODEL.test(p)) throw new Error('Ce n’est pas un modèle 3D.'); if (!fs.existsSync(p)) throw new Error(`Introuvable : ${p}`); if (fs.statSync(p).size > 1.5e9) throw new Error('Ce modèle dépasse 1,5 Go.'); allow(p); besides.add(path.dirname(p)); return true },
   'dialog.comp': async () => (await dialog.showOpenDialog(win!, { title: 'Projet OpenMotion, HyperFrames ou page HTML', filters: [{ name: 'Archive ou page', extensions: ['zip', 'html'] }], properties: ['openFile'] })).filePaths[0],
   'dialog.zip': async () => (await dialog.showOpenDialog(win!, { title: 'Projet complet', filters: [{ name: 'Projet complet', extensions: ['zip'] }], properties: ['openFile'] })).filePaths[0], 'dialog.image': async () => { const f = (await dialog.showOpenDialog(win!, { filters: [{ name: 'Image', extensions: ['svg', 'png', 'webp', 'jpg', 'jpeg'] }], properties: ['openFile'] })).filePaths[0]; return allow(f) },
   'project.pack': (p: Project, out: string, used: string[] | null) => job('Projet complet', (pr, s) => Motion.pack(p, path.resolve(out.replace(/^~(?=$|[\\/])/, os.homedir())), used && new Set(used), pr, s)).promise,
