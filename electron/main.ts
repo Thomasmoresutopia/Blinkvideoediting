@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { mediaIn } from '../src/core/nest'
 import { claudeAdapter, claudeReady } from './adapter'
 import * as Seq from './sequence'
@@ -11,6 +12,7 @@ import type { Media, Project } from '../src/core/types'
 import type { ExportOpts } from '../src/core/formats'
 import { pcmFilter } from '../src/audio/graph'
 import { AgentLink, detect } from './agents'
+import { isLocal, LOCALS, LocalAgent, models, reachable, type Server } from './local-agent'
 import * as cloud from './cloud'
 import * as Comps from './comp'
 import * as Motion from './motion'
@@ -18,8 +20,9 @@ import type { CompSpec } from '../src/comp/types'
 import * as Relink from './relink'
 import * as F from './ffmpeg'
 import { fullAnalysis, previewFrames } from './survey'
-import { GUIDE } from './guide'
+import { BRIEF_GUIDE, GUIDE } from './guide'
 import { Mcp, type ToolResult } from './mcp'
+import { readProject, Vault, writeSafe } from './safe'
 
 const DEV = process.env.CONTRECHAMP_DEV, unpack = (p: string) => p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1'), HERE = __dirname
 if (process.env.CONTRECHAMP_HOME) app.setPath('userData', process.env.CONTRECHAMP_HOME)
@@ -32,9 +35,9 @@ let win: BrowserWindow | null = null, openArg: string | undefined = process.argv
 const send = (ch: string, ...a: any[]) => { if (win && !win.isDestroyed()) win.webContents.send(ch, ...a) }
 
 // ——— Réglages. Les clés sont chiffrées par le trousseau du système et ne sont jamais renvoyées à l'interface.
-interface Settings { agent: string; customAgent?: string; agentOptions: Record<string, Record<string, string>>; speech: string; language: string; speak: boolean; voice?: string; /** Voix de Contrechamp, et son débit. */ mouth: string; pace: number; handsFree: boolean; /** Répond à l'appel de son nom, ou à toute phrase. */ call: 'nom' | 'tout'; heard?: boolean; recent: string[]; keys: Record<string, string>; confirmSpend: boolean; seen?: boolean; library: { on: boolean; roots: { path: string; auto: boolean }[]; content: Record<'image' | 'sound' | 'speech', boolean>; paused: boolean } }
+interface Settings { agent: string; /** Ce que l'agent fait sans demander. */ freedom: 'direct' | 'grandes' | 'toujours'; /** Dollars par projet, 0 : sans limite. */ budget: number; /** Rien ne sort de la machine. */ localOnly: boolean; toolbox: 'auto' | 'complete' | 'courte'; /** Habitudes que l'utilisateur a accepté de garder pour tous ses films. */ preferences?: { id: string; text: string; at: number }[]; /** Serveur compatible OpenAI de l'utilisateur. */ modelServer?: { url: string; label: string }; customAgent?: string; agentOptions: Record<string, Record<string, string>>; speech: string; language: string; speak: boolean; voice?: string; /** Voix de Contrechamp, et son débit. */ mouth: string; pace: number; handsFree: boolean; /** Répond à l'appel de son nom, ou à toute phrase. */ call: 'nom' | 'tout'; heard?: boolean; recent: string[]; keys: Record<string, string>; confirmSpend: boolean; seen?: boolean; library: { on: boolean; roots: { path: string; auto: boolean }[]; content: Record<'image' | 'sound' | 'speech', boolean>; paused: boolean } }
 let settings: Settings; const SF = () => path.join(app.getPath('userData'), 'reglages.json')
-const loadSettings = () => { let s = {}; try { s = JSON.parse(fs.readFileSync(SF(), 'utf8')) } catch { /* premier lancement */ } settings = { agent: '', agentOptions: {}, speech: 'auto', language: 'fr', speak: true, mouth: 'F1', pace: 1.1, handsFree: true, call: 'nom', recent: [], keys: {}, confirmSpend: true, library: { on: false, roots: [], content: { image: false, sound: false, speech: false }, paused: false }, ...s, ...((s as any).call ? {} : { handsFree: true }) } }
+const loadSettings = () => { let s = {}; try { s = JSON.parse(fs.readFileSync(SF(), 'utf8')) } catch { /* premier lancement */ } settings = { agent: '', freedom: 'grandes', budget: 0, localOnly: false, toolbox: 'auto', agentOptions: {}, speech: 'auto', language: 'fr', speak: true, mouth: 'F1', pace: 1.1, handsFree: true, call: 'nom', recent: [], keys: {}, confirmSpend: true, library: { on: false, roots: [], content: { image: false, sound: false, speech: false }, paused: false }, ...s, ...((s as any).call ? {} : { handsFree: true }) } }
 const saveSettings = () => { fs.writeFileSync(SF() + '.tmp', JSON.stringify(settings, null, 1)); fs.renameSync(SF() + '.tmp', SF()) }
 /** Sans trousseau système (certains Linux), une clé vit en mémoire le temps de la session et n'est jamais écrite. */
 const kept = new Map<string, string>()
@@ -44,10 +47,12 @@ const key = (k: string) => { const v = settings.keys[k]; if (!v) return kept.get
 
 // ——— Tâches longues
 export interface Job { id: string; label: string; progress: number; message: string; state: 'run' | 'done' | 'error'; error?: string; at: number }
-const jobs = new Map<string, Job & { ctl: AbortController; promise: Promise<any> }>(); let jn = 0
-const pub = ({ ctl: _c, promise: _p, ...j }: any): Job => j
+const jobs = new Map<string, Job & { ctl: AbortController; promise: Promise<any>; tag?: string }>(); let jn = 0
+/** Étiquette du calcul demandé par un outil : l'outil peut l'arrêter sans connaître son numéro. */
+const tags = new AsyncLocalStorage<string>(), dropped = new Set<string>()
+const pub = ({ ctl: _c, promise: _p, tag: _t, ...j }: any): Job => j
 function job<T>(label: string, fn: (p: (f: number, m?: string) => void, s: AbortSignal) => Promise<T>): { id: string; promise: Promise<T> } {
-  const id = 'j' + ++jn, ctl = new AbortController(), j: any = { id, label, progress: 0, message: '', state: 'run', at: Date.now(), ctl }; jobs.set(id, j); send('job', pub(j)); let last = 0
+  const id = 'j' + ++jn, ctl = new AbortController(), j: any = { id, label, progress: 0, message: '', state: 'run', at: Date.now(), ctl, tag: tags.getStore() }; jobs.set(id, j); if (j.tag && dropped.has(j.tag)) ctl.abort(); send('job', pub(j)); let last = 0
   libBusy(); j.promise = fn((f, m) => { j.progress = f; if (m) j.message = m; if (Date.now() - last > 100) { last = Date.now(); send('job', pub(j)) } }, ctl.signal).then(r => { j.state = 'done'; j.progress = 1; send('job', pub(j)); return r }, e => { j.state = 'error'; j.error = ctl.signal.aborted ? 'Annulé' : e.message; send('job', pub(j)); throw new Error(j.error) }); j.promise.catch(() => {}).then(libBusy); return { id, promise: j.promise }
 }
 
@@ -197,17 +202,18 @@ const importSeq = (file: string, o: { fps?: number; layer?: string; space?: Medi
 const outFile = (tag: string, ext: string) => path.join(D('creations'), `${tag}-${Date.now().toString(36)}${ext}`)
 
 // ——— Projets
-const SAVE = (p: Project, f: string) => { const t = f + '.tmp'; fs.writeFileSync(t, JSON.stringify(p)); fs.renameSync(t, f) }
+let vaultOf: Vault | undefined; const copies = () => vaultOf ??= new Vault(D('sauvegardes'))
 const recent = (f: string) => { settings.recent = [f, ...settings.recent.filter(x => x !== f)].slice(0, 12); saveSettings(); app.addRecentDocument(f) }
 async function openProject(f: string) {
-  const p: Project = JSON.parse(fs.readFileSync(f, 'utf8')); if (p.v !== 1 || !p.timelines) throw new Error('Ce fichier n’est pas un projet Contrechamp.')
+  const { project: p, notes, rescued } = await readProject(f, copies())
   for (const m of Object.values(p.media)) if (m.comp && !fs.existsSync(m.path)) { m.path = ''; m.status = 'pending'; delete m.rendered; delete m.error; for (const k of ['proxy', 'pcm', 'peaks', 'strip'] as const) delete m[k] }
   const dir = path.dirname(f), lost = Object.values(p.media).filter(m => m.path && !fs.existsSync(m.path)), back = Relink.near(lost, [dir, path.dirname(dir)]), missing: string[] = []
   for (const m of lost) { const x = back.get(m.id); if (x) moved(m, x); else { missing.push(m.path); m.error = Relink.GONE } }
   used = []; await revive(Object.values(p.media).filter(m => m.path))
   for (const x of Object.values(p.mattes)) allow(x.path); allow(p.brand?.logo)
   for (const m of Object.values(p.models ?? {})) if (!fs.existsSync(m.path)) { const n = path.basename(m.path.replace(/\\/g, '/')), g = [path.join(dir, n), path.join(dir, 'modeles', n)].find(x => fs.existsSync(x)); if (g) m.path = g; else missing.push(m.path) }
-  return { project: p, file: f, missing }
+  // Un fichier abîmé n'est pas remplacé d'office : la copie retrouvée demande un nouvel enregistrement.
+  return { project: p, file: rescued ? null : f, missing, notes, rescued }
 }
 const moved = (m: Media, to: string) => { if (m.proxy === m.path) m.proxy = to; m.path = to; delete m.error }
 /** Remet des médias en service. Un rush absent dont la copie fluide existe encore reste montable ; seul l'export le réclame. */
@@ -230,9 +236,14 @@ function runExport(project: Project, opts: ExportOpts, luts: Record<string, stri
 }
 
 // ——— Agent
-let mcp: Mcp, agent: AgentLink | null = null; const calls = new Map<number, (r: ToolResult) => void>(), asks = new Map<number, (r: string | null) => void>(); let cn = 0
+let mcp: Mcp, agent: AgentLink | LocalAgent | null = null; const calls = new Map<number, (r: ToolResult) => void>(), asks = new Map<number, (r: string | null) => void>(); let cn = 0
 const callTool = (name: string, args: any, source: string, signal: AbortSignal) => new Promise<ToolResult>(ok => { const id = ++cn; if (!win) { ok({ isError: true, content: [{ type: 'text', text: 'Contrechamp est fermé.' }] }); return } calls.set(id, ok); signal.addEventListener('abort', () => { if (calls.delete(id)) { send('tool:abort', id); ok({ isError: true, content: [{ type: 'text', text: 'Annulé.' }] }) } }); send('tool', id, name, args, source) })
 
+/** Rien ne sort en mode local strict : la règle vaut ici, là où partent les données, et pas seulement dans l'interface. */
+const online = (what: string) => { if (settings.localOnly) throw new Error(`${what} envoie des données en ligne, et le mode local strict est actif. Vous pouvez le lever dans les réglages.`) }
+/** Une adresse peut emporter des données dans ses paramètres : le mode local strict les refuse toutes. Seuls les modèles d'IA, demandés par leur nom, se téléchargent encore. */
+const reach = (what: string) => { if (settings.localOnly) throw new Error(`${what} contacte un site, et le mode local strict est actif. Vous pouvez le lever dans les réglages.`) }; Motion.setGate(() => reach('Ce téléchargement'))
+const servers = (): Server[] => [...LOCALS, ...(settings.modelServer?.url ? [{ id: 'local:perso', label: settings.modelServer.label || 'Mon serveur', url: settings.modelServer.url, kind: 'openai' as const, key: key('modele') || undefined }] : [])]
 const api: Record<string, (...a: any[]) => any> = {
   boot: async () => ({ settings: publicSettings(), platform: process.platform, version: app.getVersion(), open: openArg, mcp: { url: mcp.url(), port: mcp.port }, home: os.homedir(), videos: app.getPath('videos'), /** Essais automatiques : ni micro, ni téléchargement au lancement. */ mute: !!process.env.CONTRECHAMP_MUET }),
   'settings.set': (x: Partial<Settings>) => { const { keys: _k, ...r } = x; delete (r as any).library; Object.assign(settings, r); saveSettings(); return publicSettings() },
@@ -242,7 +253,7 @@ const api: Record<string, (...a: any[]) => any> = {
   'dialog.save': async (name: string, ext: string, label: string) => (await dialog.showSaveDialog(win!, { defaultPath: path.isAbsolute(name) ? name : path.join(app.getPath('videos'), name), filters: [{ name: label, extensions: [ext] }] })).filePath,
   'dialog.lut': async () => (await dialog.showOpenDialog(win!, { filters: [{ name: 'LUT', extensions: ['cube'] }], properties: ['openFile'] })).filePaths[0],
   'media.expand': (paths: string[]) => expand(paths), 'media.sequence': importSeq, 'media.import': (paths: string[], fps?: number) => pool(paths, 4, async f => { try { return Seq.isSeq(f) ? await importSeq(f, { fps }) : await importFile(f) } catch (e: any) { return { error: e.message, path: f } } }), 'media.use': use, 'media.strip': async (m: Media, page: number) => allow(await F.stripPage(m, page)),
-  'media.url': async (url: string) => { const u = new URL(url); if (!/^https?:$/.test(u.protocol)) throw new Error('Adresse http(s) attendue.'); const r = await net.fetch(url); if (!r.ok) throw new Error(`Téléchargement refusé (${r.status}).`); const ct = r.headers.get('content-type') ?? '', ext = path.extname(u.pathname) || (ct.includes('png') ? '.png' : ct.includes('jpeg') ? '.jpg' : ct.includes('webp') ? '.webp' : ct.includes('mpeg') && ct.includes('audio') ? '.mp3' : ct.includes('wav') ? '.wav' : ct.includes('quicktime') ? '.mov' : '.mp4'), f = path.join(D('telechargements'), (path.basename(u.pathname, ext).replace(/[^\w.-]/g, '_').slice(0, 60) || 'media') + '-' + Date.now().toString(36) + ext); fs.writeFileSync(f, Buffer.from(await r.arrayBuffer())); return importFile(f) },
+  'media.url': async (url: string) => { reach('Un import par adresse'); const u = new URL(url); if (!/^https?:$/.test(u.protocol)) throw new Error('Adresse http(s) attendue.'); const r = await net.fetch(url); if (!r.ok) throw new Error(`Téléchargement refusé (${r.status}).`); const ct = r.headers.get('content-type') ?? '', ext = path.extname(u.pathname) || (ct.includes('png') ? '.png' : ct.includes('jpeg') ? '.jpg' : ct.includes('webp') ? '.webp' : ct.includes('mpeg') && ct.includes('audio') ? '.mp3' : ct.includes('wav') ? '.wav' : ct.includes('quicktime') ? '.mov' : '.mp4'), f = path.join(D('telechargements'), (path.basename(u.pathname, ext).replace(/[^\w.-]/g, '_').slice(0, 60) || 'media') + '-' + Date.now().toString(36) + ext); fs.writeFileSync(f, Buffer.from(await r.arrayBuffer())); return importFile(f) },
   /** Médias d'une version gardée qui ne sont plus dans le projet : remis en service. */
   'media.adopt': async (ms: Media[]) => { for (const m of ms) { if (m.comp && !fs.existsSync(m.path)) { m.path = ''; m.status = 'pending'; delete m.rendered; for (const k of ['proxy', 'pcm', 'peaks', 'strip'] as const) delete m[k] } else if (!fs.existsSync(m.path)) m.error = Relink.GONE } await revive(ms.filter(m => m.path)); return ms },
   'gemini.saved': async (refs:{id:string;path:string}[]) => {
@@ -266,12 +277,14 @@ const api: Record<string, (...a: any[]) => any> = {
     for(const j of jobs.values()) if(j.state==='run' && j.label==='Analyse automatique Gemini') j.ctl.abort()
   },
   'gemini.understand': (id: string, file: string, from: number, to: number, audio: boolean, background=false) => {
+    online('Gemini')
     const m = known.get(id)
     if (!m || m.path !== file) throw Error('Source indisponible.')
     if ([...jobs.values()].some(j => j.label === 'Gemini · Compréhension' && j.state === 'run')) throw Error('Gemini est déjà en cours.')
     return job(background?'Analyse automatique Gemini':'Gemini · Compréhension', (_p, signal) => understand(m, from, to, audio, key('gemini'), signal, background)).promise
   },
   'gemini.run': (refs:{id:string;path:string}[],step:number,sound:boolean,query:string,preview=false,detached=false) => {
+    online('Gemini')
     const k=key('gemini')
     if (!k || !refs.length) throw Error('Clé ou sélection absente.')
     const ms=refs.map(r=>{
@@ -299,6 +312,7 @@ const api: Record<string, (...a: any[]) => any> = {
   /** Mixage d'un sous-montage : déjà fait, ou écrit minute par minute. */
   'audio.nest': (key: string) => { const f = F.nestFile(key), pk = f + '.pk'; return fs.existsSync(f) && fs.existsSync(pk) ? { path: allow(f), peaks: new Uint8Array(fs.readFileSync(pk)) } : null },
   'audio.nest.write': (key: string, at: number, b?: Uint8Array, peaks?: Uint8Array) => { const f = F.nestFile(key), t = f + '.part'; if (b) { const h = fs.openSync(t, at ? 'r+' : 'w'); try { fs.writeSync(h, b, 0, b.length, at * 8) } finally { fs.closeSync(h) } } if (!peaks) return null; fs.writeFileSync(f + '.pk', peaks); fs.renameSync(t, f); return allow(f) },
+  'audio.beats': (m: Media) => job(`Temps de ${m.name}`, (p, s) => compute('beats', { path: m.path }, p, s)).promise,
   'audio.align': (files: { id: string; path: string }[], pairs: [string, string][]) => job('Synchronisation du son', (p, s) => compute('align', { files, pairs }, p, s)).promise,
   /** Copie d'un son ramenée à l'horloge de la caméra : deux appareils dérivent de quelques images par heure. */
   'audio.conform': (m: Media, drift: number) => job(`Mise à l’heure de ${m.name}`, async (_, s) => { const out = outFile('son-cale', '.wav'); let best = [48000, 48000], e = Infinity; for (let r = 96000; r < 192000; r++) { const q = Math.round(r * (1 + drift)), d = Math.abs(q / r - 1 - drift); if (d < e) { e = d; best = [r, q] } } await F.run(['-y', '-i', m.path, '-vn', '-map', '0:a:0', '-af', `aresample=${best[0]}:async=1:first_pts=0,asetrate=${best[1]},aresample=48000`, '-c:a', 'pcm_s24le', out], { signal: s }); const n = await importFile(out, { by: 'derived', from: m.id }); n.name = m.name.replace(/(\.\w+)?$/, ' (calé).wav'); return n }).promise,
@@ -318,9 +332,11 @@ const api: Record<string, (...a: any[]) => any> = {
   'project.pack': (p: Project, out: string, used: string[] | null) => job('Projet complet', (pr, s) => Motion.pack(p, path.resolve(out.replace(/^~(?=$|[\\/])/, os.homedir())), used && new Set(used), pr, s)).promise,
   'project.unpack': (zip: string, into?: string) => job('Ouverture du projet complet', () => Motion.unpack(zip, into ?? path.dirname(zip))).promise,
   'versions.list': (id: string) => Motion.versions(D('versions'), id), 'versions.keep': (p: Project, v: any) => Motion.keep(D('versions'), p, v), 'versions.get': (pid: string, id: string) => Motion.version(D('versions'), pid, id), 'versions.forget': (pid: string, id: string) => Motion.forget(D('versions'), pid, id),
-  'brand.site': (u: string) => job(`Charte de ${u.replace(/^https?:\/\//, '').slice(0, 40)}`, async () => { const r = await Motion.brandOf(u, D('marques')); allow(r.brand.logo); return r }).promise, 'brand.list': () => { try { return JSON.parse(fs.readFileSync(path.join(D('marques'), 'chartes.json'), 'utf8')) } catch { return [] } }, 'brand.keep': (l: any[]) => { fs.writeFileSync(path.join(D('marques'), 'chartes.json'), JSON.stringify(l)); for (const b of l) allow(b.logo); return l },
-  'project.save': (p: Project, f: string) => { const x = /\.contrechamp$/i.test(f) ? f : f + '.contrechamp'; SAVE(p, x); recent(x); return x },
-  'project.autosave': (p: Project, f?: string) => { SAVE(p, path.join(D('sauvegardes'), `${p.id}.contrechamp`)); fs.writeFileSync(path.join(D('sauvegardes'), 'dernier.json'), JSON.stringify({ id: p.id, file: f ?? null, at: Date.now() })) },
+  'brand.site': (u: string) => (reach('La lecture d’une charte'), job)(`Charte de ${u.replace(/^https?:\/\//, '').slice(0, 40)}`, async () => { const r = await Motion.brandOf(u, D('marques')); allow(r.brand.logo); return r }).promise, 'brand.list': () => { try { return JSON.parse(fs.readFileSync(path.join(D('marques'), 'chartes.json'), 'utf8')) } catch { return [] } }, 'brand.keep': (l: any[]) => { fs.writeFileSync(path.join(D('marques'), 'chartes.json'), JSON.stringify(l)); for (const b of l) allow(b.logo); return l },
+  'project.save': async (p: Project, f: string) => { const x = /\.contrechamp$/i.test(f) ? f : f + '.contrechamp'; await writeSafe(x, JSON.stringify(p)); recent(x); copies().keep(p, x).catch(e => send('notice', e.message)); return x },
+  'project.autosave': (p: Project, f?: string) => copies().keep(p, f ?? null), 'project.copies': (id: string) => copies().list(id), 'project.kept': () => copies().projects(),
+  'project.copy': async (id: string) => { const f = copies().where(id), r = await openProject(f); return { ...r, file: null, rescued: undefined } },
+  'dialog.unsaved': async (why: string) => (await dialog.showMessageBox(win!, { type: 'warning', title: 'Contrechamp', message: 'Le projet n’a pas pu être enregistré.', detail: why, buttons: ['Réessayer', 'Rester dans Contrechamp', 'Fermer sans enregistrer'], defaultId: 0, cancelId: 1, noLink: true })).response,
   'conform.read': (f: string) => { const p = path.resolve(f.replace(/^~(?=$|[\\/])/, os.homedir())), x = fs.statSync(p).isDirectory() ? path.join(p, 'Info.fcpxml') : p; if (!/\.(edl|fcpxml|xml|otio)$/i.test(x) || fs.statSync(x).size > 3e8) throw new Error('Fichier EDL, FCPXML, XML ou OTIO attendu.'); const b = fs.readFileSync(x); return b[0] === 0xff && b[1] === 0xfe ? b.toString('utf16le') : b.toString('utf8') },
   /** Rushes cités par un montage : à leur place, à côté du fichier, puis dans le dossier indiqué. */
   'conform.find': async (l: { id: string; path: string }[], folder: string | undefined, file: string) => {
@@ -329,13 +345,18 @@ const api: Record<string, (...a: any[]) => any> = {
   },
   'dialog.conform': async () => (await dialog.showOpenDialog(win!, { title: 'Montage à reprendre', filters: [{ name: 'Montage', extensions: ['edl', 'fcpxml', 'xml', 'otio'] }], properties: ['openFile'] })).filePaths[0],
   'project.open': openProject, 'project.relink': relink, 'dialog.folder': async (title: string) => (await dialog.showOpenDialog(win!, { title, properties: ['openDirectory'] })).filePaths[0],
-  'project.recover': async () => { try { const l = JSON.parse(fs.readFileSync(path.join(D('sauvegardes'), 'dernier.json'), 'utf8')); const r = await openProject(path.join(D('sauvegardes'), `${l.id}.contrechamp`)); return { ...r, file: l.file } } catch { return null } },
-  'text.read': (f: string) => { const p = path.resolve(f.replace(/^~(?=$|[\\/])/, os.homedir())); if (!/\.(srt|vtt|ass|ssa|txt)$/i.test(p)) throw new Error('Fichier .srt, .vtt ou .ass attendu.'); if (!fs.existsSync(p)) throw new Error(`Fichier introuvable : ${p}`); if (fs.statSync(p).size > 2e7) throw new Error('Fichier trop gros pour des sous-titres.'); const b = fs.readFileSync(p); if (b[0] === 0xff && b[1] === 0xfe) return b.toString('utf16le'); const t = b.toString('utf8'); return t.includes('\ufffd') ? new TextDecoder('windows-1252').decode(b) : t },
+  'project.recover': async () => { const l = await copies().last_(); if (!l) return null; try { const r = await openProject(copies().where(l.id)); return { ...r, file: l.file, at: l.at } } catch { return null } },
+  'text.read': (f: string) => { const p = path.resolve(f.replace(/^~(?=$|[\\/])/, os.homedir())); if (!/\.(srt|vtt|ass|ssa|txt|fountain|md)$/i.test(p)) throw new Error('Fichier texte attendu : .srt, .vtt, .ass, .fountain, .txt ou .md.'); if (!fs.existsSync(p)) throw new Error(`Fichier introuvable : ${p}`); if (fs.statSync(p).size > 2e7) throw new Error('Fichier trop gros pour du texte.'); const b = fs.readFileSync(p); if (b[0] === 0xff && b[1] === 0xfe) return b.toString('utf16le'); const t = b.toString('utf8'); return t.includes('\ufffd') ? new TextDecoder('windows-1252').decode(b) : t },
   /** Versions revenues des trucages : suites d'images et films dont le nom commence par celui d'un plan. */
   'vfx.scan': (roots: string[], names: string[]) => { const files: string[] = []; for (const r of roots) { const dir = path.resolve(r.replace(/^~(?=$|[\\/])/, os.homedir())); if (!fs.existsSync(dir)) continue; files.push(...(fs.readdirSync(dir, { recursive: true }) as string[]).filter(f => EXT.test(f)).slice(0, 200000).map(f => path.join(dir, f))) } const g = Seq.gather([...new Set(files)], () => 1), all = [...g.seqs.map(s => ({ path: Seq.nameOf(s), one: Seq.fileAt(s, s.to) })), ...g.rest.filter(f => /\.(mov|mp4|mxf|mkv)$/i.test(f)).map(f => ({ path: f, one: f }))], out: any[] = []; for (const x of all) { const b = path.basename(x.path).toLowerCase(); if (/[_.-]plaque[_.-]/.test(b) || path.basename(path.dirname(x.path)).toLowerCase() === 'plaque') continue; const n = names.filter(k => b.startsWith(k.toLowerCase()) && !/[a-z0-9]/.test(b[k.length] ?? '')).sort((p, q) => q.length - p.length)[0]; if (n) out.push({ name: n, path: x.path, version: +(b.match(/v(\d{1,4})(?!.*v\d)/)?.[1] ?? 0), at: fs.statSync(x.one).mtimeMs }) } return out },
   'dialog.subtitles': async () => (await dialog.showOpenDialog(win!, { title: 'Sous-titres', filters: [{ name: 'Sous-titres', extensions: ['srt', 'vtt', 'ass', 'ssa'] }], properties: ['openFile'] })).filePaths[0],
   'file.write': (name: string, text: string) => { fs.mkdirSync(path.dirname(name), { recursive: true }); fs.writeFileSync(name, text); return name },
-  'jobs.list': () => [...jobs.values()].map(pub), 'jobs.cancel': (id: string) => jobs.get(id)?.ctl.abort(),
+  'jobs.list': () => [...jobs.values()].map(pub), 'jobs.cancel': (id: string) => { const l = [...jobs.values()].filter(j => j.id === id || j.tag === id); if (id.startsWith('outil-')) dropped.add(id); l.forEach(j => j.ctl.abort()) },
+  'job.tagged': async (tag: string, name: string, ...a: any[]) => { const f = api[name]; if (!f || name === 'job.tagged') throw new Error(`Appel inconnu : ${name}`); try { return await tags.run(tag, () => f(...a)) } finally { dropped.delete(tag) } },
+  'shots.ready': () => fs.existsSync(path.join(conf().models, 'recherche/onnx-community/siglip2-base-patch32-256-ONNX')),
+  'shots.see': (m: Media, cuts: number[], vectors: boolean) => job(`Lecture de ${m.name}`, (p, s) => compute('see', { media: m, cuts, vectors, models: conf().models }, p, s)).promise,
+  'shots.voices': (m: Media, speech: any[]) => job(`Voix de ${m.name}`, (p, s) => compute('voices', { media: m, speech }, p, s)).promise,
+  'shots.rank': (files: any[], text?: string, like?: any, pairs?: any[]) => compute('rank', { files, text, like, pairs, models: conf().models }),
   'ai.segment': (m: Media, range: any, clicks: any, label: string) => job(`Détourage : ${label}`, async (p, s) => { const out = outFile('matte', '.mp4'), r = await compute('segment', { media: m, range, clicks, out }, p, s); allow(out); return { path: out, ...r } }).promise,
   'ai.depth': (m: Media, range: any) => job(`Profondeur de ${m.name}`, async (p, s) => { const out = outFile('profondeur', '.mp4'), r = await compute('depth', { media: m, range, out }, p, s); allow(out); return { path: out, ...r } }).promise,
   'ai.track': (m: Media, range: any, ref: number, model: string, region: any, label: string) => job(`Suivi : ${label}`, (p, s) => compute('track', { media: m, range, ref, model, region }, p, s)).promise,
@@ -349,18 +370,28 @@ const api: Record<string, (...a: any[]) => any> = {
   /** Écoute ou lecture d'un résultat : seulement un fichier de l'index. */
   'library.preview': async (p: string) => { const e = await ask('entry', p); if (!e) throw new Error('Fichier hors de la recherche.'); return allow(e.path) },
   playing: (on: boolean) => { playing = on; prioritizePlayback(); libBusy() },
-  'cloud.generate': (model: string, a: any, src: any, label: string) => job(label, async (p, s) => { const f: any = { images: src.images }; if (src.video) f.video = await extract(src.video, src.range, src.min); if (src.mask) f.mask = await extract(src.mask, src.maskRange, src.min); if (src.audio) f.audio = await wav(src.audio, src.audioRange); const files = await cloud.generate(key('fal'), model, a, f, D('creations'), p, s); return Promise.all(files.map(x => importFile(x, { by: 'ai', from: src.from, at: src.range?.from, prompt: a.prompt, model }))) }).promise,
+  'cloud.generate': (model: string, a: any, src: any, label: string) => (online('Ce modèle'), job)(label, async (p, s) => { const f: any = { images: src.images }; if (src.video) f.video = await extract(src.video, src.range, src.min); if (src.mask) f.mask = await extract(src.mask, src.maskRange, src.min); if (src.audio) f.audio = await wav(src.audio, src.audioRange); const files = await cloud.generate(key('fal'), model, a, f, D('creations'), p, s); return Promise.all(files.map(x => importFile(x, { by: 'ai', from: src.from, at: src.range?.from, prompt: a.prompt, model }))) }).promise,
   'frame.save': (png: Uint8Array) => { const f = outFile('image', '.png'); fs.writeFileSync(f, png); return f },
   'voice.state': async () => voice('has', {}), 'voice.ears': () => warm('ears', 'Écoute de vos ordres'), 'voice.mouth': () => warm('mouth', 'Voix de Contrechamp'), 'voice.do': (fn: string, a: any) => { if (!['open', 'hold', 'loud', 'drop', 'words', 'say'].includes(fn)) throw new Error('refusé'); return voice(fn, a) }, 'voice.lang': async () => { if (vox) await voice('lang', { lang: settings.language, size: await size() }) },
   'files.browse': browse, 'project.place': place,
   dictate: async (pcm: Float32Array) => compute('dictate', { pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength), size: await size(), language: settings.language || undefined }), 'speech.warm': async () => { const s = await size(); return job('Reconnaissance vocale', p => compute('warm', { size: s }, p)).promise },
   'export.start': (p: Project, o: ExportOpts, l: Record<string, string>) => { const tl = p.timelines[o.timeline], gone = new Set([...new Set(Object.values(tl.clips).filter(c => c.on !== false && c.start < (o.to ?? Infinity) && c.start + c.dur > (o.from ?? 0)).flatMap(c => c.media ? [c.media] : c.nest && p.timelines[c.nest] ? mediaIn(p, p.timelines[c.nest]) : []))].map(i => p.media[i]).filter(m => m && !fs.existsSync(m.path)).map(m => m.name)); if (gone.size) throw new Error(`${gone.size > 1 ? `${gone.size} rushes du film sont introuvables` : 'Un rush du film est introuvable'} : ${[...gone].slice(0, 4).join(', ')}${gone.size > 4 ? ` et ${gone.size - 4} autre${gone.size > 5 ? 's' : ''}` : ''}. Reliez-les depuis l’onglet Médias avant d’exporter.`); const j = runExport(p, o, l); exporting++; prioritizePlayback(); F.hold(true); return j.promise.finally(() => { if (!--exporting) { prioritizePlayback(); F.hold(false); pump() } }) },
   /** Une seule image, calculée comme à l'export depuis les rushes d'origine. */
+  /** Relecture d'un fichier livré : tout est mesuré sur le fichier lui-même. */
+  'render.read': (file: string, times: number[]) => job('Relecture du fichier', async (p, signal) => {
+    const f = path.resolve(file); if (!fs.existsSync(f) || !fs.statSync(f).isFile()) throw new Error(`Fichier introuvable : ${f}`); const q = await F.probe(f), log = await F.run(['-hide_banner', '-nostats', '-i', f, ...(q.video ? ['-vf', 'blackdetect=d=0.12:pix_th=0.03,freezedetect=n=0.0003:d=1.5'] : ['-vn']), ...(q.audio ? ['-af', 'silencedetect=n=-55dB:d=1.5,ebur128=peak=true:framelog=quiet'] : ['-an']), '-f', 'null', '-'], { signal }); p(0.7)
+    const N = (r: RegExp) => [...log.matchAll(r)].map(m => m.slice(1).map(Number)), pair = (a: RegExp, b: RegExp) => { const x = N(a), y = N(b); return x.map((s, i) => [s[0], y[i]?.[0] ?? q.duration]) }, sum = log.slice(log.lastIndexOf('Summary')), num = (r: RegExp) => { const m = sum.match(r); return m ? +m[1] : undefined }, frames: (Uint8Array | null)[] = [], d = fs.mkdtempSync(path.join(F.cacheDir(), 'relecture-'))
+    try { if (q.video) for (const [i, t] of times.slice(0, 16).entries()) { const o = path.join(d, `${i}.png`); await F.run(['-y', '-ss', String(Math.max(0, t)), '-i', f, '-frames:v', '1', '-vf', 'scale=320:-2:flags=area', o], { signal }).catch(() => ''); frames.push(fs.existsSync(o) ? new Uint8Array(fs.readFileSync(o)) : null); p(0.7 + 0.3 * (i + 1) / times.length) } } finally { fs.rmSync(d, { recursive: true, force: true }) }
+    return { file: f, size: fs.statSync(f).size, duration: q.duration, video: q.video && { codec: q.video.codec, width: q.video.width, height: q.video.height, fps: q.video.fps, bits: q.video.bits }, audio: q.audio, black: N(/black_start:([\d.]+) black_end:([\d.]+)/g), frozen: pair(/freeze_start: ([\d.]+)/g, /freeze_end: ([\d.]+)/g), silent: pair(/silence_start: (-?[\d.]+)/g, /silence_end: ([\d.]+)/g), loudness: q.audio ? { integrated: num(/I:\s+(-?[\d.]+) LUFS/), peak: num(/Peak:\s+(-?[\d.]+) dBFS/) } : undefined, frames }
+  }).promise,
   'export.frame': async (p: Project, timeline: string, f: number, l: Record<string, string>) => { const d = fs.mkdtempSync(path.join(F.cacheDir(), 'image-')); try { await runExport(p, { timeline, format: 'png', out: path.join(d, 'i.png'), from: f, to: f + 1, loudness: null } as ExportOpts, l).promise; return new Uint8Array(fs.readFileSync(path.join(d, 'i', `${String(f).padStart(6, '0')}.png`))) } finally { fs.rmSync(d, { recursive: true, force: true }) } },
   'loudness.file': (f: string) => F.loudnessOf(f),
-  'agent.list': () => detect(settings.customAgent),
-  'agent.start': async (id: string, pid: string) => { agent?.stop(); agent = null; const cwd = D('agent/' + pid.replace(/\W/g, '')); fs.writeFileSync(path.join(cwd, 'AGENTS.md'), GUIDE); fs.writeFileSync(path.join(cwd, 'CLAUDE.md'), GUIDE); fs.writeFileSync(path.join(cwd, 'GEMINI.md'), GUIDE); const a = new AgentLink({ id, custom: settings.customAgent, cwd, adapters: unpack(path.join(HERE, 'adapters')), claude: () => { const from = unpack(path.join(HERE, 'adapters/claude')), home = D('adaptateurs'); return claudeReady(from, home) ? claudeAdapter(from, home) : job('Adaptateur de Claude Code (Anthropic)', p => claudeAdapter(from, home, p)).promise }, node: process.execPath, mcp: { url: mcp.url('agent'), token: mcp.token, bridge: unpack(path.join(HERE, 'bridge.cjs')) }, onEvent: e => { if (agent === a || e.type === 'mode') send('agent', e) }, onAsk: x => new Promise(ok => { const n = ++cn; asks.set(n, ok); send('agent:ask', n, x) }), log: s => { if (DEV) console.error('[agent]', s) } }); agent = a; try { const r = await a.start(); for (const [k, v] of Object.entries(settings.agentOptions[id] ?? {})) if (r.options.some((o: any) => o.id === k && o.value !== v && o.options.some((q: any) => q.value === v))) await a.setOption(k, v).catch(() => {}); settings.agent = id; saveSettings(); return { ...r, options: a.options } } catch (e) { a.stop(); if (agent === a) agent = null; throw e } },
-  'agent.prompt': (b: any[]) => { if (!agent) throw new Error('Aucun agent connecté.'); return agent.prompt(b) }, 'agent.cancel': () => agent?.cancel(), 'agent.stop': () => { agent?.stop(); agent = null },
+  'agent.list': async () => { const [l, s] = await Promise.all([detect(settings.customAgent), Promise.all(servers().map(async s => ({ id: s.id, label: s.label, install: '', url: ({ 'local:ollama': 'https://ollama.com', 'local:lmstudio': 'https://lmstudio.ai', 'local:llamacpp': 'https://github.com/ggml-org/llama.cpp' } as any)[s.id] ?? s.url, path: await reachable(s) ? s.url : undefined, local: isLocal(s.url), server: true })))]); return [...l.map(a => ({ ...a, local: false })), ...s] },
+  'agent.models': (id: string) => { const s = servers().find(s => s.id === id); if (!s) throw new Error('Serveur inconnu.'); return models(s) },
+  'agent.start': async (id: string, pid: string) => { agent?.stop(); agent = null; const srv = servers().find(s => s.id === id); if (!srv || !isLocal(srv.url)) online(srv ? srv.label : 'Cet agent'); mcp.short = settings.toolbox === 'courte' || settings.toolbox !== 'complete' && !!srv
+    if (srv) { const a: LocalAgent = new LocalAgent({ server: srv, model: settings.agentOptions[id]?.model, guide: BRIEF_GUIDE, tools: () => mcp.listed('agent'), call: (n, x, sig) => callTool(n, x, 'agent', sig), onEvent: e => { if (agent === a || e.type === 'mode') send('agent', e) } }); agent = a; try { const r = await a.start(); settings.agent = id; (settings.agentOptions[id] ??= {}).model = r.options[0].value; saveSettings(); return r } catch (e) { if (agent === a) agent = null; throw e } }
+    const cwd = D('agent/' + pid.replace(/\W/g, '')); fs.writeFileSync(path.join(cwd, 'AGENTS.md'), GUIDE); fs.writeFileSync(path.join(cwd, 'CLAUDE.md'), GUIDE); fs.writeFileSync(path.join(cwd, 'GEMINI.md'), GUIDE); const a = new AgentLink({ id, custom: settings.customAgent, cwd, adapters: unpack(path.join(HERE, 'adapters')), claude: () => { const from = unpack(path.join(HERE, 'adapters/claude')), home = D('adaptateurs'); return claudeReady(from, home) ? claudeAdapter(from, home) : job('Adaptateur de Claude Code (Anthropic)', p => claudeAdapter(from, home, p)).promise }, node: process.execPath, mcp: { url: mcp.url('agent'), token: mcp.token, bridge: unpack(path.join(HERE, 'bridge.cjs')) }, onEvent: e => { if (agent === a || e.type === 'mode') send('agent', e) }, onAsk: x => new Promise(ok => { const n = ++cn; asks.set(n, ok); send('agent:ask', n, x) }), log: s => { if (DEV) console.error('[agent]', s) } }); agent = a; try { const r = await a.start(); for (const [k, v] of Object.entries(settings.agentOptions[id] ?? {})) if (r.options.some((o: any) => o.id === k && o.value !== v && o.options.some((q: any) => q.value === v))) await a.setOption(k, v).catch(() => {}); settings.agent = id; saveSettings(); return { ...r, options: a.options } } catch (e) { a.stop(); if (agent === a) agent = null; throw e } },
+  'agent.prompt': (b: any[]) => { if (!agent) throw new Error('Aucun agent connecté.'); return agent.prompt(b).finally(() => send('agent', { type: 'end' })) }, 'agent.cancel': () => agent?.cancel(), 'agent.stop': () => { agent?.stop(); agent = null },
   'agent.option': async (id: string, v: string) => { (settings.agentOptions[settings.agent] ??= {})[id] = v; saveSettings(); await agent?.setOption(id, v) },
   'agent.answer': (n: number, v: string | null) => { asks.get(n)?.(v); asks.delete(n) },
   'mcp.command': () => ({ claude: `claude mcp add --transport http contrechamp ${mcp.url()} --header "Authorization: Bearer ${mcp.token}"`, json: JSON.stringify({ mcpServers: { contrechamp: { type: 'http', url: mcp.url(), headers: { Authorization: `Bearer ${mcp.token}` } } } }, null, 2) }),
@@ -379,7 +410,9 @@ ipcMain.handle('api', async (e, name: string, ...a: any[]) => { if (e.sender !==
 async function createWindow() {
   win = new BrowserWindow({ width: 1600, height: 980, minWidth: 1100, minHeight: 700, show: false, backgroundColor: '#161616', title: 'Contrechamp', titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden', trafficLightPosition: { x: 14, y: 14 }, titleBarOverlay: process.platform === 'darwin' ? false : { color: '#161616', symbolColor: '#a8a8a8', height: 40 }, icon: path.join(HERE, '../dist/icon.png'), webPreferences: { preload: path.join(HERE, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false } })
   win.once('ready-to-show', () => { if (!process.env.CONTRECHAMP_HEADLESS) { win?.maximize(); win?.show() } }); win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:/.test(url)) shell.openExternal(url); return { action: 'deny' } }); win.webContents.on('will-navigate', (e, u) => { if (!u.startsWith(DEV ?? 'file:')) e.preventDefault() })
-  let closing = false; win.on('close', e => { if (!closing && win) { e.preventDefault(); send('closing'); setTimeout(() => { closing = true; win?.close() }, 20000); ipcMain.once('closed', () => { closing = true; win?.close() }) } }); win.on('closed', () => { win = null })
+  let closing = false, asked: ReturnType<typeof setTimeout> | undefined; win.on('close', e => { if (closing || !win) return; e.preventDefault(); if (asked) return; send('closing'); asked = setTimeout(() => { closing = true; win?.close() }, 20000); ipcMain.removeAllListeners('closed'); ipcMain.removeAllListeners('closing:hold'); ipcMain.once('closed', () => { clearTimeout(asked); closing = true; win?.close() })
+    // L'enregistrement a échoué : l'application attend la décision de l'utilisateur au lieu de se fermer au bout de vingt secondes.
+    ipcMain.once('closing:hold', () => { clearTimeout(asked); asked = undefined }) }); win.on('closed', () => { win = null })
   DEV ? await win.loadURL(DEV) : await win.loadFile(path.join(HERE, '../dist/index.html'))
 }
 app.on('second-instance', (_, argv) => { win?.show(); win?.focus(); const f = argv.find(a => /\.contrechamp$/i.test(a)); if (f) send('open', f) }); app.on('open-file', (e, f) => { e.preventDefault(); win ? send('open', f) : openArg = f })

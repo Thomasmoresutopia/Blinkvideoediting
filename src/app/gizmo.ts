@@ -1,5 +1,5 @@
 // Déplacer un objet 3D à la souris : du pointeur à un point du monde. Que du calcul, pour pouvoir le vérifier.
-import { add, angles, at4, cross, dir4, dot, hitPlane, inv4, len, look, mul, mul4, project, quat4, ray, rot4, sub, trs, unit, type Cam, type M4, type V3 } from '../engine/space'
+import { add, angles, at4, cross, dir4, dot, hitPlane, inv4, len, look, mul, mul4, placed, project, quat4, ray, rot4, sub, trs, unit, type Cam, type M4, type V3 } from '../engine/space'
 import type { Item } from '../engine/scene3d'
 
 export type UV = [number, number]
@@ -20,7 +20,7 @@ const rigid = (m: M4): M4 => { const s = [0, 4, 8].map(i => Math.hypot(m[i], m[i
 /** L'objet d'un nœud dans la scène : seul, dans un groupe, ou premier de ses copies. */
 export const itemOf = (l: Item[], id: string) => l.find(i => i.key === id) ?? l.find(i => i.key.endsWith('/' + id))
 /** Repère du groupe qui contient un objet. */
-export function parentOf(i: Item, p: Record<string, any>): M4 { const k = +(p.scale ?? 1) || 1e-6, own = i.kind === 'light' ? trs(p.pos) : i.kind === 'camera' ? p.aim === 'vers un point' ? look(p.pos, p.target, +p.roll) : mul4(trs(p.pos), rot4(add(p.rot, [0, 0, +p.roll]))) : trs(p.pos, p.rot, [k, k, k]); return mul4(i.M, inv4(own)) }
+export function parentOf(i: Item, p: Record<string, any>): M4 { const own = i.kind === 'light' ? trs(p.pos) : i.kind === 'camera' ? p.aim === 'vers un point' ? look(p.pos, p.target, +p.roll) : mul4(trs(p.pos), rot4(add(p.rot, [0, 0, +p.roll]))) : placed(p); return mul4(i.M, inv4(own)) }
 /** Déplacement du monde → déplacement dans le groupe. */
 export const inParent = (P: M4, d: V3) => dir4(inv4(P), d)
 /** Angles d'un nœud après une rotation de `a` radians autour d'un axe du monde. */

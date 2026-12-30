@@ -29,6 +29,13 @@ const steps = {
     await T('match_color', { clips: v.slice(1), reference: v[0] }); await T('look', { at: '3s' }); up({ sessionUpdate: 'plan', entries: [{ content: 'Regarder les rushes', status: 'completed', priority: 'high' }, { content: 'Monter et raccorder', status: 'completed', priority: 'high' }] }); await say(`Trois plans montés et raccordés sur le premier. ${/tête de lecture/.test(ctx) ? '' : 'CONTEXTE ABSENT'}`)
   },
   async permission() { const r = await req('session/request_permission', { sessionId: 's1', toolCall: { toolCallId: 'p1', title: 'rm -rf /tmp/essai', kind: 'execute', rawInput: { command: 'rm -rf /tmp/essai' } }, options: [{ optionId: 'oui', name: 'Autoriser une fois', kind: 'allow_once' }, { optionId: 'non', name: 'Refuser', kind: 'reject_once' }] }); await say('Réponse reçue : ' + JSON.stringify(r.outcome)) },
+  // Un film demandé en une phrase : l'agent s'arrête au milieu, l'application le relance, il finit.
+  async 'Réalise un film de vingt secondes sur ces entretiens'(ctx) {
+    if (!/mémoire du film[^]*Un luthier/.test(ctx)) throw Error('Mémoire absente du contexte'); const m = await T('mission', { action: 'start', ask: 'Un film de vingt secondes', steps: ['Lire l’intention et les rushes', 'Écrire deux versions', 'Monter et contrôler'] }); await T('get_project_context'); await T('mission', { action: 'step', id: m.id, step: '1', state: 'fait', text: 'Deux entretiens transcrits' }); await say('J’ai lu les rushes, j’écris les versions.')
+  },
+  async 'Continue la mission'(ctx) {
+    const st = (await T('mission', {})).current; if (st.steps[1].state !== 'encours') throw Error('Étape perdue'); const r = await T('propose_rough_cut', { styles: ['documentaire', 'dynamique'], target: 20 }); await T('mission', { action: 'step', step: '2', state: 'fait', text: r.boards.map(b => b.name).join(', ') }); const a = await T('story_board', { action: 'build', board: r.boards[0].id }), b = await T('story_board', { action: 'build', board: r.boards[1].id }), v = await T('verify_timeline'), c = await T('compare_variants', { versions: [r.boards[0].id, r.boards[1].id], look: false }); await T('mission', { action: 'step', step: '3', state: 'fait', text: `${v.checks.length} remarques` }); await T('mission', { action: 'finish', text: `Deux versions, ${a.seconds} s et ${b.seconds} s.` }); await say(`Deux versions prêtes : ${c.versions.map(x => x.name).join(' et ')}. Rien de bloquant : ${v.ok}.`)
+  },
   async long() { for (let i = 0; i < 200 && !stop; i++) { await say('Je travaille. '); await wait(100) } },
 }
 readline.createInterface({ input: process.stdin }).on('line', async l => {
@@ -38,7 +45,7 @@ readline.createInterface({ input: process.stdin }).on('line', async l => {
   else if (m.method === 'session/prompt') { stop = false; const t = m.params.prompt.map(p => p.text ?? '').join('\n'), ask = t.split('</contexte>').pop().trim(); try { if (/compte/.test(ask)) return out({ id: m.id, error: { code: -32000, message: 'Authentication required' } }); if (ask.startsWith('Analyse rapide des vidéos indiquées.')) {
     const images = m.params.prompt.filter(p => p.type === 'image')
     await say(images.length === 1 && images[0].mimeType === 'image/jpeg' && images[0].data.startsWith('/9j/') && ask.includes('samples_s') ? 'PLANCHE_OK' : 'PLANCHE_ABSENTE')
-  } else await (steps[ask] ?? (() => say('Entendu : ' + ask)))(t); ok({ stopReason: stop ? 'cancelled' : 'end_turn' }) } catch (e) { await say('Échec : ' + e.message); ok({ stopReason: 'end_turn' }) } }
+  } else await (steps[ask] ?? Object.entries(steps).find(([k]) => k.length > 12 && ask.startsWith(k))?.[1] ?? (() => say('Entendu : ' + ask)))(t); ok({ stopReason: stop ? 'cancelled' : 'end_turn' }) } catch (e) { await say('Échec : ' + e.message); ok({ stopReason: 'end_turn' }) } }
   else if (m.method === 'session/cancel') stop = true
   else if (m.id !== undefined) out({ id: m.id, error: { code: -32601, message: 'inconnu' } })
 })

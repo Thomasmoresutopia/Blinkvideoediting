@@ -1,6 +1,6 @@
 import { test, expect } from 'vitest'
-import { area, contours, solids } from '/home/user/contrechamp-193/src/engine/trace'
-import { angles, app4, inv4, mul4, project, ray, rot4, trs, look, quat4, toQuat, camDefault, hitPlane } from '/home/user/contrechamp-193/src/engine/space'
+import { area, contours, solids } from '../src/engine/trace'
+import { angles, app4, inv4, mul4, project, ray, rot4, trs, look, quat4, toQuat, camDefault, hitPlane } from '../src/engine/space'
 test('t', () => {
   const w = 200, h = 200, a = new Float32Array(w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const r = Math.hypot(x - 100, y - 100); a[y * w + x] = Math.min(Math.max(0, Math.min(1, 80.5 - r)), Math.max(0, Math.min(1, r - 39.5))) }
   const s = solids(a, w, h); console.log(s.length, s[0].holes.length, area(s[0].out), Math.PI * 6400, area(s[0].holes[0]), Math.PI * 1600, s[0].out.length, contours(a, w, h).length)

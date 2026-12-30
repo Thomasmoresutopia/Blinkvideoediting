@@ -1,0 +1,505 @@
+{
+ "machine": "Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cœurs, 16 Go, sans carte graphique",
+ "scenarios": {
+  "01": {
+   "titre": "Entretien de 30 minutes vers un portrait de 90 secondes",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "12/12",
+   "echecs": [],
+   "appels": 10,
+   "caracteres": 24598,
+   "accords": 0,
+   "erreurs": [],
+   "lecture_s": 663.8,
+   "rendu_s": 125.8,
+   "premier_montage_s": 668.3,
+   "duree_s": 793.7,
+   "ram_mo": 3495,
+   "jetons_estimes": 6833,
+   "cout": null
+  },
+  "02": {
+   "titre": "Scène de fiction, trois prises",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "6/6",
+   "echecs": [],
+   "appels": 8,
+   "caracteres": 7312,
+   "accords": 0,
+   "erreurs": [],
+   "premier_montage_s": 28,
+   "duree_s": 28.2,
+   "ram_mo": 2184,
+   "jetons_estimes": 2031,
+   "cout": null
+  },
+  "03": {
+   "titre": "Trois caméras et un son enregistré à part",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "4/4",
+   "echecs": [],
+   "appels": 3,
+   "caracteres": 1732,
+   "accords": 0,
+   "erreurs": [],
+   "premier_montage_s": 23.7,
+   "duree_s": 24.1,
+   "ram_mo": 885,
+   "jetons_estimes": 481,
+   "cout": null
+  },
+  "04": {
+   "titre": "Documentaire avec illustrations",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "4/4",
+   "echecs": [],
+   "appels": 11,
+   "caracteres": 10874,
+   "accords": 0,
+   "erreurs": [],
+   "rendu_s": 104.9,
+   "premier_montage_s": 59,
+   "duree_s": 171.9,
+   "ram_mo": 4413,
+   "jetons_estimes": 3021,
+   "cout": null
+  },
+  "05": {
+   "titre": "Publicité de 30 secondes",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "5/5",
+   "echecs": [],
+   "appels": 9,
+   "caracteres": 5486,
+   "accords": 0,
+   "erreurs": [],
+   "rendu_s": 84.9,
+   "premier_montage_s": 2.4,
+   "duree_s": 90.2,
+   "ram_mo": 1660,
+   "jetons_estimes": 1524,
+   "cout": null
+  },
+  "06": {
+   "titre": "Cinq formats courts",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "15/15",
+   "echecs": [],
+   "appels": 22,
+   "caracteres": 5723,
+   "accords": 0,
+   "erreurs": [],
+   "rendu_s": 239.1,
+   "premier_montage_s": 1.2,
+   "duree_s": 243.5,
+   "ram_mo": 1337,
+   "jetons_estimes": 1590,
+   "cout": null
+  },
+  "07": {
+   "titre": "Narration sans dialogue",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "3/3",
+   "echecs": [],
+   "appels": 8,
+   "caracteres": 7017,
+   "accords": 0,
+   "erreurs": [],
+   "premier_montage_s": 12.2,
+   "duree_s": 14.2,
+   "ram_mo": 2077,
+   "jetons_estimes": 1949,
+   "cout": null
+  },
+  "08": {
+   "titre": "Changement de rythme",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "2/2",
+   "echecs": [],
+   "appels": 4,
+   "caracteres": 8785,
+   "accords": 0,
+   "erreurs": [],
+   "rythme": [
+    {
+     "from": 0.031,
+     "to": 29.998,
+     "bpm": 96,
+     "level": -18.8
+    },
+    {
+     "from": 29.998,
+     "to": 59.582,
+     "bpm": 144,
+     "level": -16.6
+    }
+   ],
+   "premier_montage_s": 2.6,
+   "duree_s": 2.9,
+   "ram_mo": 907,
+   "jetons_estimes": 2440,
+   "cout": null
+  },
+  "09": {
+   "titre": "Correction précise d’un montage existant",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "5/5",
+   "echecs": [],
+   "appels": 3,
+   "caracteres": 1083,
+   "accords": 0,
+   "erreurs": [],
+   "premier_montage_s": 1.1,
+   "duree_s": 2.1,
+   "ram_mo": 753,
+   "jetons_estimes": 301,
+   "cout": null
+  },
+  "10": {
+   "titre": "Composition 3D",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "4/4",
+   "echecs": [],
+   "appels": 5,
+   "caracteres": 2466,
+   "accords": 0,
+   "erreurs": [],
+   "rendu_s": 85.6,
+   "image": "/tmp/ccv-lRwxVc/3d.mp4",
+   "premier_montage_s": 1.1,
+   "duree_s": 89.4,
+   "ram_mo": 1478,
+   "jetons_estimes": 685,
+   "cout": null
+  },
+  "11": {
+   "titre": "Objet inséré dans un plan filmé",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "2/2",
+   "echecs": [],
+   "appels": 4,
+   "caracteres": 1835,
+   "accords": 0,
+   "erreurs": [],
+   "rendu_s": 186.7,
+   "pose": {
+    "clip": "csfl77dut",
+    "node": "objet",
+    "solve": "camszyw9asz",
+    "solved_now": true,
+    "position_m": [
+     0.09687,
+     0.7641,
+     0.94106
+    ],
+    "size_m": 0.3,
+    "distance_m": 3.8,
+    "rests_on": {
+     "kind": "surface",
+     "tracked_points": 99,
+     "height_m": 0.764
+    },
+    "light": {
+     "from": "dessus",
+     "power": 0.1064,
+     "soft": 11.8,
+     "color": "#f1ffe7",
+     "guessed": true
+    },
+    "shadow": true,
+    "grain": 0.0242,
+    "anchor": {
+     "slip_px": 0.43,
+     "worst_frame": 22,
+     "checked_frames": 23,
+     "by": "détails du décor revus dans l’image, en pixels d’une image de 1920"
+    },
+    "doubts": [
+     "Échelle du plan supposée (objectif à 1,60 m du sol). orient_camera la règle sur une longueur réelle.",
+     "Lumière supposée venir du dessus, d’après les parties claires de l’image. Corrige avec light.",
+     "La profondeur calculée ne s’accorde pas avec la caméra retrouvée : l’objet ne passera derrière rien. Détoure ce qui doit passer devant et donne front."
+    ]
+   },
+   "premier_montage_s": 0.8,
+   "duree_s": 242.8,
+   "ram_mo": 2698,
+   "jetons_estimes": 510,
+   "cout": null
+  },
+  "12": {
+   "titre": "Étalonnage cohérent de plusieurs caméras",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "2/2",
+   "echecs": [],
+   "appels": 5,
+   "caracteres": 1603,
+   "accords": 0,
+   "erreurs": [],
+   "rendu_s": 13,
+   "ecart_avant": [
+    41.6,
+    21.4
+   ],
+   "ecart_apres": [
+    6.1,
+    1.2
+   ],
+   "premier_montage_s": 0.5,
+   "duree_s": 18.5,
+   "ram_mo": 1517,
+   "jetons_estimes": 445,
+   "cout": null
+  },
+  "13": {
+   "titre": "Nettoyage et mixage de dialogues",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "4/4",
+   "echecs": [],
+   "appels": 11,
+   "caracteres": 2816,
+   "accords": 0,
+   "erreurs": [],
+   "rendu_s": 1.9,
+   "ecart_voix_db": [
+    20.5,
+    0.5
+   ],
+   "ronflement_db": [
+    [
+     -0.8,
+     -21.5,
+     -13.6
+    ],
+    [
+     -15.3,
+     -37.9,
+     -30.1
+    ]
+   ],
+   "premier_montage_s": 0.9,
+   "duree_s": 8.7,
+   "ram_mo": 1138,
+   "jetons_estimes": 782,
+   "cout": null
+  },
+  "14": {
+   "titre": "Cinquante modifications successives",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "4/4",
+   "echecs": [],
+   "appels": 53,
+   "caracteres": 11567,
+   "accords": 0,
+   "erreurs": [],
+   "par_geste_ms": 162,
+   "refuses": 0,
+   "rendu_s": 36.7,
+   "premier_montage_s": 0.8,
+   "duree_s": 51.8,
+   "ram_mo": 1429,
+   "jetons_estimes": 3213,
+   "cout": null
+  },
+  "15": {
+   "titre": "Annulation et retour complets",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "5/5",
+   "echecs": [],
+   "appels": 37,
+   "caracteres": 7786,
+   "accords": 0,
+   "erreurs": [],
+   "premier_montage_s": 0.8,
+   "duree_s": 6.6,
+   "ram_mo": 926,
+   "jetons_estimes": 2163,
+   "cout": null
+  },
+  "16": {
+   "titre": "Projet long : plusieurs centaines de plans",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "5/5",
+   "echecs": [],
+   "appels": 9,
+   "caracteres": 180008,
+   "accords": 0,
+   "erreurs": [],
+   "rushes": 120,
+   "import_s": 94.8,
+   "ms": {
+    "poser_600": 187,
+    "couper": 329,
+    "annuler": 94,
+    "lire": 33,
+    "controler": 48,
+    "enregistrer": 2330,
+    "rouvrir": 130
+   },
+   "rendu_s": 38.2,
+   "premier_montage_s": 95.1,
+   "duree_s": 138.7,
+   "ram_mo": 1257,
+   "jetons_estimes": 50002,
+   "cout": null
+  },
+  "17": {
+   "titre": "Coupure et reprise",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "4/4",
+   "echecs": [],
+   "appels": 4,
+   "caracteres": 1535,
+   "accords": 0,
+   "erreurs": [],
+   "premier_montage_s": 0.8,
+   "duree_s": 13.3,
+   "ram_mo": 841,
+   "jetons_estimes": 426,
+   "cout": null
+  },
+  "18": {
+   "titre": "Sans réseau",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "3/3",
+   "echecs": [],
+   "appels": 8,
+   "caracteres": 2770,
+   "accords": 0,
+   "erreurs": [],
+   "lecture": {
+    "read": [
+     {
+      "media": "mgw282ji0",
+      "name": "atelier.mp4",
+      "cards": 1
+     },
+     {
+      "media": "mgw288rdl",
+      "name": "entretien-luthier.mp4",
+      "cards": 3,
+      "voices": 2
+     },
+     {
+      "media": "mgw28uc1n",
+      "name": "ville.mp4",
+      "cards": 1
+     }
+    ],
+    "people": [
+     {
+      "id": "pewq8x6gpc",
+      "name": "Voix 1",
+      "voices": [
+       "mgw288rdl/A"
+      ],
+      "source": "suppose"
+     },
+     {
+      "id": "pewq8x7xm1",
+      "name": "Voix 2",
+      "voices": [
+       "mgw288rdl/B"
+      ],
+      "source": "suppose"
+     }
+    ]
+   },
+   "rendu_s": 12.2,
+   "premier_montage_s": 31.4,
+   "duree_s": 46.2,
+   "ram_mo": 2795,
+   "jetons_estimes": 769,
+   "cout": null
+  },
+  "19": {
+   "titre": "Budget d’IA limité",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "5/5",
+   "echecs": [],
+   "appels": 7,
+   "caracteres": 4657,
+   "accords": 0,
+   "erreurs": [],
+   "devis": [
+    {
+     "tool": "ai_generate",
+     "model": "fal-ai/veo3.1",
+     "usd": 3.2,
+     "online": true
+    },
+    {
+     "tool": "transcribe",
+     "usd": 0,
+     "online": false,
+     "compute_seconds": [
+      15,
+      87
+     ]
+    }
+   ],
+   "premier_montage_s": 0.5,
+   "duree_s": 0.7,
+   "ram_mo": 686,
+   "jetons_estimes": 1294,
+   "cout": null
+  },
+  "20": {
+   "titre": "Export et réimport du master",
+   "conduite": "écrite d’avance",
+   "joue": true,
+   "reussi": true,
+   "controles": "6/6",
+   "echecs": [],
+   "appels": 19,
+   "caracteres": 3736,
+   "accords": 0,
+   "erreurs": [],
+   "rendu_s": 175.1,
+   "ecart_images": 0.2,
+   "premier_montage_s": 0.9,
+   "duree_s": 213.4,
+   "ram_mo": 1655,
+   "jetons_estimes": 1038,
+   "cout": null
+  }
+ },
+ "date": "2026-12-30"
+}

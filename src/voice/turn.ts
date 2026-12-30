@@ -5,7 +5,7 @@ export interface Scene {
   /** Réglage « répondre à toute phrase ». */ always: boolean
   /** La conversation est restée ouverte après le dernier échange. */ open: boolean
   playing: boolean; busy: boolean; speaking: boolean; /** Prise de voix en cours : tout ce qui se dit est du texte, sauf « stop ». */ recording?: boolean
-  /** Question posée à voix haute, en attente d'une réponse. */ asking: 'permission' | 'spend' | null
+  /** Question posée à voix haute, en attente d'une réponse. */ asking: 'permission' | 'spend' | 'consent' | null
   /** Ce que la voix de l'application vient de dire : son écho dans le micro n'est pas un ordre. */ said?: string
 }
 export type Act = { do: 'none' } | { do: 'wake' } | { do: 'order'; hit: Hit; text: string } | { do: 'answer'; yes?: boolean; pick?: number } | { do: 'correct' | 'ask'; text: string } | { do: 'unaddressed'; text: string }

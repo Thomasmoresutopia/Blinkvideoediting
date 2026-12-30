@@ -60,3 +60,16 @@ export function orient(s: Solve, t: number, aspect: number, o: Orient): { solve:
   if (o.origin) { const p = flat(o.origin); z = reframe(z, o.ground?.length || s.fixed ? [p[0], 0, p[2]] : p, rot4([0, 0, 0]), 1) }
   return { solve: z, notes }
 }
+
+export interface Support { /** Où l'objet se pose. */ p: V3; /** Points suivis qui portent cette surface, et leur étendue autour de l'objet, en mètres. */ points: number; reach: number; kind: 'surface' | 'sol' | 'supposé'; /** Écart moyen des points à la surface, en mètres. */ off: number }
+/** La surface horizontale (table, sol, étagère) vue en (x, y) : la hauteur que confirment le plus de points suivis autour de l'endroit montré. */
+export function support(s: Solve, c: Cam, aspect: number, at: XY): Support | null {
+  const r = ray(c, aspect, ...at), eye = at4(c.m), pts = s.points.filter(p => p[3] === undefined || p[3] < 3).map(p => p.slice(0, 3) as V3), hit = (h: number) => hitPlane(r, [0, h, 0], [0, 1, 0])
+  if (!s.fixed && pts.length) {
+    const near = pts.map(p => ({ p, z: project(c, aspect, p) })).filter(q => q.z[2] > 0 && Math.hypot(q.z[0] - at[0], (q.z[1] - at[1]) / aspect) < 0.3); let best: { h: number; v: number } | undefined
+    for (const q of near) { const P = hit(q.p[1]); if (!P) continue; const D = len(sub(P, eye)), tol = D * 0.006, R = D * 0.22; let v = 0; for (const k of near) { const e = (k.p[1] - q.p[1]) / tol, d = Math.hypot(k.p[0] - P[0], k.p[2] - P[2]); if (Math.abs(e) < 3 && d < R) v += Math.exp(-e * e / 2) * (1 - d / R) } if (!best || v > best.v) best = { h: q.p[1], v } }
+    if (best && best.v > 1.6) { let h = best.h, l: V3[] = []; for (let i = 0; i < 4; i++) { const P = hit(h); if (!P) break; const D = len(sub(P, eye)); l = near.map(q => q.p).filter(p => Math.abs(p[1] - h) < D * 0.012 && Math.hypot(p[0] - P[0], p[2] - P[2]) < D * 0.3); if (l.length < 4) break; const y = l.map(p => p[1]).sort((a, b) => a - b); h = y[y.length >> 1] } const P = hit(h)
+      if (P && l.length >= 4) { const d = l.map(p => Math.hypot(p[0] - P[0], p[2] - P[2])).sort((a, b) => a - b); return { p: P, points: l.length, reach: d[Math.floor(d.length * 0.85)], kind: Math.abs(h) < len(sub(P, eye)) * 0.012 ? 'sol' : 'surface', off: l.reduce((a, p) => a + Math.abs(p[1] - h), 0) / l.length } } }
+  }
+  const g = hit(0); return g && len(sub(g, eye)) < 200 ? { p: g, points: 0, reach: 0, kind: 'supposé', off: 0 } : null
+}

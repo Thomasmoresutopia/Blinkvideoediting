@@ -4,6 +4,21 @@ Montage, étalonnage et effets visuels pilotés à la voix par l'agent IA de vot
 
 **Contrechamp est un logiciel libre**, sous licence [GNU GPL version 3 ou ultérieure](LICENSE), comme Blender. Vous pouvez l’utiliser, l’étudier, le modifier et le partager, y compris pour un travail payé. Les films que vous faites avec lui vous appartiennent. Pour participer : [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Version 3.0 · L’IA prépare le film, vous le dirigez
+
+- **Mon film.** Personnes, scènes, décisions et préférences que Contrechamp garde d’une séance à l’autre. Tout se lit, se corrige, s’efface et s’exporte. Aucune préférence n’est retenue sans votre accord.
+- **Lecture des rushes sur la machine.** Voix séparées, visages, valeurs de plan, mouvements, netteté. « Trouve quand elle parle de son père » ramène au passage exact, avec la raison de chaque résultat.
+- **Premier jet et variantes.** Un conducteur en cartes, relié au montage, à partir des rushes ou d’un scénario. Six styles de variantes se comparent côte à côte, sans recopier un seul rush.
+- **Décisions.** L’agent propose, l’application simule et montre les conséquences, vous acceptez tout, une partie ou rien. Un plan protégé le reste.
+- **Objet posé dans un plan filmé.** La caméra du plan est retrouvée, le sol, l’ombre, la lumière, le grain et ce qui passe devant sont accordés. Ce qui n’a pas pu être mesuré est écrit.
+- **Musique.** Les temps d’un morceau se repèrent, même s’il change d’allure, et les coupes s’y calent : « Cale les coupes sur la musique ».
+- **Contrôle.** Vérifications techniques, de continuité et de fidélité à votre demande, puis relecture du fichier livré.
+- **Sûreté.** Enregistrement d’un seul tenant, copies échelonnées, reprise après un plantage, vraie interruption des calculs longs, mode local strict, budget.
+
+Tout ce que l’agent fait se fait aussi à la main, sans IA et sans réseau. Mesures et échecs : [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Limites : [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
+
+Essais après compilation : `node tests/bench/scenarios.mjs`, `node tests/film.mjs`, `node tests/mission.mjs`, `node tests/place.mjs`, `node tests/rhythm.mjs`.
+
 ## Version 2.1 · Espace 3D, voix plus légère, logiciel libre
 
 - **Scène 3D dans la timeline.** Images, formes, texte et logo en volume, modèles glTF, GLB, FBX, OBJ, STL, PLY et USDZ avec leurs animations, lumières à ombres douces, ciel, caméra avec profondeur de champ et flou de bougé. Effets → Espace 3D, ou « Ajoute un titre en volume qui dit… ».

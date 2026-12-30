@@ -1,0 +1,35 @@
+{
+  "machine": "Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cœurs, 16 Go, sans carte graphique",
+  "date": "2026-12-30",
+  "demarrage_ms": 836,
+  "outils": 155,
+  "outils_caracteres": 132652,
+  "outils_jetons_estimes": 36848,
+  "plans_100": {
+    "pose_ms": 37.2,
+    "coupe_ms": 1.7,
+    "annule_ms": 3.9,
+    "json_mo": 0.1,
+    "serialise_ms": 0.6
+  },
+  "plans_500": {
+    "pose_ms": 232.3,
+    "coupe_ms": 7.2,
+    "annule_ms": 3.9,
+    "json_mo": 0.22,
+    "serialise_ms": 0.8
+  },
+  "plans_3000": {
+    "pose_ms": 9658.2,
+    "coupe_ms": 23.5,
+    "annule_ms": 6.9,
+    "json_mo": 1,
+    "serialise_ms": 3.3
+  },
+  "sauvegarde_3000_plans_ms": 28.8,
+  "get_timeline_3000": {
+    "ms": 57,
+    "caracteres": 87671
+  },
+  "memoire_mo": 831
+}
