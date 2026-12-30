@@ -22,6 +22,8 @@ export function rot4(r: V3): M4 { const [x, y, z] = r.map(v => v * Math.PI / 180
 export function angles(m: M4): V3 { const s = -m[9], k = 180 / Math.PI; return Math.abs(s) < 0.9999999 ? [Math.asin(Math.max(-1, Math.min(1, s))) * k, Math.atan2(m[8], m[10]) * k, Math.atan2(m[1], m[5]) * k] : [Math.sign(s) * 90, Math.atan2(-m[2], m[0]) * k, 0] }
 export const scale4 = (s: V3): M4 => [s[0], 0, 0, 0, 0, s[1], 0, 0, 0, 0, s[2], 0, 0, 0, 0, 1]
 export function trs(p: V3, r: V3 = [0, 0, 0], s: V3 = [1, 1, 1]): M4 { const m = mul4(rot4(r), scale4(s)); m[12] = p[0]; m[13] = p[1]; m[14] = p[2]; return m }
+/** Place d'un objet d'après ses réglages : il tourne et grandit autour de son pivot, donné dans son propre repère. */
+export function placed(v: Record<string, any>): M4 { const k = +(v.scale ?? 1) || 1e-6, m = trs(v.pos, v.rot, [k, k, k]), q = v.pivot as V3 | undefined; if (!q || !(q[0] || q[1] || q[2])) return m; const d = dir4(m, q); m[12] += q[0] - d[0]; m[13] += q[1] - d[1]; m[14] += q[2] - d[2]; return m }
 /** Regarde de `p` vers `t`, avec un roulis en degrés. L'axe z de la matrice s'éloigne de la cible. */
 export function look(p: V3, t: V3, roll = 0): M4 {
   let z = unit(sub(p, t)); if (len(sub(p, t)) < 1e-9) z = [0, 0, 1]; let x = cross([0, 1, 0], z); x = len(x) < 1e-6 ? [1, 0, 0] : unit(x); const y = cross(z, x), m = [...x, 0, ...y, 0, ...z, 0, ...p, 1]
@@ -67,7 +69,7 @@ export function unbend(k: number, aspect: number, x: number, y: number): [number
 export function hitPlane(r: { o: V3; d: V3 }, p: V3, n: V3): V3 | null { const k = dot(r.d, n); if (Math.abs(k) < 1e-6) return null; const t = dot(sub(p, r.o), n) / k; return t > 0 ? add(r.o, mul(r.d, t)) : null }
 
 /** Caméra retrouvée à partir d'un plan filmé. `poses` : une ligne par image du média, [x, y, z, qx, qy, qz, qw]. */
-export interface Solve { id: string; label: string; media: string; from: number; fps: number; focal: number; sensor: number; k1?: number; poses: number[][]; /** Points du décor : x, y, z, puis erreur en pixels. */ points: number[][]; /** Écart moyen entre les points filmés et leur reprojection, en pixels d'une image de 1920. */ error: number; /** Part des images retrouvées. */ kept: number; fixed?: boolean }
+export interface Solve { id: string; label: string; media: string; from: number; fps: number; focal: number; sensor: number; k1?: number; poses: number[][]; /** Points du décor : x, y, z, puis erreur en pixels. */ points: number[][]; /** Écart moyen entre les points filmés et leur reprojection, en pixels d'une image de 1920. */ error: number; /** Part des images retrouvées. */ kept: number; fixed?: boolean; /** Pour chaque image : écart moyen en pixels, points en accord, points suivis. */ per?: number[][]; /** Échelle réglée sur une vraie mesure, et non supposée. */ known?: boolean }
 export function poseAt(s: Solve, t: number): M4 { const x = Math.max(0, Math.min(s.poses.length - 1, (t - s.from) * s.fps)), i = Math.min(s.poses.length - 1, Math.floor(x + 1e-6)), k = Math.max(0, x - i), a = s.poses[i], b = s.poses[Math.min(s.poses.length - 1, i + 1)]; return quat4(slerp(a.slice(3), b.slice(3), k), [0, 1, 2].map(j => a[j] + (b[j] - a[j]) * k) as V3) }
 
 /** Suite quasi aléatoire bien répartie, pour les échantillons de flou, d'ombre douce et de bord. */

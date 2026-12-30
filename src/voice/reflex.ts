@@ -1,5 +1,8 @@
 // Ordres immédiats : exécutés sur la machine, sans attendre l'agent. Un ordre qui ne s'applique pas ici rend null, et l'agent le reprend.
-import { cancelAgent } from '../agent/session'
+import { live as liveMission, pause as pauseMission, resume as resumeMission } from '../app/missions'
+import { remarks as remarksNow } from '../app/watch'
+import { ask, cancelAgent } from '../agent/session'
+import { findBeats } from '../app/rhythm'
 import { call } from '../app/native'
 import { commit, current, dispatch, finder, fresh, get, jump, open, play, redo, saveAs, seek, set, tlOf, toast, undo, undoTurn, type Page } from '../app/store'
 import { fullGrade } from '../core/grades'
@@ -15,6 +18,7 @@ import { enqueue, levelClips, loadSubtitles, returnVfx, runQueue, sendVfx, stopQ
 import { FORMATS } from '../core/formats'
 import { anglesAt, autoAngles, syncAngles, syncSound } from '../agent/post-tools'
 import { showCam } from '../ui/Cams'
+import { voiceDecide } from '../ui/Decisions'
 import { finish, here, lastAsk, record, recording, type Ask } from './record'
 import { hush, lastSaid, say, silenceReply } from './speech'
 
@@ -72,6 +76,8 @@ const PLACE: [RegExp, string, string][] = [[/telephone/, 'telephone', 'Au télé
 const heard = (): string[] => { const l = [...new Set(need().map(sound).filter(Boolean).map(c => c!.id))]; if (!l.length) throw new Error('Il n’y a pas de son à cet endroit.'); return l }
 const title = (s: string) => s[0].toUpperCase() + s.slice(1), s = (n: number) => n > 1 ? 's' : '', err = (e: any) => String(e?.message ?? e).replace(/^.*?Error: /, '')
 /** Un travail plus long qu'une phrase : on répond tout de suite, on prévient à la fin. */
+/** Musiques du montage : les sons posés sur une piste de musique, sinon ceux qui ne viennent pas d'un plan filmé. */
+const music = () => { const p = get().project, tl = tlOf(), l = Object.values(tl.clips).filter(c => c.media && !c.link && tl.tracks.find(t => t.id === c.track)?.kind === 'audio' && p.media[c.media]?.kind === 'audio'), m = l.filter(c => tl.tracks.find(t => t.id === c.track)?.role === 'musique'); return [...new Set((m.length ? m : l).map(c => c.media!))] }
 const later = (start: Done, job: Promise<string>): Done => { job.then(m => { toast(m); say(`${m}.`) }, e => { toast(err(e), true); if (!/Annulé/.test(err(e))) say(err(e)) }); return start }
 const VOICES = ['F1', 'M1', 'F2', 'M2', 'F3', 'M3', 'F4', 'M4', 'F5', 'M5']
 
@@ -89,6 +95,11 @@ const A: Record<string, (...a: string[]) => R | Promise<R>> = {
   nextMark: () => { const m = tlOf().markers.find(m => m.t > get().playhead); if (!m) return { text: 'Pas d’autre repère', bad: true }; seek(m.t); return m.text }, prevMark: () => { const m = tlOf().markers.filter(m => m.t < get().playhead).pop(); if (!m) return { text: 'Pas d’autre repère', bad: true }; seek(m.t); return m.text },
   move: (w, n, u) => { seek(get().playhead + (w === 'avance' || w === 'saute' ? 1 : -1) * frames(n, u)); return tc(tlOf(), get().playhead) }, start: () => { seek(0); return 'Début' }, end: () => { seek(duration(tlOf()) - 1); return 'Fin' }, gotoFrame: n => { seek(+n); return `Image ${n}` }, loop: () => { set({ loop: true }); play(true); return 'En boucle' }, unloop: () => { set({ loop: false }); return 'Sans boucle' },
   mono: () => { const l = need(); commit(l.map(c => ['grade', { clips: [c.id], new_node: 'Noir et blanc', set: { sat: 0 } }]), { ...by, label: 'Noir et blanc' }); return `Noir et blanc, ${plans(l)}` }, ungrade: () => { const l = need(); commit(l.map(c => ['update_nodes', { clip: c.id, reset: true }]), { ...by, label: 'Retirer l’étalonnage' }); return 'Étalonnage retiré' }, copyGrade: n => grade(nth(n)), copyGradePrev: () => { const c = need()[0], l = shots(tlOf()), i = l.findIndex(x => x.id === c.id); return i > 0 ? grade(l[i - 1]) : null },
+  propYes: () => voiceDecide.yes(), propNo: () => voiceDecide.no(), propSee: () => voiceDecide.see(), decisions: () => { set({ space: 'decisions' }); return 'Décisions' }, studio: () => { set({ space: 'studio' }); return 'Studio' }, filmSpace: () => { set({ space: 'film' }); return 'Mon film' }, copies: () => { set({ dialog: 'copies' }); return 'Copies de secours' },
+  remarks: () => { set({ space: 'decisions' }); const l = remarksNow(), hard = l.filter(c => c.level === 'bloquant' || c.level === 'important'); return { text: l.length ? `${l.length} remarque${l.length > 1 ? 's' : ''}` : 'Rien à signaler', say: l.length ? `${hard.length ? '' : 'Rien de grave. '}${(hard.length ? hard : l).slice(0, 3).map(c => c.text).join('. ')}.` : 'Je ne vois rien à signaler dans ce montage.' } },
+  pauseMission: () => { const m = liveMission(); if (!m) return { text: 'Aucun travail en cours', bad: true }; pauseMission(m.id, 'Mise en pause par vous'); cancelAgent(); return { text: 'Travail en pause', say: 'Je m’arrête là. Dites « reprends le travail » pour continuer.' } }, goMission: () => { const m = liveMission(); if (!m) return null; if (m.state === 'pause') resumeMission(m.id, 'user'); ask('Reprends la mission en cours là où elle s’est arrêtée. Commence par mission status.', true); return { text: 'Travail repris', say: 'Je reprends.' } },
+  hold: () => { const l = need(); dispatch('protect_clips', { clips: l.map(c => c.id), on: true }, by); return `Protégé : ${plans(l)}` }, unhold: () => { const l = need(); dispatch('protect_clips', { clips: l.map(c => c.id), on: false }, by); return `Protection levée : ${plans(l)}` },
+  freer: async () => { await voiceSet({ freedom: 'direct' }); return { text: 'L’agent agit sans demander', say: 'D’accord, j’agis sans demander. Tout reste annulable.' } }, stricter: async () => { await voiceSet({ freedom: 'toujours' }); return { text: 'L’agent demande à chaque geste', say: 'Je vous demanderai avant chaque modification.' } }, usual: async () => { await voiceSet({ freedom: 'grandes' }); return { text: 'L’agent demande pour les grandes modifications', say: 'Je vous demanderai seulement avant les grandes modifications.' } },
   cam: n => { const s = get(), at = s.playing ? s.voice.at ?? s.playhead : undefined; showCam(+n, at); return `Caméra ${n}` }, camCut: n => { const s = get(); showCam(+n, s.playing ? s.voice.at ?? s.playhead : s.playhead); return `Caméra ${n}` }, cams: () => { set({ cams: true }); return anglesAt(get().playhead) ? 'Caméras' : null }, noCams: () => { set({ cams: false }); return 'Caméras masquées' },
   makeCams: async () => {
     const p = get().project, l = [...new Set(get().selection.map(i => tlOf().clips[i]?.media).filter(Boolean))] as string[], ms = (l.length > 1 ? l.map(i => p.media[i]) : Object.values(p.media)).filter(m => m?.kind === 'video' && !m.comp && m.status === 'ready').sort((a, b) => a.name.localeCompare(b.name, 'fr', { numeric: true })); if (ms.length < 2 || ms.length > 16) return null
@@ -116,6 +127,9 @@ const A: Record<string, (...a: string[]) => R | Promise<R>> = {
     void exportFile({ format: id }).then(r => { toast(`Prêt : ${name(r.file)}`); say(`C’est prêt : ${what}, dans le dossier Vidéos.`) }, e => { const m = String(e?.message ?? e).replace(/^.*?Error: /, ''); toast(m, true); if (!/Annulé/.test(m)) say(`L’export s’est arrêté. ${m}`) })
     return { text: `Export : ${F.label}`, say: `J’exporte ${what}. Je vous préviens quand c’est prêt.` }
   },
+  beatFind: () => { const l = music(); if (!l.length) return null; return later({ text: 'Je cherche les temps', say: 'J’écoute la musique.' }, Promise.all(l.map(m => findBeats(m))).then(r => { const b = r.filter(x => x.beats.length); if (!b.length) throw new Error('Aucune pulsation trouvée'); return `${Math.round(b[0].bpm)} temps par minute${b[0].sure < 0.3 ? ', pulsation peu nette' : ''}` })) },
+  beatCut: () => { const l = music(); if (!l.length) return null; return later({ text: 'Je cale les coupes', say: 'J’écoute la musique, puis je cale les coupes.' }, Promise.all(l.map(m => findBeats(m))).then(() => { const r = dispatch('cut_on_beats', {}, { by: 'voice' }), n = r.moved + r.already, k = r.too_far + r.no_handles; return `${n} coupe${n > 1 ? 's' : ''} sur un temps${k ? `, ${k} laissée${k > 1 ? 's' : ''} en place` : ''}` })) },
+  stopJob: () => { const l = Object.values(get().jobs).filter(j => j.state === 'run'); if (!l.length) return { text: 'Aucun calcul en cours', bad: true }; l.forEach(j => void call('jobs.cancel', j.id)); return { text: l.length > 1 ? `${l.length} calculs arrêtés` : 'Calcul arrêté' } },
   noDeliver: () => { const l = Object.values(get().jobs).filter(j => j.state === 'run' && j.label.startsWith('Export')); if (!l.length) return { text: 'Aucun export en cours', bad: true }; l.forEach(j => void call('jobs.cancel', j.id)); return 'Export annulé' },
   louder: db => louder(1, db), quieter: db => louder(-1, db), trackUp: (w, db) => bus(w, 1, db), trackDown: (w, db) => bus(w, -1, db), trackMute: w => quiet(w, true), trackOn: w => quiet(w, false), muteClip: () => { const c = need().map(sound).filter(Boolean) as Clip[]; if (!c.length) return null; dispatch('update_clips', { clips: c.map(x => x.id), audio: { mute: true } }, by); return 'Son du plan coupé' }, unmuteClip: () => { const c = need().map(sound).filter(Boolean) as Clip[]; if (!c.length) return null; dispatch('update_clips', { clips: c.map(x => x.id), audio: { mute: false } }, by); return 'Son du plan remis' },
   again: () => last ? last.again(last.at) : null, less: () => last ? last.again(-last.at / 2) : null,

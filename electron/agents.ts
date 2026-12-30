@@ -35,7 +35,7 @@ export async function which(bins: string[]): Promise<string | undefined> {
 }
 export async function detect(custom?: string) { const o = await Promise.all(AGENTS.map(async a => ({ id: a.id, label: a.label, install: a.install, url: a.url, path: await which(a.bin) }))); return custom ? [...o, { id: 'custom', label: 'Commande personnalisée', install: '', url: '', path: custom }] : o }
 
-export type AgentEvent = { type: 'text' | 'thought'; text: string } | { type: 'tool'; id: string; title?: string; name?: string; status?: string; detail?: string } | { type: 'plan'; entries: { content: string; status: string }[] } | { type: 'mode'; options: any[] } | { type: 'usage'; used: number; size: number; cost?: number } | { type: 'exit'; error?: string }
+export type AgentEvent = { type: 'text' | 'thought'; text: string } | { type: 'tool'; id: string; title?: string; name?: string; status?: string; detail?: string } | { type: 'plan'; entries: { content: string; status: string }[] } | { type: 'mode'; options: any[] } | { type: 'usage'; used: number; size: number; /** Coût cumulé de la session, en dollars, dit par l'agent. */ cost?: number; /** Jetons de cet échange, dits par le serveur local. */ tokens?: number; seconds?: number } | { type: 'exit'; error?: string }
 export interface Ask { title: string; detail: string; options: { id: string; name: string; kind: string }[] }
 interface Opts { id: string; custom?: string; cwd: string; adapters: string; /** Prépare l'adaptateur de Claude Code et rend son fichier. */ claude: () => Promise<string>; node: string; mcp: { url: string; token: string; bridge: string }; onEvent: (e: AgentEvent) => void; onAsk: (a: Ask) => Promise<string | null>; log: (s: string) => void }
 export class AgentLink {

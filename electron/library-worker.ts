@@ -1,5 +1,5 @@
 // Processus de la recherche : parcourt les dossiers, analyse le contenu quand la machine est libre, répond aux requêtes.
-import { net } from 'electron'
+import { modelsFetch } from './fetch-models'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -13,8 +13,7 @@ import * as S from './speech'
 import { frames, windows } from './sampling'
 import { setModelDir } from './vision'
 
-const direct = globalThis.fetch
-globalThis.fetch = async (u: any, o?: any) => { try { return await net.fetch(u instanceof URL ? u.href : u, o) } catch (e) { if (o?.signal?.aborted) throw e; return direct(u, o) } }
+modelsFetch(() => conf ? ['whisper', 'recherche'].map(d => `${conf.models}/${d}`) : [])
 const port: any = (process as any).parentPort, send = (m: any) => port.postMessage(m), wait = (ms: number) => new Promise(r => setTimeout(r, ms))
 interface Conf { ffmpeg: string; cache: string; models: string; home: string; speech: string; language?: string; roots: { path: string; auto: boolean }[]; content: Record<PartName, boolean>; paused: boolean }
 let conf: Conf, L: Library, thumbs = '', busy = false, battery = false, working: string | undefined, download: Status['download'], error: string | undefined, scanning = 0, closed = false; const first = new Set<string>()
@@ -59,7 +58,7 @@ async function loop() {
 }
 async function prepare(part: PartName) {
   if (ready[part]) return; const p = (f: number, label?: string) => { download = { label: label ?? 'Téléchargement', progress: f }; changed() }
-  try { if (part === 'speech') { await S.load(conf.speech, p) } else await M.downloading(part === 'image' ? 'Téléchargement : recherche d’images' : 'Téléchargement : recherche de sons', M.MB[part], p, M.fetchAll[part]); ready[part] = true; L.setMeta('ready:' + part, '1') } catch (e: any) { console.error(part, e); throw new Error(/fetch|network|ENOTFOUND|ECONN|ERR_|locate file|status/i.test(String(e?.message)) ? 'Le modèle de recherche n’a pas pu être téléchargé. Nouvel essai dans une minute.' : `Le modèle de recherche n’a pas démarré : ${String(e?.message).slice(0, 160)}`) } finally { download = undefined; changed() }
+  try { if (part === 'speech') { await S.load(conf.speech, p) } else await M.downloading(part === 'image' ? 'Téléchargement : recherche d’images' : 'Téléchargement : recherche de sons', M.MB[part], p, M.fetchAll[part]); ready[part] = true; L.setMeta('ready:' + part, '1') } catch (e: any) { console.error(part, e); throw new Error(/fetch|network|huggingface|ENOTFOUND|ECONN|ERR_|locate file|status/i.test(String(e?.message)) ? 'Le modèle de recherche n’a pas pu être téléchargé. Nouvel essai dans une minute.' : `Le modèle de recherche n’a pas démarré : ${String(e?.message).slice(0, 160)}`) } finally { download = undefined; changed() }
 }
 /** Les photos vont par paquets : ouvertes en parallèle, comprises d'un seul coup. */
 async function gallery(list: Entry[]) {

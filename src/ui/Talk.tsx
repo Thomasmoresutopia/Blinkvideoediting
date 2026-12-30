@@ -3,10 +3,12 @@ import { ArrowUp, AudioLines, VolumeX, ChevronDown, Mic, Square } from 'lucide-r
 import { memo, useEffect, useRef, useState } from 'react'
 import { ask, cancelAgent, startAgent } from '../agent/session'
 import { call } from '../app/native'
-import { get, redoTurn, set, turnEntries, undoTurn, useStore, useUI, type Ask, type Item, type Turn } from '../app/store'
+import { attempt, get, redoTurn, set, turnEntries, undoTurn, useStore, useUI, type Ask, type Item, type Turn } from '../app/store'
 import { active, lastFrame as duration } from '../core/util'
 import { handsFree, talk } from '../voice/mic'
 import { hush, silenceReply } from '../voice/speech'
+import { pause, resume, stop } from '../app/missions'
+import { PropCard } from './Decisions'
 import { Dialog, IconBtn, Select } from './kit'
 
 const IDEAS: Record<string, string[]> = {
@@ -20,13 +22,14 @@ const IDEAS: Record<string, string[]> = {
 }
 export const Talk = memo(function Talk() {
   const s = useUI('turns', 'asks', 'agent', 'page'), free = useStore(s => !!s.settings.handsFree), some = useStore(s => !!duration(active(s.project)) || Object.keys(s.project.media).length > 0), end = useRef<HTMLDivElement>(null), box = useRef<HTMLDivElement>(null), stick = useRef(true), last = s.turns[s.turns.length - 1], a = s.agent, name = a.list.find(x => x.id === a.id)?.label
-  useEffect(() => { if (stick.current) end.current?.scrollIntoView({ block: 'end' }) }, [s.turns, s.asks])
+  const wait = useStore(s => s.project.film?.proposals)?.filter(p => p.state === 'ouverte')
+  useEffect(() => { if (stick.current) end.current?.scrollIntoView({ block: 'end' }) }, [s.turns, s.asks, wait?.length])
   const ideas = IDEAS[some ? s.page : 'vide']
   return <aside className="talk" aria-label="Conversation avec l’agent">
     <header><button type="button" className={`who ${a.state}`} onClick={() => set({ dialog: 'agent' })}><i aria-hidden />{a.state === 'off' && !a.id ? 'Choisir un agent' : <>{name ?? 'Agent'}<small>{{ off: 'en veille', starting: 'démarre…', ready: 'prêt', busy: 'au travail', error: 'arrêté' }[a.state]}</small></>}<ChevronDown size={14} /></button>{a.options.filter(o => o.category === 'model' || /model/i.test(o.id)).slice(0, 1).map(o => <Select key={o.id} hide label="Modèle" value={o.value} options={o.options.map((x: any) => ({ value: x.value, label: x.name }))} onChange={v => call('agent.option', o.id, v)} />)}</header>
     <div className="turns" ref={box} onScroll={e => { const b = e.currentTarget; stick.current = b.scrollHeight - b.scrollTop - b.clientHeight < 60 }}>
       {!s.turns.length && <div className="hello"><h1>Dites ce que vous voulez voir.</h1><p>{free ? <>Dites <b>« Contrechamp »</b>, puis votre demande.</> : <>Maintenez <kbd>V</kbd> et parlez.</>} L’agent monte, étalonne et truque sous vos yeux. Tout s’annule.</p><ul>{ideas.map(i => <li key={i}><button type="button" onClick={() => ask(i)}>{i}</button></li>)}</ul></div>}
-      {s.turns.map(t => <TurnView key={t.id} t={t} last={t === last} />)}{a.state === 'error' && <div className="err"><p>{a.error}</p><button type="button" onClick={() => startAgent(a.id)}>Relancer</button></div>}{s.asks.map(q => <AskView key={q.id} q={q} />)}<div ref={end} />
+      {s.turns.map(t => <TurnView key={t.id} t={t} last={t === last} />)}{a.state === 'error' && <div className="err"><p>{a.error}</p><button type="button" onClick={() => startAgent(a.id)}>Relancer</button></div>}{wait?.slice(-3).map(x => <PropCard key={x.id} x={x} />)}{s.asks.map(q => <AskView key={q.id} q={q} />)}<MissionCard /><div ref={end} />
     </div><VoiceBar ideas={s.turns.length ? ideas : []} />
   </aside>
 })
@@ -45,7 +48,12 @@ function TurnView({ t, last }: { t: Turn; last: boolean }) {
 }
 function Steps({ items, live }: { items: Item[]; live: boolean }) { const [open, setOpen] = useState(false), ls = items as any[], show = open || ls.length <= 4 ? ls : ls.slice(-3); return <ul className="steps">{show.length < ls.length && <li><button type="button" onClick={() => setOpen(true)}>{ls.length - show.length} gestes de plus</button></li>}{show.map((i, k) => <li key={k} className={i.type === 'change' ? 'chg' : `tl-${i.status}`} title={i.detail}>{i.label}{i.n > 1 && <b> ×{i.n}</b>}{i.status === 'error' && <small>{String(i.detail ?? '').slice(0, 140)}</small>}{live && i.status === 'run' && <JobBar />}</li>)}</ul> }
 function JobBar() { const j = Object.values(useStore(s => s.jobs)).filter(j => j.state === 'run' && !j.label.startsWith('Préparation')).pop(); return j ? <span className="jb"><i style={{ width: `${j.progress * 100}%` }} /><small>{j.message || j.label}</small></span> : null }
-function AskView({ q }: { q: Ask }) { return <div className={`ask ${q.kind}`} data-humain role="alertdialog" aria-label={q.title}><h4>{q.kind === 'permission' ? 'L’agent demande une permission' : 'Génération payante'}</h4><p><b>{q.title}</b></p>{q.detail && <pre>{q.detail}</pre>}<div>{q.options.map(o => <button type="button" key={o.id} className={o.kind.startsWith('allow') ? 'pri' : ''} onClick={() => q.answer?.(o.id)}>{o.name}</button>)}{q.kind === 'permission' && !q.options.some(o => o.kind.startsWith('reject')) && <button type="button" onClick={() => q.answer?.(null)}>Refuser</button>}</div></div> }
+/** Travail long en cours : ses étapes, et de quoi l'arrêter ou le reprendre. */
+function MissionCard() {
+  const m = useStore(s => s.project.film?.missions?.findLast(x => x.state === 'encours' || x.state === 'pause')), busy = useStore(s => s.agent.state === 'busy'); if (!m) return null; const n = m.steps.filter(s => s.state === 'fait' || s.state === 'passe').length
+  return <div className="mission" role="group" aria-label={`Mission : ${m.ask}`}><h4>{m.state === 'pause' ? 'En pause' : 'Travail en cours'}<span>{n} sur {m.steps.length}</span></h4><p>{m.ask}</p><ol>{m.steps.map(s => <li key={s.id} className={s.state} title={s.note}>{s.label}{s.state === 'echec' && s.note ? <small>{s.note}</small> : null}</li>)}</ol>{m.why && <p className="dim">{m.why}</p>}<div data-humain>{m.state === 'pause' ? <button type="button" className="pri" onClick={() => attempt(() => { resume(m.id, 'user'); ask('Reprends la mission en cours là où elle s’est arrêtée. Commence par mission status.') })}>Reprendre</button> : busy ? <button type="button" onClick={() => { pause(m.id, 'Mise en pause par vous'); cancelAgent() }}>Mettre en pause</button> : <button type="button" className="pri" onClick={() => ask('Continue la mission en cours.')}>Continuer</button>}<button type="button" onClick={() => { stop(m.id); if (busy) cancelAgent() }}>Arrêter</button></div></div>
+}
+function AskView({ q }: { q: Ask }) { return <div className={`ask ${q.kind}`} data-humain role="alertdialog" aria-label={q.title}><h4>{q.kind === 'permission' ? 'L’agent demande une permission' : q.kind === 'consent' ? 'Votre accord' : 'Génération payante'}</h4><p><b>{q.title}</b></p>{q.detail && <pre>{q.detail}</pre>}<div>{q.options.map(o => <button type="button" key={o.id} className={o.kind.startsWith('allow') ? 'pri' : ''} onClick={() => q.answer?.(o.id)}>{o.name}</button>)}{q.kind === 'permission' && !q.options.some(o => o.kind.startsWith('reject')) && <button type="button" onClick={() => q.answer?.(null)}>Refuser</button>}</div></div> }
 /** Ce que l'oreille attend, en trois mots. */
 function useEar() {
   const v = useStore(s => s.voice), jobs = useStore(s => s.jobs), st = useStore(s => s.settings), dl = Object.values(jobs).find(j => j.state === 'run' && j.label === 'Écoute de vos ordres'), free = !!st.handsFree, lang = st.call === 'tout'

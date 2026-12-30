@@ -451,11 +451,11 @@ export class Renderer {
     return acc
   }
   /** Encode vers la cible. `present` : canevas (retourné) ; `u8` : texture lisible ; `u16` : 16 bits par canal, dans une texture 16 bits ou empaquetés sur deux texels de 8 bits. */
-  output(tl: Timeline, src: Tex, to: 'present' | 'u8' | 'u16' | 'f32', o: { preview?: boolean; alpha?: boolean; view?: number; cmp?: Tex; split?: number; frame?: number; bg?: [number, number, number] } = {}): Tex | null {
+  output(tl: Timeline, src: Tex, to: 'present' | 'u8' | 'u16' | 'f32', o: { preview?: boolean; alpha?: boolean; view?: number; cmp?: Tex; split?: number; frame?: number; bg?: [number, number, number]; /** Taille du canevas, posée seulement quand l'image est prête : la changer efface l'écran. */ size?: [number, number] } = {}): Tex | null {
     const g = this.gl, out = OUTPUTS[tl.output], sdr = o.preview && out.hdr, sp = sdr ? OUTPUTS.rec709 : out
     g.use(fix(SH.OUTPUT, { uSpace: sp.id, uPack: to === 'u16' ? g.n16 ? 2 : 1 : 0, uAlpha: !!o.alpha, uTone: !!sdr, uDither: to === 'present', uView: o.view ?? 0, uHasCmp: !!o.cmp })).s('uTex', src).m('uM', gamutMatrix('ap1', sp.gamut)).f('uBg', ...(o.bg ?? [0, 0, 0])).f('uPeak', (tl.peak ?? 1000) / 203).i('uFlip', to === 'present' ? 1 : 0).f('uFrame', o.frame ?? 0).f('uSplit', o.split ?? 0)
     g.s('uCmp', o.cmp ?? src)
-    if (to === 'present') { g.draw(null); return null }
+    if (to === 'present') { const c = g.canvas; if (o.size && (c.width !== o.size[0] || c.height !== o.size[1])) [c.width, c.height] = o.size; g.draw(null); return null }
     const t = to === 'u16' ? g.n16 ? g.tex(src.w, src.h, 'u16') : g.tex(src.w * 2, src.h, 'u8') : g.tex(src.w, src.h, to); return g.draw(t)
   }
   /** Image finie (`u16`) → plans vidéo : la carte graphique fait la conversion, et trois à cinq fois moins d'octets partent vers l'encodeur. */

@@ -1,4 +1,5 @@
 import type { Imported } from './models3d'
+import { guard } from '../core/guard'
 import { mediaIn } from '../core/nest'
 import type { Draft } from '../core/script'
 // État de l'application. Le projet vit ici ; toute modification passe par `dispatch`, quel que soit son auteur.
@@ -14,38 +15,46 @@ import { call, type Job } from './native'
 
 setAutoFreeze(false)
 export type Page = 'montage' | 'etalonnage' | 'effets' | 'composition' | 'son' | 'livraison'
-export interface Entry { id: number; label: string; by: Author; turn?: string; key?: string; before: Project; after: Project; at: number }
+export interface Entry { id: number; label: string; by: Author; turn?: string; key?: string; before: Project; after: Project; at: number; /** Proposition dont cette étape est l'application. */ prop?: string }
 export type Item = { type: 'text' | 'thought'; text: string } | { type: 'change'; label: string; n: number } | { type: 'see'; label: string; img: string } | { type: 'tool'; id: string; label: string; status: 'run' | 'done' | 'error'; detail?: string } | { type: 'error'; text: string } | { type: 'file'; path: string; label: string }
 export interface Turn { surveyIds?: string[]; id: string; ask: string; voice?: boolean; by: 'ui' | 'externe'; at: number; items: Item[]; plan?: { content: string; status: string }[]; status: 'queued' | 'run' | 'done' | 'stopped' | 'error' | 'undone'; before?: Project; after?: Project; touched: string[] }
-export interface Ask { id: number; kind: 'permission' | 'spend'; title: string; detail: string; options: { id: string; name: string; kind: string }[]; answer?: (id: string | null) => void }
-export interface Compare { mode: 'grade' | 'turn' | 'still'; split: number; turn?: string; still?: string }
+export interface Ask { id: number; kind: 'permission' | 'spend' | 'consent'; title: string; detail: string; options: { id: string; name: string; kind: string }[]; answer?: (id: string | null) => void }
+export interface Compare { mode: 'grade' | 'turn' | 'still' | 'version'; split: number; turn?: string; /** Autre montage, montré au même instant. */ timeline?: string; still?: string }
 export interface UI {
   script?: Draft
   /** Exports à la suite. */ queue: import('../agent/film-tools').QueueItem[]
   project: Project; file: string | null; saved: Project | null; past: Entry[]; future: Entry[]
   playhead: number; playing: boolean; selection: string[]; inOut: [number, number] | null; hover: string | null
-  page: Page; tab: string; tool: 'select' | 'blade'; snap: boolean; zoom: number; node: string | null; fx: string | null; view: number; compare: Compare | null; overlay: 'none' | 'transform' | 'mask' | 'pick' | 'qualify' | 'warp' | 'node' | 'colour' | 'pen' | 'floor'; /** Vue libre autour d'une scène 3D, sans toucher à la caméra du film. */ eye: Cam | null; gizmo: 'move' | 'turn' | 'scale'; loop: boolean
+  page: Page; tab: string; tool: 'select' | 'blade'; snap: boolean; zoom: number; node: string | null; fx: string | null; view: number; compare: Compare | null; overlay: 'none' | 'transform' | 'mask' | 'drop' | 'pick' | 'qualify' | 'warp' | 'node' | 'colour' | 'pen' | 'floor' | 'zone'; /** Vue libre autour d'une scène 3D, sans toucher à la caméra du film. */ eye: Cam | null; gizmo: 'move' | 'turn' | 'scale'; loop: boolean
   /** Bord dont on choisit la transition. */ trans: 'in' | 'out' | null
   /** Nœuds de composition choisis, et celui dont la visionneuse montre la sortie. */ gsel: string[]; gview: string | null
   /** Masque en cours d'édition : clip, fx:<id>, grade:<id> ou node:<id>. */ maskAt: string
-  jobs: Record<string, Job>; turns: Turn[]; agent: { images?: boolean; id: string; state: 'off' | 'starting' | 'ready' | 'busy' | 'error'; error?: string; options: any[]; list: { id: string; label: string; path?: string; install: string; url: string }[] }
-  asks: Ask[]; toast: { text: string; bad?: boolean; at: number } | null; settings: any; boot: any; dialog: 'settings' | 'agent' | 'keys' | 'recover' | 'versions' | 'script' | null; mediaSel: string[]; voice: { state: 'off' | 'listen' | 'hear' | 'think'; level: number; /** Image du film au moment où la phrase a commencé. */ at?: number; partial?: string; error?: string; /** Conversation ouverte : inutile de rappeler l'application. */ open?: boolean; /** Phrase que dit la voix. */ saying?: string; speechPending?: boolean; replyMuted?: boolean; /** Sort de la dernière phrase entendue. */ last?: { text: string; act: string; at: number }; /** Écoute prête, à télécharger, ou en téléchargement. */ ears?: 'yes' | 'no' | 'wait' };
+  jobs: Record<string, Job>; turns: Turn[]; agent: { images?: boolean; id: string; state: 'off' | 'starting' | 'ready' | 'busy' | 'error'; error?: string; options: any[]; list: { id: string; label: string; path?: string; install: string; url: string; /** Serveur de modèles, et s'il tourne ici. */ server?: boolean; local?: boolean }[] }
+  asks: Ask[]; toast: { text: string; bad?: boolean; at: number } | null; settings: any; boot: any; dialog: 'settings' | 'agent' | 'keys' | 'recover' | 'versions' | 'script' | 'copies' | null; mediaSel: string[]; voice: { state: 'off' | 'listen' | 'hear' | 'think'; level: number; /** Image du film au moment où la phrase a commencé. */ at?: number; partial?: string; error?: string; /** Conversation ouverte : inutile de rappeler l'application. */ open?: boolean; /** Phrase que dit la voix. */ saying?: string; speechPending?: boolean; replyMuted?: boolean; /** Sort de la dernière phrase entendue. */ last?: { text: string; act: string; at: number }; /** Écoute prête, à télécharger, ou en téléchargement. */ ears?: 'yes' | 'no' | 'wait' };
+  /** Espace ouvert : le film et son intention, l'atelier, ou les décisions à prendre. */ space: 'film' | 'studio' | 'decisions'
+  /** Proposition montrée en surimpression dans la timeline et la visionneuse. */ ghost: { id: string; sim: { before: Project; after: Project } } | null
+  /** Remarques de la veille sur le montage ouvert. */ remarks: import('../core/film').Check[]; /** Suppositions faites en posant un objet dans un plan. */ doubts: { clip: string; list: string[] } | null; /** Zone montrée du doigt dans la visionneuse : fractions de l'image, et image de la timeline. */ zone: { x: number; y: number; w: number; h: number; f: number } | null; /** Conducteur ouvert. */ board: string | null
   /** Numéros affichés sur tout ce qui se commande. */ numbers: boolean; help: boolean; /** Prise de voix en cours. */ rec: { state: 'compte' | 'prise'; from: number; to?: number; text?: string; kind: 'voix' | 'doublage'; level: number } | null; /** Caméras d'une scène côte à côte sous l'image. */ cams: boolean; picks: { x: number; y: number; add: boolean }[]
   /** Recherche de fichiers ouverte par-dessus la visionneuse ; `q` est la demande à lancer. */ finder: { open: boolean; q?: string; like?: { path: string; t?: number }; n: number }; library: Status | null
 }
 const p0 = newProject('Sans titre')
 export const useStore = create<UI>(() => ({
   queue: [], project: p0, file: null, saved: p0, past: [], future: [], playhead: 0, playing: false, selection: [], inOut: null, hover: null, page: 'montage', tab: 'medias', tool: 'select', snap: true, zoom: 4, node: null, fx: null, gsel: [], gview: null, view: 0, compare: null, overlay: 'none', eye: null, gizmo: 'move', loop: false, trans: null, maskAt: 'clip', jobs: {}, turns: [],
-  agent: { id: '', state: 'off', options: [], list: [] }, asks: [], toast: null, settings: { keys: {}, recent: [] }, boot: null, dialog: null, mediaSel: [], voice: { state: 'off', level: 0 }, numbers: false, help: false, rec: null, cams: true, picks: [], finder: { open: false, n: 0 }, library: null,
+  agent: { id: '', state: 'off', options: [], list: [] }, asks: [], toast: null, doubts: null, settings: { keys: {}, recent: [] }, boot: null, dialog: null, mediaSel: [], voice: { state: 'off', level: 0 }, numbers: false, help: false, rec: null, cams: true, picks: [], finder: { open: false, n: 0 }, library: null, ghost: null, space: 'studio', remarks: [], zone: null, board: null,
 }))
 export const get = useStore.getState, set = useStore.setState
 /** Abonnement à quelques champs seulement : un panneau ne se redessine pas quand la tête de lecture avance s'il ne la montre pas. */
 export const useUI = <K extends keyof UI>(...k: K[]): { [Q in K]: UI[Q] } => useStore(useShallow(s => { const o: any = {}; for (const q of k) o[q] = s[q]; return o }))
 /** Chaque page retrouve l'onglet qu'on y avait laissé, sinon le sien. */
 const tabOf: Partial<Record<Page, string>> = { effets: 'effets', composition: 'noeud', son: 'mixage', livraison: 'export' }
+/** Ouvrir une page ramène à l'atelier ; quitter une proposition referme son aperçu. */
+useStore.subscribe((s, o) => { if (s.page !== o.page && s.space === o.space && s.space !== 'studio') set({ space: 'studio' }); if (s.ghost && s.project.film?.proposals !== o.project.film?.proposals && s.project.film?.proposals?.find(p => p.id === s.ghost!.id)?.state !== 'ouverte') set({ ghost: null }); if (s.ghost && s.ghost === o.ghost && s.project.timelines !== o.project.timelines) set({ ghost: null }) })
 /** La vue d'un nœud ne vaut que sur la page Composition, pour le plan où il se trouve. */
 useStore.subscribe((s, o) => { if (s.page !== o.page && o.page === 'composition' && (s.gview || s.view > 1)) set({ gview: null, view: 0 }); if (s.eye && !s.gview) set({ eye: null }) })
 useStore.subscribe((s, o) => { if (s.page !== o.page && s.tab === o.tab) { const t = tabOf[s.page] ?? 'medias'; tabOf[o.page] = o.tab; if (t !== s.tab) set({ tab: t }) } })
+const seen = new WeakMap<object, { from: Project; out: Project }>()
+/** Le projet à l'écran : le vrai, ou l'aperçu d'une proposition tant qu'il est ouvert. Les médias restent ceux d'aujourd'hui. */
+export function shown(s: UI = get()): Project { const g = s.ghost?.sim.after; if (!g) return s.project; const w = seen.get(g); if (w?.from === s.project) return w.out; const out = { ...g, media: { ...g.media, ...s.project.media } }; seen.set(g, { from: s.project, out }); return out }
 export const tlOf = (s: UI = get()): Timeline => active(s.project)
 export const toast = (text: string, bad = false) => set({ toast: { text, bad, at: Date.now() } })
 export const attempt = async <T>(f: () => T | Promise<T>): Promise<T | undefined> => { try { return await f() } catch (e: any) { toast(e?.issues ? e.issues.map((i: any) => i.message).join(' ') : e?.message ?? String(e), true) } }
@@ -57,18 +66,30 @@ export function dispatch(name: string, args: any, o: { by?: Author; turn?: strin
   const c = COMMANDS.get(name); if (!c) throw new Error(`Commande inconnue : ${name}`)
   return commit([[name, args]], { ...o, label: c.label(args) })[0]
 }
+/** Joue des commandes sur un état donné et rend l'état obtenu, sans rien changer dans l'application : le même calcul sert à simuler et à appliquer. */
+export function perform(base: Project, cmds: [string, any][], o: { by: Author; playhead: number; selection: string[]; /** Appelée après chaque commande, sur l'état en cours. */ each?: (i: number, r: any) => void; args?: (i: number, a: any) => any }): { after: Project; out: any[]; select?: string[]; label?: string } {
+  const out: any[] = []; let select: string[] | undefined, label: string | undefined
+  const after = produce(base, d => {
+    cmds.forEach(([n, x], i) => { const c = COMMANDS.get(n); if (!c) throw new Error(`Commande inconnue : ${n}`); const args = c.args.parse(o.args ? o.args(i, x) : x), ctx: any = { p: d, tl: active(d as any), by: o.by, playhead: o.playhead, selection: select ?? o.selection.filter(i => active(d as any).clips[i]) }; const r = c.run(ctx, args); out.push(r === undefined ? null : JSON.parse(JSON.stringify(r))); if (ctx.select) select = ctx.select; label ??= c.label(args); o.each?.(i, out[i]) })
+  }) as Project
+  return { after, out, select, label }
+}
+/** Un geste de l'agent retenu pour accord : il devient une proposition au lieu de s'appliquer. */
+export class Held extends Error { constructor(readonly proposal: any, readonly reason: string) { super('Geste en attente de l’accord de l’utilisateur.') } }
+type Gate = (before: Project, after: Project, cmds: [string, any][], o: { label?: string; turn?: string }) => void
+let gate: Gate = () => {}; export const useGate = (g: Gate) => { gate = g }
 /** Plusieurs commandes en une étape : tout passe, ou rien. */
-export function commit(cmds: [string, any][], o: { by?: Author; turn?: string; key?: string; label?: string; select?: boolean; /** Rejoue le geste depuis cet état : un glisser reste une seule étape. */ from?: Project } = {}): any[] {
+export function commit(cmds: [string, any][], o: { by?: Author; turn?: string; key?: string; label?: string; select?: boolean; prop?: string; /** État déjà calculé par une simulation, à installer tel quel. */ result?: { before: Project; after: Project }; /** Rejoue le geste depuis cet état : un glisser reste une seule étape. */ from?: Project } = {}): any[] {
   const s = get(), by = o.by ?? 'user', out: any[] = []; let select: string[] | undefined, label = o.label
   const last = s.past[s.past.length - 1], cont = !!(o.key && last?.key === o.key && last.after === s.project && (o.from ? last.before === o.from : Date.now() - last.at < 1500)), base = o.from ? o.from.media === s.project.media && o.from.mattes === s.project.mattes ? o.from : carry(o.from, {}) : s.project
-  const after = produce(base, d => {
-    for (const [n, a] of cmds) { const c = COMMANDS.get(n); if (!c) throw new Error(`Commande inconnue : ${n}`); const args = c.args.parse(a), ctx: any = { p: d, tl: active(d as any), by, playhead: s.playhead, selection: select ?? s.selection.filter(i => active(d as any).clips[i]) }; const r = c.run(ctx, args); out.push(r === undefined ? null : JSON.parse(JSON.stringify(r))); if (ctx.select) select = ctx.select; label ??= c.label(args) }
-  }) as Project
+  if (o.result) { if (by === 'agent') guard(o.result.before, o.result.after); push(o.result.before, o.result.after, { label: label ?? '', by, turn: o.turn, prop: o.prop }); const t = active(o.result.after); set(x => ({ selection: x.selection.filter(i => t.clips[i]) })); return out }
+  const run = perform(base, cmds, { by, playhead: s.playhead, selection: s.selection }), after = run.after; out.push(...run.out); select = run.select; label ??= run.label
+  if (by === 'agent' && after !== base) { guard(base, after); if (o.turn && !o.key) gate(base, after, cmds, { label, turn: o.turn }) }
   if (after === base) { if (o.from && cont) set({ project: base, past: s.past.slice(0, -1) }); return out }
-  push(o.from ?? base, after, { label: label ?? '', by, turn: o.turn, key: o.key }, cont)
+  push(o.from ?? base, after, { label: label ?? '', by, turn: o.turn, key: o.key, prop: o.prop }, cont)
   const tl = active(after); set(x => ({ selection: (o.select !== false && select ? select : x.selection).filter(i => tl.clips[i]), playhead: Math.max(0, x.playhead) })); return out
 }
-function push(before: Project, after: Project, e: { label: string; by: Author; turn?: string; key?: string }, cont = false) {
+function push(before: Project, after: Project, e: { label: string; by: Author; turn?: string; key?: string; prop?: string }, cont = false) {
   const s = get(), past = cont ? [...s.past.slice(0, -1), { ...s.past[s.past.length - 1], after, at: Date.now() }] : [...s.past, { id: ++entry, before, after, at: Date.now(), ...e }].slice(-400)
   set({ project: after, past, future: [] }); if (!cont) listeners.forEach(f => f({ ...e, before, after }))
 }
@@ -89,6 +110,8 @@ function carry(target: Project, dropped: Record<string, any>): Project {
   const cur = get().project; return produce(target, d => {
     for (const [i, m] of Object.entries(cur.media)) { if (d.media[i]) { for (const k of RT) (d.media[i] as any)[k] = (m as any)[k]; const c = d.media[i].comp; if (c) d.media[i].duration = c.duration } else if (!(i in dropped)) d.media[i] = m }
     for (const k of ['mattes', 'trackers'] as const) for (const [i, m] of Object.entries(cur[k])) if (!d[k][i]) (d[k] as any)[i] = m
+    // La mémoire du film n'est pas un geste de montage : annuler une coupe n'efface pas une décision.
+    if (cur.film !== d.film) d.film = cur.film
   }) as Project
 }
 export function undo(n = 1) { for (let i = 0; i < n; i++) { const s = get(), e = s.past[s.past.length - 1]; if (!e) { toast('Rien à annuler'); return false } const p = carry(e.before, {}); restore(p, s.past.slice(0, -1), [e, ...s.future]) } marks(); return true }
@@ -116,7 +139,7 @@ export const gradeOf = (c?: Clip): Grade => c?.grade ?? { nodes: [] }
 
 // ——— Fichier de projet
 export const dirty = (s: UI = get()) => s.project !== s.saved
-export function load(r: { project: Project; file: string | null; missing?: string[] }) { usedKey = ''; set({ script: undefined, dialog: null, mediaSel: [], project: r.project, file: r.file, saved: r.project, past: [], future: [], selection: [], playhead: 0, playing: false, inOut: null, compare: null, turns: [], node: null, fx: null, gsel: [], gview: null, view: 0 }); seeks.forEach(x => x()); if (r.missing?.length) { set({ page: 'montage', tab: 'medias' }); toast(r.missing.length > 1 ? `${r.missing.length} rushes introuvables. Indiquez leur dossier dans l’onglet Médias.` : 'Un rush est introuvable. Indiquez son dossier dans l’onglet Médias.', true) } }
+export function load(r: { project: Project; file: string | null; missing?: string[]; notes?: string[]; rescued?: { at: number } }) { usedKey = ''; set({ script: undefined, dialog: null, mediaSel: [], board: null, zone: null, remarks: [], doubts: null, project: r.project, file: r.file, saved: r.project, past: [], future: [], selection: [], playhead: 0, playing: false, inOut: null, compare: null, turns: [], node: null, fx: null, gsel: [], gview: null, view: 0 }); seeks.forEach(x => x()); if (r.missing?.length) { set({ page: 'montage', tab: 'medias' }); toast(r.missing.length > 1 ? `${r.missing.length} rushes introuvables. Indiquez leur dossier dans l’onglet Médias.` : 'Un rush est introuvable. Indiquez son dossier dans l’onglet Médias.', true) } else if (r.rescued) toast(`Ce fichier est abîmé. Voici sa dernière copie saine, du ${new Date(r.rescued.at).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })}. Enregistrez-la sous un nouveau nom.`, true); else if (r.notes?.length) toast(`Projet remis d’aplomb. ${r.notes[0]}${r.notes.length > 1 ? ` (et ${r.notes.length - 1} autre${r.notes.length > 2 ? 's' : ''} correction${r.notes.length > 2 ? 's' : ''})` : ''}`, true) }
 export const isGone = (m: Media) => m.error === 'Fichier introuvable'
 /** Retrouve les rushes absents sous un dossier, demandé à l'utilisateur s'il n'est pas donné. */
 export async function relink(folder?: string) {
@@ -132,7 +155,7 @@ export async function saveAs(name?: string, folder?: string) {
 }
 /** Projet vierge, après avoir mis le précédent à l'abri. */
 export async function fresh(name?: string) { const s = get(); if (dirty(s) && (Object.keys(s.project.media).length || Object.keys(tlOf(s).clips).length)) await saveAs(); load({ project: newProject(name ?? 'Sans titre'), file: null }); if (name) await saveAs(name); return get().file }
-export async function open(f?: string) { f ??= await call('dialog.open'); if (f) load(await call('project.open', f)) }
+export async function open(f?: string) { f ??= await call('dialog.open'); if (!f) return; const r = await call('project.open', f); await (await import('./backup')).shelter(); load(r); return r as { notes?: string[]; rescued?: { at: number } } }
 /** Importe des fichiers ou des dossiers. Les médias apparaissent par paquets, sans attendre la fin d'un gros dossier. */
 export async function importPaths(all: string[]): Promise<{ media: Media[]; errors: string[]; models: Imported[] }> {
   const three = all.filter(f => /\.(glb|gltf|fbx|obj|stl|ply|usdz|usda|usdc|usd)$/i.test(f)), solid = three.length ? await (await import('./models3d')).importModels(three) : { models: [], errors: [] }, paths = all.filter(f => !three.includes(f))

@@ -8,7 +8,7 @@ import { exprGlsl, nodeDef, outNode, type NodeDef } from './nodes'
 import type { Pass } from './define'
 import { HEAD, TRANSFORM } from './shaders'
 import type { Item } from './scene3d'
-import { add, app4, at4, I4, inv4, len, look, mul4, poseAt, projection, rot4, scale4, sub, trs, type Cam, type M4, type V3 } from './space'
+import { add, app4, at4, I4, inv4, len, look, mul4, placed, poseAt, projection, rot4, scale4, sub, trs, type Cam, type M4, type V3 } from './space'
 import { fix, needKey, paramUniform, type Frame, type Need, type Renderer } from './renderer'
 
 const I3 = [1, 0, 0, 0, 1, 0, 0, 0, 1]
@@ -213,8 +213,8 @@ export class GraphRun {
       if (d && d.inputs.length && (n.on === false || d.op === 'pass')) return this.stage(n.in.image, f)
       const P = (g: number): Record<string, any> => Object.fromEntries(d!.params.map(q => [q.id, at(n.params[q.id], g - c.start, q.def)]))
       if (d?.op !== 'solid') { const z = this.picture(id, f), def = nodeDef('image-3d')!, q = Object.fromEntries(def.params.map(x => [x.id, x.def])); return { deps: [z.step], sig: ['image', z.a], at: () => [{ key: id, kind: 'image', M: I4, p: q, tex: 0, aspect: z.a }] } }
-      const base = this.stage(n.in.image, f), own = (v: Record<string, any>, k = +v.scale): M4 => trs(v.pos, v.rot, [k || 1e-6, k || 1e-6, k || 1e-6])
-      if (n.type === 'group-3d') { const l = [base, ...['A', 'C', 'E'].map(i => this.stage(n.in[i], f))]; return { deps: l.flatMap(s => s.deps), sig: ['groupe', ...l.map(s => s.sig)], at: g => { const M = own(P(g)); let o = 0; return l.flatMap((s, i) => { const z = o; o += s.deps.length; return s.at(g).map(q => this.under(M, { ...q, key: `${id}.${i}/${q.key}`, ...(q.tex !== undefined ? { tex: q.tex + z } : {}) })) }) } } }
+      const base = this.stage(n.in.image, f), own = placed
+      if (n.type === 'group-3d') { const l = [base, ...['A', 'C', 'E'].map(i => this.stage(n.in[i], f))]; return { deps: l.flatMap(s => s.deps), sig: ['groupe', ...l.map(s => s.sig)], at: g => { const v = P(g), M = own(v); let o = 0; return l.flatMap((s, i) => { const z = o; o += s.deps.length; return s.at(g).map(q => this.under(v.solo && !i ? I4 : M, { ...q, key: `${id}.${i}/${q.key}`, ...(q.tex !== undefined ? { tex: q.tex + z } : {}) })) }) } } }
       if (n.type === 'copies-3d') return { deps: base.deps, sig: ['copies', base.sig], at: g => { const v = P(g), l = base.at(g), still = l.filter(q => q.kind === 'camera' || q.kind === 'light' || q.kind === 'env'), solid = l.filter(q => !still.includes(q)); return [...still, ...copies(v).flatMap((M, i) => solid.map(q => this.under(M, { ...q, key: `${id}:${i}/${q.key}` })))] } }
       const pic = n.in.A && d.inputs.some(q => q.id === 'A') && this.by.has(n.in.A) ? this.picture(n.in.A, f) : undefined, deps = pic ? [...base.deps, pic.step] : base.deps, tex = pic ? base.deps.length : undefined
       if (n.type === 'image-3d' && !pic || n.type === 'relief-3d' && !pic) return base
