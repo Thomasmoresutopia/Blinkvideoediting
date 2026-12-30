@@ -11,3 +11,7 @@
 - **Panoplie** : avec un agent complet, les descriptions d'outils pèsent encore environ 38 000 jetons. Le mode économique les ramène à moins de 10 000.
 - **Coût** : le prix d'un agent extérieur n'est connu que s'il l'annonce. Contrechamp affiche alors les jetons, sinon rien.
 - **Blender** : l'échange se fait par fichiers (glTF, FBX, USD). Il n'y a pas de liaison en direct.
+- **Mode local strict** : il refuse les agents et modèles en ligne, les imports par adresse et la lecture d'un site. Il laisse passer une seule chose : le téléchargement des modèles d'IA locaux depuis huggingface.co, qui n'emporte rien de votre projet. Une fois reçus, ils servent sans réseau.
+- **Rendu 3D sans carte graphique** : deux secondes de plan avec un objet posé demandent plusieurs minutes d'export. Baissez « Poses superposées » du nœud Rendu 3D pendant le travail.
+- **Rythme** : les temps sont trouvés sur une musique où ils s'entendent. Sur une nappe sans attaque, le résultat est annoncé « peu sûr ».
+- **Banc d'essai** : les vingt scénarios sont conduits par un programme, pas par un modèle de langage. Ils prouvent que les outils tiennent la demande, pas qu'un agent donné fera les bons choix. Le protocole d'évaluation humaine à l'aveugle est écrit ([EVALUATION.md](EVALUATION.md)) et n'a pas encore été mené.

@@ -32,7 +32,7 @@ export class Mcp {
         await s.connect(t as any); await t.handleRequest(q, r)
       } catch (e: any) { if (!r.headersSent) r.writeHead(500).end(String(e?.message)) }
     })
-    this.srv.requestTimeout = 0; this.srv.timeout = 0
+    this.srv.requestTimeout = 0; this.srv.timeout = 0; /* cinq secondes par défaut : un agent qui réfléchit retombait parfois sur une connexion en train de se fermer */ this.srv.keepAliveTimeout = 600000
     const listen = (p: number) => new Promise<void>((ok, no) => { this.srv!.once('error', no); this.srv!.listen(p, '127.0.0.1', () => { this.srv!.off('error', no); ok() }) })
     await listen(prefer).catch(() => listen(0)); this.port = (this.srv.address() as any).port
   }

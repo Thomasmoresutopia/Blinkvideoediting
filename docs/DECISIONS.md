@@ -18,3 +18,9 @@ Chaque décision dit ce qui a été choisi, pourquoi, et ce qui a été écarté
 | 12 | Un objet posé dans un plan annonce ce qu'il suppose | Taille, échelle, direction de la lumière ne se lisent pas toujours dans l'image | Une valeur choisie en silence |
 | 13 | L'ancrage d'un objet se mesure sur les pixels, sans la caméra calculée | Une caméra fausse se croit juste | Se fier à l'écart moyen du calcul |
 | 14 | La finesse de l'image baisse pendant la lecture, jamais à l'arrêt | On juge une image à l'arrêt | Sauter des images sans le dire |
+| 15 | Les temps d'une musique se calculent sur la machine, par une mesure, sans modèle | Le résultat est le même à chaque fois, se vérifie sur un morceau connu et suit un changement d'allure | Un modèle en ligne, ou une cadence fixe pour tout le morceau |
+| 16 | Annuler un calcul arrête le processus, pas seulement l'attente | Un calcul abandonné occupait encore la machine plusieurs minutes | Ignorer le résultat à son arrivée |
+| 17 | Un métier est un guide chargé à la demande (`take_role`) | L'agent garde une seule conversation et une seule timeline, avec la bonne méthode | Treize agents séparés |
+| 18 | Un modèle reçu se lit toujours sur le disque, même si la bibliothèque interroge le réseau | La transcription échouait hors ligne avec un modèle complet | Exiger une connexion au démarrage |
+| 19 | Une copie de secours part deux secondes après un geste, et s'espace d'elle-même si le projet est très gros | Huit secondes de travail pouvaient se perdre | Une copie à chaque geste |
+| 20 | Le banc de scénarios garde ses échecs et dit ce qu'il ne mesure pas | Une réussite d'outil n'est pas un jugement de goût | Une note globale |
