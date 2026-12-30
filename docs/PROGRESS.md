@@ -24,3 +24,12 @@ Mis à jour à chaque lot. « Essayé » veut dire : par le vrai chemin, dans l'
 | Un calcul arrêté par l'agent continuait en silence sur la machine | Le signal d'arrêt va jusqu'au processus de calcul, pour le détourage, la profondeur, le suivi, la caméra, l'effacement, le ralenti, l'agrandissement, la transcription et la lecture des rushes |
 | Les suppositions faites en posant un objet disparaissaient au changement de page | Elles restent affichées jusqu'à ce que l'utilisateur les valide |
 | Aucun moyen de trouver les temps d'une musique | `find_beats`, `cut_on_beats`, traits sur la forme d'onde, aimantation, ordre parlé |
+| La transcription échouait hors ligne, même avec son modèle déjà reçu : la bibliothèque interrogeait huggingface.co avant de l'ouvrir | Les modèles reçus se lisent sur le disque ; un modèle absent le dit en clair |
+| Une transcription ratée pendant la lecture des rushes passait sous silence | Le rush et la raison reviennent dans `not_transcribed` |
+| Le mode local strict laissait passer les imports par adresse et la lecture d'un site | Toute adresse est refusée dans ce mode |
+| Une coupure de courant pouvait coûter huit secondes de travail | La copie de secours part deux secondes après le geste |
+| Un point d'activité animé prenait les trois quarts d'un cœur sans carte graphique | Trois états par battement : la charge tombe sous la mesure |
+| La relecture du fichier livré notait 80 % une image fidèle à 99 % : le navigateur l'assombrissait avant de comparer | Les couleurs sont comparées telles quelles |
+| « Le jour où la mer… » ramenait « des journaux quand la mer le permettait » | Recherche par mots entiers, les mots rares comptent davantage, une erreur d'écoute est tolérée |
+| Deux styles demandés ensemble gardaient 16 phrases communes sur 18 | Chaque version cherche d'autres passages que la précédente |
+| Un agent resté silencieux longtemps pouvait perdre sa connexion à l'application | Connexions tenues dix minutes |
