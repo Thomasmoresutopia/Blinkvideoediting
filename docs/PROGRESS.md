@@ -33,3 +33,5 @@ Mis à jour à chaque lot. « Essayé » veut dire : par le vrai chemin, dans l'
 | « Le jour où la mer… » ramenait « des journaux quand la mer le permettait » | Recherche par mots entiers, les mots rares comptent davantage, une erreur d'écoute est tolérée |
 | Deux styles demandés ensemble gardaient 16 phrases communes sur 18 | Chaque version cherche d'autres passages que la précédente |
 | Un agent resté silencieux longtemps pouvait perdre sa connexion à l'application | Connexions tenues dix minutes |
+| Sans langue précisée, la transcription supposait l'anglais et traduisait une partie d'un entretien français | La langue parlée est reconnue, puis revérifiée en cours de rush |
+| Le premier jet reprenait plusieurs fois presque la même phrase | Une redite ne vient qu'en dernier recours |
