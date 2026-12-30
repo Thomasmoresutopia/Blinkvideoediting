@@ -48,7 +48,11 @@ export function orient(s: Solve, t: number, aspect: number, o: Orient): { solve:
   if (o.ground?.length) {
     if (o.ground.length < 3) throw new Error('Il faut au moins trois points sur le sol.'); if (s.fixed) throw new Error('Une caméra sur pied ne donne aucune distance : son sol se règle avec height, la hauteur de l’objectif.')
     const q = o.ground.map(p => see(c0, s, p)), g0 = planeOf(q); if (!g0) throw new Error('Ces points sont presque alignés : écartez-les sur le sol.'); if (g0.off > 0.12) notes.push('Ces points ne sont pas bien sur un même plan : le sol trouvé est une moyenne.')
-    const g = settlePlane(s, g0, Math.max(...q.map(p => len(sub(p, g0.o))))), n = dot(sub(at4(c0.m), g.o), g.n) < 0 ? mul(g.n, -1) : g.n; z = reframe(z, g.o, turnTo(n, [0, 1, 0]), 1)
+    const g = settlePlane(s, g0, Math.max(...q.map(p => len(sub(p, g0.o)))))
+    // Une petite zone dit mal de quel côté penche le sol, et une caméra penche rarement : à preuve presque égale, l'horizon reste droit. Un vrai plan penché garde le sien.
+    const x = dir4(c0.m, [1, 0, 0]), roll = Math.asin(Math.max(-1, Math.min(1, dot(g.n, x)))), flat = unit(sub(g.n, mul(x, dot(g.n, x)))), miss = (m: V3) => { const k = q.reduce((v, p) => v + dot(sub(p, g.o), m), 0) / q.length; return q.reduce((v, p) => v + ((dot(sub(p, g.o), m) - k) / (0.02 * len(sub(p, at4(c0.m))))) ** 2, 0) / q.length }
+    if (Math.abs(roll) > 0.02 && miss(flat) < miss(g.n) + (roll / 0.14) ** 2) g.n = flat; else if (Math.abs(roll) > 0.14) notes.push(`Ce sol penche de ${Math.round(Math.abs(roll) * 180 / Math.PI)}° dans l’image. Si ce n’est pas voulu, montrez des points plus écartés.`)
+    const n = dot(sub(at4(c0.m), g.o), g.n) < 0 ? mul(g.n, -1) : g.n; z = reframe(z, g.o, turnTo(n, [0, 1, 0]), 1)
   }
   const flat = (p: XY) => { const c = solveCam(z, t), w = s.fixed || o.ground?.length ? floorAt(c, aspect, p) : null; if (w) return w; if (s.fixed) throw new Error('Ce point est au-dessus de l’horizon : montrez un endroit du sol.'); return see(c, z, p) }
   if (o.span) { const d = len(sub(flat(o.span.a), flat(o.span.b))); if (!(d > 1e-6)) throw new Error('Les deux points de la distance se confondent.'); z = reframe(z, [0, 0, 0], rot4([0, 0, 0]), o.span.metres / d) }

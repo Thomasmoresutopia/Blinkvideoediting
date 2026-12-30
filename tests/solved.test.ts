@@ -19,6 +19,11 @@ describe('repère d’une caméra retrouvée', () => {
     // L'image, elle, n'a pas bougé : chaque point du décor se projette au même endroit.
     for (const i of [0, 9, 19]) for (const j of [3, 200, 700]) { const a = project(solveCam(w.s, i / 25), A, w.s.points[j] as any), b = project(solveCam(solve, i / 25), A, solve.points[j] as any); expect(Math.hypot(a[0] - b[0], a[1] - b[1])).toBeLessThan(2e-4) }
   })
+  it('garde l’horizon droit quand la zone montrée est trop petite pour en juger, et un plan penché quand elle est grande', () => {
+    const w = world(rot4([0, 0, 0]), 1, [0, 0, 0]), noisy: Solve = { ...w.s, points: w.s.points.map((p, i) => [p[0], p[1] + (Math.abs(p[0]) < 0.6 && Math.abs(p[2]) < 0.6 && p[1] === 0 ? p[0] * 0.35 : 0), p[2], p[3], ...(i ? [] : [])]) }, a = orient(noisy, 0, A, { ground: [w.see([-0.25, 0, 0.2]), w.see([0.25, 0, 0.2]), w.see([0, 0, -0.3])] })
+    const up = (z: Solve) => Math.abs(dir4(solveCam(z, 0).m, [1, 0, 0])[1]); expect(up(a.solve)).toBeLessThan(0.03)
+    const T = rot4([0, 0, 22]), tilted: Solve = { ...w.s, points: w.s.points.map(p => [...dir4(T, p.slice(0, 3) as V3), p[3]]) }, seen = (p: V3): [number, number] => { const q = project(solveCam(w.s, 0), A, dir4(T, p)); return [q[0], q[1]] }, b = orient(tilted, 0, A, { ground: [seen([-1, 0, 0.5]), seen([1, 0, 0.5]), seen([1, 0, -2.5]), seen([-1, 0, -2.5])] }); expect(up(b.solve)).toBeGreaterThan(0.3); expect(b.notes.join()).toMatch(/penche de 2\d°/)
+  })
   it('règle une caméra sur pied par la hauteur de l’objectif', () => { const w = world(rot4([0, 0, 0]), 1, [0, 0, 0]), r = orient({ ...w.s, fixed: true }, 0, A, { height: 3 }); expect(at4(solveCam(r.solve, 0).m)[1]).toBeCloseTo(3, 4); expect(() => orient({ ...w.s, fixed: true }, 0, A, { ground: [[0.2, 0.8], [0.8, 0.8], [0.5, 0.6]] })).toThrow(/sur pied/) })
   it('refuse des points alignés et un ciel sans repère', () => { const w = world(); expect(() => orient(w.s, 0, A, { ground: [w.see([-1, 0, 0]), w.see([0, 0, 0]), w.see([1, 0, 0])] })).toThrow(/alignés/); expect(planeOf([[0, 0, 0], [1, 0, 0], [2, 0, 0]])).toBeNull(); expect(floorAt({ ...solveCam(world(rot4([0, 0, 0]), 1, [0, 0, 0]).s, 0) }, A, [0.5, 0.02])).toBeNull() })
 })
