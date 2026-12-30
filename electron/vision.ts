@@ -1,4 +1,5 @@
 // Modèles d'image locaux. Tout tourne sur la machine : aucun plan ne sort de l'ordinateur.
+import { PACKS } from './ears'
 import * as ort from 'onnxruntime-node'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -10,13 +11,14 @@ import SAMC from './sam-constants.json'
 import { PatternTracker, RegionTracker, contrast, toImg, type Model } from './track'
 
 const HF = 'https://huggingface.co/'
+const TINY = 'TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models'
 export const MODELS: Record<string, { label: string; files: Record<string, string>; mb: number; licence: string }> = {
   sam2: { label: 'Segmentation vidéo (SAM 2.1)', mb: 165, licence: 'Apache-2.0', files: Object.fromEntries(['vision_encoder', 'mask_decoder', 'memory_attention', 'memory_encoder'].map(f => [f + '.onnx', `jax-image-tools/sam21-tiny-video-onnx/resolve/3cb090d9d0b4c897281fdcac7765c0f3a888c49f/${f}.onnx`])) },
   depth: { label: 'Profondeur (Depth Anything V2)', mb: 99, licence: 'Apache-2.0', files: { 'model.onnx': 'onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx' } },
   lama: { label: 'Reconstruction de décor (LaMa)', mb: 208, licence: 'Apache-2.0', files: { 'model.onnx': 'Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444/lama_fp32.onnx' } },
   rife: { label: 'Images intermédiaires (RIFE 4.25)', mb: 23, licence: 'MIT', files: { 'model.onnx': 't9749/rife-4.25-lite-onnx/resolve/8d1488a82e19fd2f2ca5b3ee1d1bfacd6787b9df/rife_v425lite.onnx' } },
   vad: { label: 'Détection de la parole (Silero)', mb: 3, licence: 'MIT', files: { 'model.onnx': 'onnx-community/silero-vad/resolve/e71cae966052b992a7eca6b17738916ce0eca4ec/onnx/model.onnx' } },
-  ears: { label: 'Écoute de vos ordres (Parakeet)', mb: 660, licence: 'CC BY 4.0, NVIDIA', files: Object.fromEntries(['vocab.txt', 'nemo128.onnx', 'decoder_joint-model.int8.onnx', 'encoder-model.int8.onnx'].map(f => [f, `istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/14bad591109f9512ad41f964d38c55b3c5d4a67e/${f}`])) },
+  ...Object.fromEntries(PACKS.map(p => [`ears-${p}`, { label: 'Écoute de vos ordres (TinyASR)', mb: 40, licence: 'Apache-2.0, Telegram', files: { [`${p}.tzf.gz`]: `${TINY}/${p}.tzf.gz`, 'silero_vad.onnx.gz': `${TINY}/silero_vad.onnx.gz` } }])),
   mouth: { label: 'Voix de Contrechamp (Supertonic)', mb: 400, licence: 'OpenRAIL-M, Supertone', files: Object.fromEntries([...['tts.json', 'unicode_indexer.json', 'duration_predictor.onnx', 'text_encoder.onnx', 'vector_estimator.onnx', 'vocoder.onnx'].map(f => [f, 'onnx/' + f]), ...['F1', 'F2', 'F3', 'F4', 'F5', 'M1', 'M2', 'M3', 'M4', 'M5'].map(f => [f + '.json', `voice_styles/${f}.json`])].map(([k, f]) => [k, `Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/${f}`])) },
   esrgan: { label: 'Agrandissement (Real-ESRGAN)', mb: 5, licence: 'BSD-3', files: { 'model.onnx': 'Heliosoph/realesrgan-onnx/resolve/488e5dda07333179f229a6205d92135eea4c25e9/realesr-general-x4v3.onnx' } },
 }

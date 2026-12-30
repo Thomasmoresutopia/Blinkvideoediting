@@ -1,50 +1,52 @@
-// Oreille de Contrechamp : reconnaissance des ordres parlés, sur la machine (Parakeet TDT 0.6B v3, NVIDIA, CC BY 4.0). Assez rapide pour relire la phrase pendant qu'on la dit.
+// Oreille de Contrechamp : TinyASR (Telegram, Apache-2.0), reconnaissance de la parole sur la machine. Un module WebAssembly d'un mégaoctet et un modèle d'une trentaine de mégaoctets par groupe de langues, les mêmes sous Windows et Linux.
 import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
-import * as ort from 'onnxruntime-node'
+import { gunzipSync } from 'node:zlib'
+import { Worker } from 'node:worker_threads'
 
-/** Langues que ce modèle comprend ; les autres passent par Whisper. */
-export const TONGUES = ['bg', 'cs', 'da', 'de', 'el', 'en', 'es', 'et', 'fi', 'fr', 'hr', 'hu', 'it', 'lt', 'lv', 'mt', 'nl', 'pl', 'pt', 'ro', 'ru', 'sk', 'sl', 'sv', 'uk']
-interface Node { next: Map<number, Node> }
-export interface Net { mel: ort.InferenceSession; enc: ort.InferenceSession; dec: ort.InferenceSession; words: string[]; blank: number; latin: Uint8Array; ids: Map<string, number> }
-export interface Tok { s: string; t: number }
-let net: Promise<Net> | undefined
-export function open(dir: string): Promise<Net> {
-  net ??= (async () => {
-    const o = { logSeverityLevel: 3 as const, executionProviders: ['cpu'], intraOpNumThreads: Math.max(1, Math.ceil(os.cpus().length / 2)) }, s = (f: string, x = {}) => ort.InferenceSession.create(path.join(dir, f), { ...o, ...x })
-    const [mel, enc, dec] = await Promise.all([s('nemo128.onnx', { intraOpNumThreads: 1 }), s('encoder-model.int8.onnx'), s('decoder_joint-model.int8.onnx', { intraOpNumThreads: 1 })])
-    const words = fs.readFileSync(path.join(dir, 'vocab.txt'), 'utf8').split('\n').filter(Boolean).map(l => l.slice(0, l.lastIndexOf(' ')).replace(/▁/g, ' ')); return { mel, enc, dec, words, blank: words.indexOf('<blk>'), latin: Uint8Array.from(words, w => +!/[\u0370-\u05ff]/.test(w)), ids: new Map(words.map((w, i) => [w, i])) }
-  })(); net.catch(() => { net = undefined }); return net
+interface Api { memory: WebAssembly.Memory; [f: string]: any }
+export interface Tiny { x: Api; m: number; langs: string[]; team: Worker[] }
+/** Groupes de langues : un modèle par groupe. */
+export const PACKS = 'fr-de en-es-it-pt en-ru-uk ar be bg-sr-hr-bs-sl-mk bn el fa he hi-mr-ur hu-fi-et id-ms ja ka-hy kk-ky ko lt-lv mn nl-sv-no-da-is-af pl-cs-sk ro-sq ta-te-kn-ml th-lo tr-az uz vi zh yue'.split(' ')
+export const packOf = (lang: string) => PACKS.find(p => p.split('-').includes(lang))
+const dec = new TextDecoder(), enc = new TextEncoder()
+const cstr = (x: Api, p: number) => { if (!p) return ''; const b = new Uint8Array(x.memory.buffer); let e = p; while (b[e]) e++; return dec.decode(b.slice(p, e)) }
+/** Copie des octets dans la mémoire du module, le temps d'un appel. */
+function lend<T>(x: Api, l: (Uint8Array | string)[], f: (...p: number[]) => T): T { const a = l.map(d => { const b = typeof d === 'string' ? enc.encode(d + '\0') : d, p = x.tinyasr_alloc(b.length); new Uint8Array(x.memory.buffer).set(b, p); return [p, b.length] }); try { return f(...a.map(q => q[0])) } finally { for (const [p, n] of a) x.tinyasr_dealloc(p, n) } }
+/** Un aide : le même module sur la même mémoire, avec sa propre pile. Il prend sa part de chaque étape, puis dort. */
+const HELPER = `const{workerData:w,parentPort}=require('worker_threads');const e=new WebAssembly.Instance(w.mod,{env:{memory:w.memory,now:()=>performance.now()/1000,parallel_for:()=>{throw Error('imbriqué')}}}).exports;e.__stack_pointer.value=w.top;e.__wasm_init_tls(w.tls);const c=w.ctl;let seen=0;parentPort.postMessage(1);for(;;){for(let k=0;Atomics.load(c,0)===seen;k++)if(k>2000)Atomics.wait(c,0,seen);seen=Atomics.load(c,0);const n=c[1],t=c[4],x=c[5];for(;;){const i=Atomics.add(c,2,1);if(i>=n)break;e.tinyasr_web_task(t,x,i)}Atomics.add(c,3,1);Atomics.notify(c,3)}`
+/** Ouvre le moteur. `dir` : dossier des modules ; `threads` : cœurs employés. À un seul cœur, ou si les aides ne démarrent pas, il fait tout lui-même. */
+async function engine(dir: string, threads: number): Promise<{ x: Api; team: Worker[] }> {
+  const now = () => performance.now() / 1000
+  if (threads > 1) { const team: Worker[] = []; try {
+    const memory = new WebAssembly.Memory({ initial: 1024, maximum: 16384, shared: true }), ctl = new Int32Array(new SharedArrayBuffer(64)), mod = await WebAssembly.compile(fs.readFileSync(`${dir}/tinyasr-mt-relaxed.wasm`)); let x: Api
+    const parallel_for = (n: number, task: number, ctx: number) => { ctl[1] = n; ctl[4] = task; ctl[5] = ctx; Atomics.store(ctl, 2, 0); Atomics.store(ctl, 3, 0); Atomics.add(ctl, 0, 1); Atomics.notify(ctl, 0); for (;;) { const i = Atomics.add(ctl, 2, 1); if (i >= n) break; x.tinyasr_web_task(task, ctx, i) } for (let k = 0, d; (d = Atomics.load(ctl, 3)) < team.length; k++) if (k > 2000) Atomics.wait(ctl, 3, d, 1) }
+    x = { ...(new WebAssembly.Instance(mod, { env: { memory, now, parallel_for } }).exports as any), memory }; const S = 1 << 20
+    await Promise.all(Array.from({ length: threads - 1 }, () => new Promise<void>((ok, no) => { const w = new Worker(HELPER, { eval: true, workerData: { mod, memory, ctl, top: x.tinyasr_alloc(S) + S, tls: x.tinyasr_alloc(x.__tls_size.value) } }); team.push(w); const t = setTimeout(() => no(new Error('délai')), 5000); w.once('message', () => { clearTimeout(t); ok() }); w.once('error', no) }))); for (const w of team) w.unref(); return { x, team }
+  } catch { for (const w of team) void w.terminate() } }
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(`${dir}/tinyasr-relaxed.wasm`), { env: { now } }) as unknown as { instance: WebAssembly.Instance }; return { x: instance.exports as unknown as Api, team: [] }
 }
-/** Vocabulaire attendu : quand deux mots se valent à l'oreille, celui du métier ou du projet l'emporte. Il ne fait jamais apparaître un mot que personne n'a dit. */
-export function lexicon(n: Net, phrases: string[]): Node {
-  const root: Node = { next: new Map() }
-  for (const p of new Set(phrases.flatMap(p => [p, p[0]?.toUpperCase() + p.slice(1)]))) { let s = ' ' + p.normalize('NFC').trim(), at = root; while (s) { let k = Math.min(s.length, 16); while (k && !n.ids.has(s.slice(0, k))) k--; if (!k) break; const i = n.ids.get(s.slice(0, k))!; let q = at.next.get(i); if (!q) at.next.set(i, q = { next: new Map() }); at = q; s = s.slice(k) } } return root
+export async function open(dir: string, model: string, vad: string, threads = 1): Promise<Tiny> {
+  const { x, team } = await engine(dir, threads), raw = (f: string) => { const b = fs.readFileSync(f); return f.endsWith('.gz') ? gunzipSync(b) : b }, asr = raw(model), v = raw(vad)
+  const err = new Uint8Array(512), m = lend(x, [asr, v, err], (a, b, e) => { const m = x.tinyasr_load(a, asr.length, b, v.length, e, 512); if (!m) throw new Error(`Modèle d’écoute illisible : ${cstr(x, e)}`); return m }); if (team.length) x.tinyasr_set_parallel_for(m, x.tinyasr_web_parallel_for(), 0, team.length + 1); return { x, m, team, langs: Array.from({ length: x.tinyasr_lang_count(m) }, (_, i) => cstr(x, x.tinyasr_lang(m, i))) }
 }
-const GREC = new Set(['bg', 'el', 'ru', 'uk'])
-/** Mots entendus et leur instant, mono 16 kHz. */
-export async function listen(n: Net, pcm: Float32Array, o: { lang?: string; lex?: Node; gain?: number[]; /** Silence ajouté avant et après, en échantillons. */ pad?: [number, number] } = {}): Promise<Tok[]> {
-  // Du silence de chaque côté : sans lui, « oui » et « non » se perdent, et le modèle change de langue sur les mots d'une syllabe.
-  const [lead, tail] = o.pad ?? (pcm.length < 19200 ? [9600, 14400] : [4800, 4800]), x = new Float32Array(pcm.length + lead + tail); x.set(pcm, lead); const len = (v: number) => new ort.Tensor('int64', BigInt64Array.from([BigInt(v)]), [1])
-  const m = await n.mel.run({ waveforms: new ort.Tensor('float32', x, [1, x.length]), waveforms_lens: len(x.length) }), e = await n.enc.run({ audio_signal: m.features, length: m.features_lens }), [, D, T] = e.outputs.dims as number[], z = e.outputs.data as Float32Array, end = Math.min(T, Number((e.encoded_lengths.data as BigInt64Array)[0])), out: Tok[] = []
-  let a: ort.Tensor = new ort.Tensor('float32', new Float32Array(1280), [2, 1, 640]), b = a, last = n.blank, on: Node[] = []; const V = n.words.length, latin = o.lang && !GREC.has(o.lang) ? n.latin : null, [G0, G1] = o.gain ?? [1.2, 2.6]
-  for (let t = 0, stay = 0; t < end;) {
-    const f = new Float32Array(D); for (let i = 0; i < D; i++) f[i] = z[i * T + t]
-    const r = await n.dec.run({ encoder_outputs: new ort.Tensor('float32', f, [1, D, 1]), targets: new ort.Tensor('int32', [last], [1, 1]), target_length: new ort.Tensor('int32', [1], [1]), input_states_1: a, input_states_2: b }), q = r.outputs.data as Float32Array
-    let k = 0, d = 0; for (let i = 1; i < V; i++) if (q[i] > q[k]) k = i; for (let i = 1; i < q.length - V; i++) if (q[V + i] > q[V + d]) d = i
-    if (k !== n.blank) {
-      if (latin && !latin[k]) { k = 5; for (let i = 5; i < n.blank; i++) if (latin[i] && q[i] > q[k]) k = i }
-      if (o.lex) { let s = q[k]; const top = k; for (const [w, g] of [[o.lex, G0], ...on.map(w => [w, G1])] as [Node, number][]) for (const i of w.next.keys()) if (q[i] + g > s && (i !== top)) { s = q[i] + g; k = i } on = [o.lex, ...on].flatMap(w => w.next.get(k) ?? []) }
-      a = r.output_states_1; b = r.output_states_2; last = k; if (!n.words[k].startsWith('<')) out.push({ s: n.words[k], t: Math.max(0, t * 0.08 - lead / 16000) })
-    }
-    if (d) { t += d; stay = 0 } else if (k === n.blank || ++stay >= 10) { t++; stay = 0 }
-  }
-  return out
+/** Ferme un modèle dont la langue n'est plus celle qu'on parle. */
+export const close = (t: Tiny) => { for (const w of t.team) void w.terminate() }
+export interface Word { text: string; start: number; end: number }
+/** Mots d'une phrase entière, mono 16 kHz. Un peu de silence est ajouté autour : sans lui, un mot d'une syllabe se perd. `words` : noms et mots du métier attendus. */
+export function listen(t: Tiny, raw: Float32Array, o: { lang?: string; words?: string; score?: number; beam?: number; pad?: [number, number] } = {}): Word[] {
+  const [lead, tail] = o.pad ?? [1600, 4800], pcm = new Float32Array(raw.length + lead + tail); pcm.set(raw, lead)
+  const { x, m } = t, f = lend(x, [o.lang ?? 'fr', new Uint8Array(512)], (l, e) => { const f = x.tinyasr_file_new(m, l, o.beam ?? 4, e, 512); if (!f) throw new Error(cstr(x, e)); return f }), out: Word[] = []
+  try { if (o.words) lend(x, [o.words], w => x.tinyasr_file_set_context(f, w, 0, 0, o.score ?? 0)); lend(x, [new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)], p => x.tinyasr_file_push(f, p, pcm.length)); x.tinyasr_file_finish(f); for (let p; p = x.tinyasr_file_next(f);) out.push(...JSON.parse(cstr(x, p))); return out } finally { x.tinyasr_file_free(f) }
 }
+
+/** Mots du métier que l'oreille prend pour d'autres : corrigés seulement là où le contexte ne laisse pas de doute. */
+const HEARD: [RegExp, string][] = [
+  [/\bcontre[- ]?champ(?=[ ,.!?:]|$)/gi, 'Contrechamp'], [/\b(?:emp[eé]reurs?|en pro ?r[eéè]s|en pro reste|empro ?res)\b(?=.*4|[.!?]?$)/gi, 'en ProRes'], [/\ben ProRes (?:[a-z]*[a-z ]?)?(?:4{3,4}|k ?4{2,3} ?k? ?4{0,3}|\d*4{3,})\b/gi, 'en ProRes 4444'], [/\bteam ?(?:line|lane|laine)s?\b|\btime ?line\b|\btaille ?me ?laine\b/gi, 'timeline'],
+  [/\b(les|des|mes|ces|nos) (?:ruches?|russes|ruchs?|rush)\b(?! (?:vivent|parlent|et les abeilles))/gi, '$1 rushes'], [/\bla seine (?=\d|un\b|deux\b|trois\b|quatre\b|cinq\b|six\b|sept\b|huit\b|neuf\b|dix\b|de nuit\b|de jour\b)/gi, 'la scène '], [/\bfonds? ver[ts]?\b/gi, 'fond vert'], [/\bd[ée]cis belles?\b|\bdes si belles?\b(?=[.!?]?$)/gi, 'décibels'],
+]
+export const mend = (s: string, lang = 'fr') => { if (lang === 'fr') for (const [r, t] of HEARD) s = s.replace(r, t); return s }
 /** Texte d'une phrase. `good` reconnaît une réponse attendue : un mot d'une syllabe laisse parfois le modèle hésiter, on l'écoute alors autrement avant de se décider. */
-export async function hear(n: Net, pcm: Float32Array, o: { lang?: string; lex?: Node; gain?: number[]; good?: (s: string) => boolean } = {}): Promise<string> {
-  const say = async (pad?: [number, number]) => (await listen(n, pcm, { ...o, pad })).map(w => w.s).join('').trim(), a = await say(); if (pcm.length >= 24000) return a
-  const odd = (s: string) => !s || pcm.length < 14400 && s.split(' ').length > 4; let best = odd(a) ? '' : a; if (o.good ? o.good(a) : best) return a // une phrase entière ne tient pas dans une syllabe
-  for (const pad of [[4800, 4800], [16000, 8000], [3200, 16000]] as [number, number][]) { const b = await say(pad); if (o.good?.(b)) return b; if (!odd(b)) best ||= b; if (!o.good && best) break } return best
+export function hear(t: Tiny, pcm: Float32Array, o: { lang?: string; words?: string; good?: (s: string) => boolean } = {}): string {
+  const say = (pad?: [number, number]) => mend(listen(t, pcm, { ...o, score: 2, pad }).map(w => w.text).join(' ').trim(), o.lang ?? 'fr'), a = say(); if (a && (pcm.length >= 24000 || !o.good || o.good(a))) return a
+  let best = a; for (const pad of [[9600, 14400], [4800, 8000]] as [number, number][]) { const b = say(pad); if (b && (!o.good || o.good(b))) return b; best ||= b } return best
 }

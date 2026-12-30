@@ -10,6 +10,8 @@ await Promise.all([
   // Adaptateurs ACP officiels, regroupés en un fichier ; ils lancent le Claude Code ou le Codex déjà installé par l'utilisateur.
   ...['claude-agent-acp', 'codex-acp'].map(n => esbuild.build({ ...base, entryPoints: { [n.split('-')[0]]: `node_modules/@agentclientprotocol/${n}/dist/index.js` }, format: 'esm', outdir: 'dist-electron/adapters', outExtension: { '.js': '.mjs' }, banner: { js: "import{createRequire as __cr}from'node:module';import{fileURLToPath as __fu}from'node:url';import{dirname as __dn}from'node:path';const require=__cr(import.meta.url),__filename=__fu(import.meta.url),__dirname=__dn(__filename);" } })),
 ])
+// L'oreille : deux modules WebAssembly et leur licence.
+fs.cpSync('electron/tinyasr', 'dist-electron/tinyasr', { recursive: true })
 if (fs.existsSync('dist')) fs.copyFileSync('build/icon.png', 'dist/icon.png')
 // Ce que les compositions animées peuvent demander sous /lib/ : une bibliothèque d'animation, nos aides et des polices libres.
 fs.cpSync('modeles', 'dist-electron/modeles', { recursive: true, filter: f => !f.includes('modeles/lib') && !f.includes('modeles\\lib') }); fs.cpSync('modeles/lib', 'dist-electron/lib', { recursive: true })
