@@ -49,7 +49,7 @@ function norm(m: THREE.Material, seen: Map<THREE.Material, THREE.Material>): THR
   o.premultipliedAlpha = true; o.defines = { ...o.defines, FROM709: '' }; for (const k of ['color', 'emissive', 'sheenColor', 'specularColor', 'attenuationColor']) if (o[k]?.isColor) toAp1(o[k]); if (o.map) { o.map.anisotropy = 8 } o.needsUpdate = true; seen.set(m, o); return o
 }
 async function draco(M: THREE.LoadingManager) {
-  const { DRACOLoader } = await import('three/addons/loaders/DRACOLoader.js'), D = new DRACOLoader(M) as any; D.setDecoderConfig({ type: 'js' }); const src = await DRACO.text(); D._loadLibrary = () => Promise.resolve(src); return D
+  const { DRACOLoader } = await import('three/addons/loaders/DRACOLoader.js'), D = new DRACOLoader(M) as any; D.decoderConfig = { type: 'js' }; const src = await DRACO.text(); D._loadLibrary = () => Promise.resolve(src); return D
 }
 /** Décodeur Draco, livré avec l'application. */
 export const DRACO: { text: () => Promise<string> } = { text: async () => { throw new Error('Décodeur Draco absent.') } }

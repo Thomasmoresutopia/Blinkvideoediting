@@ -13,6 +13,7 @@ import { duration, fpsOf, toSec } from '../src/core/util'
 import { parseCube } from '../src/engine/curves'
 import type { Tex } from '../src/engine/gl'
 import { planar, Renderer, type Frame, type Need, type Planes, type Sized } from '../src/engine/renderer'
+import type { Model } from '../src/engine/scene3d'
 import * as D from './dcp'
 import * as F from './ffmpeg'
 import { exr } from './sequence'
@@ -107,6 +108,10 @@ async function run(p: Project, o: ExportOpts, luts: Record<string, string>, prog
   const cv = new OffscreenCanvas(16, 16), R = new Renderer(cv), g = R.gl, gl = g.gl; if (gl.getExtension('OES_texture_float_linear') && gl.getExtension('EXT_color_buffer_float')) g.depth = 'f32'
   const n16 = g.n16, zoom = dcp ? Math.min(box[0] / tl.width, box[1] / tl.height) : o.scale ?? 1, even = (v: number, max: number) => dcp && max - v < 8 ? max : Math.round(v / 2) * 2, W = even(tl.width * zoom, box[0]), H = even(tl.height * zoom, box[1]), view: Sized = { ...tl, width: W, height: H, px: W / tl.width, ...(dcp && (tl.output === 'pq' || tl.output === 'hlg') ? { output: 'p3d65' as const } : {}) }
   R.loadLut = q => { const t = luts[q] ?? (fs.existsSync(q) ? fs.readFileSync(q, 'utf8') : ''); if (!t) throw new Error(`LUT introuvable : ${q}`); return parseCube(t) }
+  // Modèles 3D : relus depuis les fichiers d'origine, avec leurs textures voisines.
+  { const used = new Set(Object.values(p.timelines).flatMap(t => Object.values(t.clips)).filter(c => c.on !== false).flatMap(c => c.graph?.nodes ?? []).filter(n => n.on !== false && n.params.model).map(n => String(n.params.model))), ready = new Map<string, Model>()
+    if (used.size) { const { DRACO, readModel } = await import('../src/engine/models'); DRACO.text = async () => fs.readFileSync(path.join(__dirname, 'lib/draco.js'), 'utf8'); const blob = (f: string) => { try { return URL.createObjectURL(new Blob([new Uint8Array(fs.readFileSync(f))])) } catch { return 'data:,' } }
+      for (const id of used) { const m = p.models?.[id]; if (!m || !fs.existsSync(m.path)) throw new Error(`Modèle 3D introuvable : ${m?.path ?? id}`); const b = fs.readFileSync(m.path); ready.set(id, await readModel(id, m.path, new Uint8Array(b).buffer, rel => blob(path.resolve(path.dirname(m.path), rel)))) } } R.loadModel = id => ready.get(id) }
   const P: Project = { ...p, timelines: { ...p.timelines, [tl.id]: view } }, srcs = new Map<string, Source>(), up = new Map<string, { t: WebGLTexture; w: number; h: number; key: string; from?: Buffer; rgb?: Tex }>()
   const pixs = new Map<string, Promise<string>>()
   /** Un rush montré à moins de la moitié de sa taille est réduit dès le décodage, jamais sous le double de la taille affichée : la réduction finale reste celle du moteur. */
