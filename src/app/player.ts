@@ -6,7 +6,7 @@ import type { Clip, Media, Project, Timeline } from '../core/types'
 import { active, clipEnd, fpsOf, lane, lastFrame as duration, rankAt, toSec } from '../core/util'
 import { allGrades } from '../core/grades'
 import { parseCube, type Lut } from '../engine/curves'
-import type { Tex } from '../engine/gl'
+import { NotReady, type Tex } from '../engine/gl'
 import { Renderer, type Frame, type Need, type RenderOpts } from '../engine/renderer'
 import { modelOf, needModels } from './models3d'
 import { call, url } from './native'
@@ -106,11 +106,16 @@ export class Player {
   private scaleFor(tl: Timeline) { const q = this.size.w / tl.width * (get().playing ? this.ease : 1); return Math.min(1, Math.max(0.1, q)) }
   /** Dessine l'image f. `near` accepte un remplaçant proche ; `hold` garde l'image précédente à l'écran plutôt qu'un trou noir quand un plan n'a encore rien de décodé. */
   private paint(p: Project, f: number, near: boolean, hold = false) {
+    const g = this.R.gl; if (this.baking = g.baking) return false; g.patient = true
+    try { return this.compose(p, f, near, hold) } catch (e) { if (!(e instanceof NotReady)) throw e; this.baking = true; g.endFrame(); return false } finally { g.patient = false }
+  }
+  /** Un effet se prépare encore sur la carte graphique : l'image précédente reste, la fenêtre continue de répondre. */
+  private baking = false
+  private compose(p: Project, f: number, near: boolean, hold: boolean) {
     const s = get(), tl = active(p), o: RenderOpts = { scale: this.scaleFor(tl), ...this.seen(p, f) }, W = Math.round(tl.width * o.scale!), H = Math.round(tl.height * o.scale!); const { map, full, blind } = this.frames(p, this.R.needs(p, tl, f, o), near); if (!full && !near || blind && hold && this.held) return false
-    if (this.canvas.width !== W || this.canvas.height !== H) { this.canvas.width = W; this.canvas.height = H }
     const t = this.R.render(p, tl, f, map, o); let cmp
     if (s.compare) { const z = s.compare.mode === 'grade' ? { p, f } : this.other(p, f); if (z) { const q = z.p, ql = active(q), fr = this.frames(q, this.R.needs(q, ql, z.f), true); cmp = this.R.render(q, ql.width === tl.width && ql.height === tl.height ? ql : { ...ql, width: tl.width, height: tl.height }, z.f, fr.map, { ...o, noGrade: s.compare.mode === 'grade' }) } }
-    this.R.output(tl, t, 'present', { preview: true, view: s.view, cmp, split: s.compare?.split, frame: f }); this.shown = f; this.last = { p, f }; if (this.held) this.R.gl.adopt(this.held); this.held = this.R.gl.keep(t); this.R.gl.endFrame(); this.onFrame.forEach(x => x(f)); return true
+    this.R.output(tl, t, 'present', { preview: true, view: s.view, cmp, split: s.compare?.split, frame: f, size: [W, H] }); this.shown = f; this.last = { p, f }; if (this.held) this.R.gl.adopt(this.held); this.held = this.R.gl.keep(t); this.R.gl.endFrame(); this.onFrame.forEach(x => x(f)); return true
   }
   last: { p: Project; f: number } | null = null
   /** Valeur vidéo du pixel pointé dans l'image, reportée sur les instruments. */
@@ -121,7 +126,8 @@ export class Player {
     try { const s = get(), p = shown(s), tl = active(p), f = Math.min(s.playhead, Math.max(0, duration(tl) - 1)), ns = this.R.needs(p, tl, f, this.seen(p, f)), q = this.other(p, f)
       if (!this.frames(p, ns).full) this.paint(p, f, true, true)
       for (const x of this.streams.values()) x.keep(() => false)
-      const w = this.ask(p, ns); if (q) { await needLuts(q.p); await this.ask(q.p, this.R.needs(q.p, active(q.p), q.f)) }; await w; if (!get().playing) this.paint(p, f, true)
+      const w = this.ask(p, ns); if (q) { await needLuts(q.p); await this.ask(q.p, this.R.needs(q.p, active(q.p), q.f)) }; await w
+      while (!get().playing && !this.paint(p, f, true) && this.baking && !this.lost && !this.again) await new Promise(r => setTimeout(r, 4))
     } catch (e: any) { if (this.lost || this.R.gl.gl.isContextLost()) return; console.error('rendu', e); toast(`Rendu : ${String(e.message).slice(0, 160)}`, true) } finally { this.drawing = false; if (this.again) { this.again = false; this.draw() } }
   }) }
   private start() {

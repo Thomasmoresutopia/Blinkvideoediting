@@ -12,7 +12,7 @@ Mis à jour à chaque lot. « Essayé » veut dire : par le vrai chemin, dans l'
 | 5 | Fait | Premier jet, six styles de variantes, scénario relié aux rushes, conducteur relié au montage, missions reprises après une coupure | `mission.mjs`, `draft.test.ts` |
 | 6 | Fait | Espaces Mon film, Studio et Décisions, conducteur en cartes, comparaison côte à côte, zone montrée du doigt | `film.mjs` |
 | 7 | Fait | Contrôle sur trois niveaux, veille par catégorie, relecture du fichier livré | `film.mjs`, `mission.mjs` |
-| 8 | Fait | Reprise après une perte de la carte graphique, lecture qui s'allège, flash noir au changement de fichier de travail corrigé | `gpu.mjs`, `measure.mjs` |
+| 8 | Fait | Reprise après une perte de la carte graphique, lecture qui s'allège, flash noir au changement de fichier de travail corrigé | `gpu.mjs`, `first-look.mjs`, `measure.mjs` |
 | 9 | Fait | Objet posé dans un plan filmé avec ses doutes et son ancrage mesuré, passage derrière un détourage ou un relief, grain et netteté accordés, bilan de caméra image par image, correction d'un passage, zones exclues, groupes et pivots, diagnostic de modèle, calculs longs suivis, arrêtés et relancés | `place.mjs`, `place-ui.mjs`, `groups.mjs`, `jobs.mjs`, `plate.test.ts` |
 | 10 | Fait | Vingt scénarios rejouables, temps d'une musique et coupes calées, treize métiers, paquets | `bench/scenarios.mjs`, `beats.test.ts` |
 
@@ -35,3 +35,5 @@ Mis à jour à chaque lot. « Essayé » veut dire : par le vrai chemin, dans l'
 | Un agent resté silencieux longtemps pouvait perdre sa connexion à l'application | Connexions tenues dix minutes |
 | Sans langue précisée, la transcription supposait l'anglais et traduisait une partie d'un entretien français | La langue parlée est reconnue, puis revérifiée en cours de rush |
 | Le premier jet reprenait plusieurs fois presque la même phrase | Une redite ne vient qu'en dernier recours |
+| Le premier affichage d'un effet figeait la fenêtre jusqu'à deux secondes, et l'agent attendait avec elle | L'effet se prépare en arrière-plan, l'image précédente reste à l'écran ; `first-look.mjs` le garde |
+| Un film de six cents plans vu en entier figeait la fenêtre plusieurs secondes : chaque plan de deux pixels recevait sa vignette, sa découpe et son cadre arrondi | Un plan étroit devient un trait à la couleur moyenne de son rush |

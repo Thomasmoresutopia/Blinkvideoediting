@@ -2,6 +2,7 @@
 
 - **Windows et macOS** : le paquet Windows est construit ici, sur Linux, et n'y a pas été lancé. Aucun paquet macOS.
 - **Carte graphique** : toutes les mesures sont faites sans carte graphique, avec un rendu logiciel. La lecture en temps réel sur une vraie carte reste à mesurer.
+- **Long film sans carte graphique** : juste après la pose de six cents plans, la fenêtre peut attendre deux à trois secondes, le temps que le rendu logiciel finisse.
 - **Voix** : l'empreinte des voix et la transcription ont été essayées sur des voix de synthèse propres. Un son de tournage chargé donnera davantage d'erreurs. Une voix reconnue reste à confirmer dans « Personnes ».
 - **Contenu des images** : la recherche compare une phrase et des images. Elle classe, elle ne certifie pas. Les résultats disent « parmi les images les plus proches ».
 - **Réactions** : un visage qui écoute est repéré par sa présence sans parole. Aucune émotion n'est affirmée.

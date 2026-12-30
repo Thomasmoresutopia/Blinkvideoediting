@@ -24,3 +24,4 @@ Chaque décision dit ce qui a été choisi, pourquoi, et ce qui a été écarté
 | 18 | Un modèle reçu se lit toujours sur le disque, même si la bibliothèque interroge le réseau | La transcription échouait hors ligne avec un modèle complet | Exiger une connexion au démarrage |
 | 19 | Une copie de secours part deux secondes après un geste, et s'espace d'elle-même si le projet est très gros | Huit secondes de travail pouvaient se perdre | Une copie à chaque geste |
 | 20 | Le banc de scénarios garde ses échecs et dit ce qu'il ne mesure pas | Une réussite d'outil n'est pas un jugement de goût | Une note globale |
+| 21 | Un effet jamais affiché se prépare sans arrêter la fenêtre ; l'image précédente reste jusqu'à ce qu'il soit prêt | Sur certaines cartes, fabriquer un programme prend une seconde, pendant laquelle ni la souris, ni l'agent, ni la voix n'avaient de réponse | Attendre la carte graphique, ou préparer tous les effets au démarrage |
