@@ -56,15 +56,23 @@ export class Player {
   size = { w: 960, h: 540 }; dropped = 0; shown = 0; onFrame = new Set<(f: number) => void>(); private raf = 0; private pending = 0; private drawing = false; private again = false; level = [0, 0]
   audio = new Sound()
   constructor(canvas: HTMLCanvasElement) {
-    this.canvas = canvas; this.R = new Renderer(canvas); this.R.loadLut = p => LUTS.get(p) ?? undefined; this.R.loadModel = modelOf
+    this.canvas = canvas; this.R = this.engine()
     let prev = get(); useStore.subscribe(s => {
       const o = prev; prev = s
       if (s.ghost !== o.ghost) { if (s.playing) this.audio.restart(); this.draw() } else if (s.project !== o.project) { if (sameFilm(s.project, o.project)) { if (this.last && this.R.needs(s.project, active(s.project), Math.min(s.playhead, Math.max(0, duration(active(s.project)) - 1))).some(n => n.kind === 'media' && s.project.media[n.id]?.proxy !== o.project.media[n.id]?.proxy)) this.draw() } else { needLuts(s.project).then(p => { if (p.size) this.draw() }); if (s.playing) this.audio.restart(); this.draw() } }
       else if (s.playhead !== o.playhead && !s.playing || s.view !== o.view || s.compare !== o.compare || s.node !== o.node || s.gview !== o.gview || s.eye !== o.eye || s.gview && s.selection !== o.selection) this.draw()
       if (s.playing !== o.playing) s.playing ? this.start() : this.stop()
     }); seeks.add(() => { if (get().playing) this.audio.start(get().playhead); this.draw() })
-    canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); toast('La carte graphique a été réinitialisée. Rouvrez la fenêtre si l’image ne revient pas.', true) })
+    // Le pilote peut retirer la carte graphique à tout moment (veille, mise à jour, mémoire pleine). Rien du montage n'y vit : on reconstruit le moteur et l'image revient.
+    canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; if (get().playing) set({ playing: false }) })
+    canvas.addEventListener('webglcontextrestored', () => { this.revive(); toast('La carte graphique a été réinitialisée. L’image est revenue.') })
   }
+  private lost = false
+  private engine() { const R = new Renderer(this.canvas); R.loadLut = p => LUTS.get(p) ?? undefined; R.loadModel = modelOf; return R }
+  private revive() { for (const x of this.streams.values()) x.close(); this.streams.clear(); this.cache.clear(); this.images.clear(); this.bytes = 0; this.held = undefined; this.last = null; this.R = this.engine(); this.lost = false; this.drawing = false; this.again = false; this.draw() }
+  /** Finesse de l'image pendant la lecture. Elle baisse quand la machine ne suit pas, et remonte quand il reste de la marge ; à l'arrêt, l'image est toujours pleine. */
+  ease = 1; private floor = 0; private pace = { f: 0, n: 0, late: 0, t: 0 }
+  private adapt(step: number, tl: Timeline) { const p = this.pace, now = performance.now(); if (!p.t) { this.pace = { f: 0, n: 0, late: 0, t: now }; return } p.n += step; p.late += step - 1; if (now - p.t < 900) return; const r = p.late / Math.max(1, p.n); if (r > 0.12 && this.ease > 0.35) { this.floor = this.ease; this.ease = Math.max(0.35, this.ease * 0.7) } else if (!p.late) { p.f++; const up = Math.min(1, this.ease * 1.25); if (p.f >= 4 && up < (this.floor || 9) * 0.999) { this.ease = up; p.f = 0 } } void tl; this.pace = { f: p.late ? 0 : p.f, n: 0, late: 0, t: now } }
   resize(w: number, h: number) { if (w === this.size.w && h === this.size.h) return; this.size = { w, h }; this.draw() }
 
   // ——— Images
@@ -85,19 +93,20 @@ export class Player {
   private idx = (n: Need, fps: number, image?: boolean) => image ? 0 : Math.floor(n.t * fps + 1e-3)
   private ask(p: Project, ns: Need[], pin = false) { return Promise.all(ns.map(n => { const s = this.source(p, n); if (!s) return false; return s.image ? this.image(s.path) : this.stream(s.path, s.fps, s.stacked).want(this.idx(n, s.fps), pin) })) }
   /** Images déjà décodées ; à défaut, la plus proche si l'on préfère un aperçu immédiat. */
-  private frames(p: Project, ns: Need[], near = false): { map: Map<string, Frame>; full: boolean } {
-    const map = new Map<string, Frame>(); let full = true
-    for (const n of ns) { const s = this.source(p, n); if (!s) continue; const i = this.idx(n, s.fps, s.image); let c = this.cache.get(`${s.path}#${i}`); const stand = !c; if (!c) { full = false; if (near) for (let k = 1; k < 24 && !c; k++) c = this.cache.get(`${s.path}#${i - k}`) ?? this.cache.get(`${s.path}#${i + k}`) } if (c) { c.used = ++this.tick; map.set(n.key, { tex: c.tex, w: c.w, h: c.h, stacked: c.stacked, stand }) } }
-    return { map, full }
+  private frames(p: Project, ns: Need[], near = false): { map: Map<string, Frame>; full: boolean; blind: boolean } {
+    const map = new Map<string, Frame>(); let full = true, blind = false
+    for (const n of ns) { const s = this.source(p, n); if (!s) continue; const i = this.idx(n, s.fps, s.image); let c = this.cache.get(`${s.path}#${i}`); const stand = !c; if (!c) { full = false; if (near) for (let k = 1; k < 24 && !c; k++) c = this.cache.get(`${s.path}#${i - k}`) ?? this.cache.get(`${s.path}#${i + k}`) } if (c) { c.used = ++this.tick; map.set(n.key, { tex: c.tex, w: c.w, h: c.h, stacked: c.stacked, stand }) } else blind = true }
+    return { map, full, blind }
   }
   /** Ce que montre la visionneuse : le montage, ou la sortie d'un nœud de composition. */
   private seen(p: Project, f: number): RenderOpts { const s = get(); if (!s.gview || p !== s.project) return {}; const c = current(s); return c?.graph?.nodes.some(n => n.id === s.gview) && f >= c.start && f < clipEnd(c) ? { node: { clip: c.id, id: s.gview }, ...(s.eye ? { eye: s.eye } : {}) } : {} }
   private held?: Tex
   /** Valeur exacte, en lumière linéaire, du pixel affiché en (u, v). */
   probe(u: number, v: number): Float32Array | null { const t = this.held; if (!t) return null; const gl = this.R.gl.gl, o = new Float32Array(4); gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo!); gl.readPixels(Math.min(t.w - 1, Math.max(0, Math.floor(u * t.w))), Math.min(t.h - 1, Math.max(0, Math.floor(v * t.h))), 1, 1, gl.RGBA, gl.FLOAT, o); return o }
-  private scaleFor(tl: Timeline) { const q = this.size.w / tl.width; return Math.min(1, Math.max(0.1, q)) }
-  private paint(p: Project, f: number, near: boolean) {
-    const s = get(), tl = active(p), o: RenderOpts = { scale: this.scaleFor(tl), ...this.seen(p, f) }, W = Math.round(tl.width * o.scale!), H = Math.round(tl.height * o.scale!); const { map, full } = this.frames(p, this.R.needs(p, tl, f, o), near); if (!full && !near) return false
+  private scaleFor(tl: Timeline) { const q = this.size.w / tl.width * (get().playing ? this.ease : 1); return Math.min(1, Math.max(0.1, q)) }
+  /** Dessine l'image f. `near` accepte un remplaçant proche ; `hold` garde l'image précédente à l'écran plutôt qu'un trou noir quand un plan n'a encore rien de décodé. */
+  private paint(p: Project, f: number, near: boolean, hold = false) {
+    const s = get(), tl = active(p), o: RenderOpts = { scale: this.scaleFor(tl), ...this.seen(p, f) }, W = Math.round(tl.width * o.scale!), H = Math.round(tl.height * o.scale!); const { map, full, blind } = this.frames(p, this.R.needs(p, tl, f, o), near); if (!full && !near || blind && hold && this.held) return false
     if (this.canvas.width !== W || this.canvas.height !== H) { this.canvas.width = W; this.canvas.height = H }
     const t = this.R.render(p, tl, f, map, o); let cmp
     if (s.compare) { const z = s.compare.mode === 'grade' ? { p, f } : this.other(p, f); if (z) { const q = z.p, ql = active(q), fr = this.frames(q, this.R.needs(q, ql, z.f), true); cmp = this.R.render(q, ql.width === tl.width && ql.height === tl.height ? ql : { ...ql, width: tl.width, height: tl.height }, z.f, fr.map, { ...o, noGrade: s.compare.mode === 'grade' }) } }
@@ -108,15 +117,15 @@ export class Player {
   mark: number[] | null = null
   onMark = new Set<() => void>()
   /** Affiche l'image de la tête de lecture dès qu'elle est prête ; les demandes intermédiaires sont sautées. */
-  draw() { if (get().playing) return; if (this.drawing) { this.again = true; return } this.drawing = true; requestAnimationFrame(async () => {
+  draw() { if (get().playing || this.lost) return; if (this.drawing) { this.again = true; return } this.drawing = true; requestAnimationFrame(async () => {
     try { const s = get(), p = shown(s), tl = active(p), f = Math.min(s.playhead, Math.max(0, duration(tl) - 1)), ns = this.R.needs(p, tl, f, this.seen(p, f)), q = this.other(p, f)
-      if (!this.frames(p, ns).full) this.paint(p, f, true)
+      if (!this.frames(p, ns).full) this.paint(p, f, true, true)
       for (const x of this.streams.values()) x.keep(() => false)
       const w = this.ask(p, ns); if (q) { await needLuts(q.p); await this.ask(q.p, this.R.needs(q.p, active(q.p), q.f)) }; await w; if (!get().playing) this.paint(p, f, true)
-    } catch (e: any) { console.error('rendu', e); toast(`Rendu : ${String(e.message).slice(0, 160)}`, true) } finally { this.drawing = false; if (this.again) { this.again = false; this.draw() } }
+    } catch (e: any) { if (this.lost || this.R.gl.gl.isContextLost()) return; console.error('rendu', e); toast(`Rendu : ${String(e.message).slice(0, 160)}`, true) } finally { this.drawing = false; if (this.again) { this.again = false; this.draw() } }
   }) }
   private start() {
-    const s = get(); this.dropped = 0; let lastF = -1; this.audio.start(s.playhead); cancelAnimationFrame(this.raf)
+    const s = get(); this.dropped = 0; this.pace = { f: 0, n: 0, late: 0, t: 0 }; let lastF = -1; this.audio.start(s.playhead); cancelAnimationFrame(this.raf)
     const loop = () => {
       const s = get(); if (!s.playing) return; this.raf = requestAnimationFrame(loop)
       const p = shown(s), tl = active(p), end = s.loop && s.inOut ? s.inOut[1] : duration(tl); let f = this.audio.frame(tl)
@@ -126,7 +135,7 @@ export class Player {
       // Coupes à venir : aller chercher un autre rush prend du temps, on s'y prend quelques secondes d'avance.
       for (const t of tl.tracks) if (t.kind === 'video' && !t.mute) { const cs = lane(tl, t.id); for (let i = rankAt(cs, f + ahead) + 1, n = 0; cs[i] && n < 3 && cs[i].start < Math.min(end, f + fpsOf(tl) * 4); i++, n++) if (cs[i].media) for (let k = 0; k < 4; k++) look.push(...this.R.needs(p, tl, cs[i].start + k)) }
       const keys = new Map<string, Set<number>>(); for (const n of look) { const q = this.source(p, n); if (q && !q.image) { let z = keys.get(q.path); if (!z) keys.set(q.path, z = new Set()); z.add(this.idx(n, q.fps)) } } for (const [k, x] of this.streams) x.keep(i => !!keys.get(k)?.has(i)); this.ask(p, look)
-      try { if (this.paint(p, f, false) || (this.pending++ > 6 && this.paint(p, f, true))) { if (lastF >= 0 && f > lastF + 1) this.dropped += f - lastF - 1; lastF = f; this.pending = 0; set({ playhead: f }) } } catch (e: any) { set({ playing: false }); toast(`Rendu : ${e.message}`, true) }
+      try { if (this.paint(p, f, false) || (this.pending++ > 6 && this.paint(p, f, true, this.pending < 45))) { if (lastF >= 0 && f > lastF) { if (f > lastF + 1) this.dropped += f - lastF - 1; this.adapt(f - lastF, tl) } lastF = f; this.pending = 0; set({ playhead: f }) } } catch (e: any) { set({ playing: false }); if (!this.lost && !this.R.gl.gl.isContextLost()) toast(`Rendu : ${e.message}`, true) }
     }; this.raf = requestAnimationFrame(loop)
   }
   private stop() { cancelAnimationFrame(this.raf); this.audio.stop(); this.draw() }
