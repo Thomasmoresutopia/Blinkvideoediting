@@ -5,14 +5,16 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 
-export interface ToolDef { name: string; description: string; inputSchema: any; readOnly?: boolean }
+export interface ToolDef { name: string; description: string; inputSchema: any; readOnly?: boolean; /** Donné d'emblée aux petits contextes. */ core?: boolean }
 export type ToolResult = { content: any[]; isError?: boolean }
 export class Mcp {
-  tools: ToolDef[] = []; port = 0; token = crypto.randomBytes(24).toString('hex'); private srv?: http.Server
+  tools: ToolDef[] = []; port = 0; /** L'agent intégré reçoit la boîte courte : les autres outils se trouvent par recherche. */ short = false;  token = crypto.randomBytes(24).toString('hex'); private srv?: http.Server
   constructor(private call: (name: string, args: any, source: string, signal: AbortSignal) => Promise<ToolResult>, private guide: () => string) {}
+  /** Outils annoncés à ce client. La recherche d'outils ne sert à rien à qui les a tous. */
+  listed(source: string) { return this.short && source === 'agent' ? this.tools.filter(t => t.core) : this.tools.filter(t => !['find_tools', 'call_tool'].includes(t.name)) }
   private make(source: string) {
-    const s = new Server({ name: 'contrechamp', version: '1.2.0' }, { capabilities: { tools: {} }, instructions: this.guide() })
-    s.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: this.tools.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: { readOnlyHint: !!t.readOnly, destructiveHint: false, openWorldHint: false } })) }))
+    const s = new Server({ name: 'contrechamp', version: '3.0.0' }, { capabilities: { tools: {} }, instructions: this.guide() })
+    s.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: this.listed(source).map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: { readOnlyHint: !!t.readOnly, destructiveHint: false, openWorldHint: false } })) }))
     s.setRequestHandler(CallToolRequestSchema, async (r, x) => (await this.call(r.params.name, r.params.arguments ?? {}, source, x.signal)) as any)
     return s
   }

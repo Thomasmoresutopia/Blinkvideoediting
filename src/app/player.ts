@@ -10,7 +10,7 @@ import type { Tex } from '../engine/gl'
 import { Renderer, type Frame, type Need, type RenderOpts } from '../engine/renderer'
 import { modelOf, needModels } from './models3d'
 import { call, url } from './native'
-import { current, get, seeks, set, toast, useStore } from './store'
+import { current, get, seeks, set, toast, useStore, shown } from './store'
 
 interface Iter { gen: AsyncGenerator<VideoSample, void, unknown>; pos: number; used: number; busy: boolean }
 /** Un fichier vidéo décodé vers des textures, avec quelques lecteurs pour les usages simultanés du même rush. */
@@ -59,7 +59,7 @@ export class Player {
     this.canvas = canvas; this.R = new Renderer(canvas); this.R.loadLut = p => LUTS.get(p) ?? undefined; this.R.loadModel = modelOf
     let prev = get(); useStore.subscribe(s => {
       const o = prev; prev = s
-      if (s.project !== o.project) { if (sameFilm(s.project, o.project)) { if (this.last && this.R.needs(s.project, active(s.project), Math.min(s.playhead, Math.max(0, duration(active(s.project)) - 1))).some(n => n.kind === 'media' && s.project.media[n.id]?.proxy !== o.project.media[n.id]?.proxy)) this.draw() } else { needLuts(s.project).then(p => { if (p.size) this.draw() }); if (s.playing) this.audio.restart(); this.draw() } }
+      if (s.ghost !== o.ghost) { if (s.playing) this.audio.restart(); this.draw() } else if (s.project !== o.project) { if (sameFilm(s.project, o.project)) { if (this.last && this.R.needs(s.project, active(s.project), Math.min(s.playhead, Math.max(0, duration(active(s.project)) - 1))).some(n => n.kind === 'media' && s.project.media[n.id]?.proxy !== o.project.media[n.id]?.proxy)) this.draw() } else { needLuts(s.project).then(p => { if (p.size) this.draw() }); if (s.playing) this.audio.restart(); this.draw() } }
       else if (s.playhead !== o.playhead && !s.playing || s.view !== o.view || s.compare !== o.compare || s.node !== o.node || s.gview !== o.gview || s.eye !== o.eye || s.gview && s.selection !== o.selection) this.draw()
       if (s.playing !== o.playing) s.playing ? this.start() : this.stop()
     }); seeks.add(() => { if (get().playing) this.audio.start(get().playhead); this.draw() })
@@ -109,7 +109,7 @@ export class Player {
   onMark = new Set<() => void>()
   /** Affiche l'image de la tête de lecture dès qu'elle est prête ; les demandes intermédiaires sont sautées. */
   draw() { if (get().playing) return; if (this.drawing) { this.again = true; return } this.drawing = true; requestAnimationFrame(async () => {
-    try { const s = get(), p = s.project, tl = active(p), f = Math.min(s.playhead, Math.max(0, duration(tl) - 1)), ns = this.R.needs(p, tl, f, this.seen(p, f)), q = this.other(p, f)
+    try { const s = get(), p = shown(s), tl = active(p), f = Math.min(s.playhead, Math.max(0, duration(tl) - 1)), ns = this.R.needs(p, tl, f, this.seen(p, f)), q = this.other(p, f)
       if (!this.frames(p, ns).full) this.paint(p, f, true)
       for (const x of this.streams.values()) x.keep(() => false)
       const w = this.ask(p, ns); if (q) { await needLuts(q.p); await this.ask(q.p, this.R.needs(q.p, active(q.p), q.f)) }; await w; if (!get().playing) this.paint(p, f, true)
@@ -119,7 +119,7 @@ export class Player {
     const s = get(); this.dropped = 0; let lastF = -1; this.audio.start(s.playhead); cancelAnimationFrame(this.raf)
     const loop = () => {
       const s = get(); if (!s.playing) return; this.raf = requestAnimationFrame(loop)
-      const p = s.project, tl = active(p), end = s.loop && s.inOut ? s.inOut[1] : duration(tl); let f = this.audio.frame(tl)
+      const p = shown(s), tl = active(p), end = s.loop && s.inOut ? s.inOut[1] : duration(tl); let f = this.audio.frame(tl)
       if (f >= end) { if (s.loop) { const a = s.inOut?.[0] ?? 0; set({ playhead: a }); this.audio.start(a); return } set({ playing: false, playhead: Math.max(0, end - 1) }); return }
       if (f === lastF) return
       const look: Need[] = [], ahead = Math.round(fpsOf(tl) * 0.5); for (let k = 0; k <= ahead; k++) if (f + k < end) look.push(...this.R.needs(p, tl, f + k, this.seen(p, f + k)))
@@ -164,16 +164,16 @@ class Sound {
   constructor() { const sp = this.ctx.createChannelSplitter(2); this.master.connect(this.ctx.destination); this.master.connect(sp); this.an.forEach((a, i) => { a.fftSize = 2048; sp.connect(a, i) }); audioReady(this.ctx).then(() => { this.armed = true }, () => {}) }
   frame(tl: Timeline) { const lat = this.ctx.outputLatency || 0; return Math.max(this.f0, Math.floor(this.f0 + (this.ctx.currentTime - lat - this.t0) * fpsOf(tl) + 1e-3)) }
   /** La dynamique se charge une fois par contexte ; ensuite le son part sans attendre. */ private armed = false
-  start(f: number) { this.halt(); this.on = true; const g = ++this.gen; this.ctx.resume(); if (!this.armed) { this.f0 = f; this.t0 = this.ctx.currentTime + 1e6; audioReady(this.ctx).then(() => { this.armed = true; if (this.on && g === this.gen) this.start(get().playhead) }, e => { this.armed = true; console.error('son', e) }); return } this.f0 = f; this.t0 = this.ctx.currentTime + 0.12; const p = get().project, tl = active(p)
+  start(f: number) { this.halt(); this.on = true; const g = ++this.gen; this.ctx.resume(); if (!this.armed) { this.f0 = f; this.t0 = this.ctx.currentTime + 1e6; audioReady(this.ctx).then(() => { this.armed = true; if (this.on && g === this.gen) this.start(get().playhead) }, e => { this.armed = true; console.error('son', e) }); return } this.f0 = f; this.t0 = this.ctx.currentTime + 0.12; const p = shown(), tl = active(p)
     const D = this.desk = desk(this.ctx, this.master, tl, f, this.t0), meter = (id: string, input: AudioNode, from: AudioNode) => { const an = this.ctx.createAnalyser(); an.fftSize = 1024; from.connect(an); this.buses.set(id, { input, an }) }
     for (const t of tl.tracks) if (t.kind === 'audio') { const b = D.tracks.get(t.id)!, s = duckCurve(p, tl, t, this.peaks, f); if (s) { if (s.length > 1) b.duck.setValueCurveAtTime(s, this.t0, (s.length - 1) / fpsOf(tl)) } meter(t.id, b.input, b.out) }
     D.buses.forEach((o, id) => meter(id, o, o)); void this.nests(p, tl).then(n => { if (n && tl.tracks.some(t => t.duck) && g === this.gen && this.on) this.restart() })
     const go = () => { if (this.on && g === this.gen) { this.fill(p, tl, g); this.timer = setTimeout(go, 200) } }; go() }
-  private re: any; restart() { clearTimeout(this.re); this.re = setTimeout(() => { if (this.on) this.start(this.frame(active(get().project))) }, 90) }
+  private re: any; restart() { clearTimeout(this.re); this.re = setTimeout(() => { if (this.on) this.start(this.frame(active(shown()))) }, 90) }
   private halt() { clearTimeout(this.timer); for (const s of this.srcs) try { s.stop() } catch { /* pas commencé */ } this.srcs.clear(); this.strips.forEach(x => x.s.dispose()); this.strips.clear(); this.desk?.dispose(); this.desk = undefined; this.buses.forEach(b => b.an.disconnect()); this.buses.clear() }
   stop() { this.on = false; this.gen++; this.halt() }
   private mute = false; /** Film muet pendant une prise de voix sans casque. */ quiet(on: boolean) { this.mute = on; this.duck(false) }
-  /** Instant de l'horloge sonore où passe une image. */ when(f: number) { return this.t0 + (f - this.f0) / fpsOf(active(get().project)) }
+  /** Instant de l'horloge sonore où passe une image. */ when(f: number) { return this.t0 + (f - this.f0) / fpsOf(active(shown())) }
   duck(on: boolean) { this.master.gain.setTargetAtTime(this.mute ? 0 : on ? 0.12 : 1, this.ctx.currentTime, 0.05) }
   /** Sous-montages déjà mixés, par clé. */ private mixes = new Map<string, Promise<string>>()
   /** Son d'un sous-montage : repris du disque, sinon mixé une fois pour toutes. */

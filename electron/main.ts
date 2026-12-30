@@ -11,6 +11,7 @@ import type { Media, Project } from '../src/core/types'
 import type { ExportOpts } from '../src/core/formats'
 import { pcmFilter } from '../src/audio/graph'
 import { AgentLink, detect } from './agents'
+import { isLocal, LOCALS, LocalAgent, models, reachable, type Server } from './local-agent'
 import * as cloud from './cloud'
 import * as Comps from './comp'
 import * as Motion from './motion'
@@ -18,7 +19,7 @@ import type { CompSpec } from '../src/comp/types'
 import * as Relink from './relink'
 import * as F from './ffmpeg'
 import { fullAnalysis, previewFrames } from './survey'
-import { GUIDE } from './guide'
+import { BRIEF_GUIDE, GUIDE } from './guide'
 import { Mcp, type ToolResult } from './mcp'
 import { readProject, Vault, writeSafe } from './safe'
 
@@ -33,9 +34,9 @@ let win: BrowserWindow | null = null, openArg: string | undefined = process.argv
 const send = (ch: string, ...a: any[]) => { if (win && !win.isDestroyed()) win.webContents.send(ch, ...a) }
 
 // ——— Réglages. Les clés sont chiffrées par le trousseau du système et ne sont jamais renvoyées à l'interface.
-interface Settings { agent: string; customAgent?: string; agentOptions: Record<string, Record<string, string>>; speech: string; language: string; speak: boolean; voice?: string; /** Voix de Contrechamp, et son débit. */ mouth: string; pace: number; handsFree: boolean; /** Répond à l'appel de son nom, ou à toute phrase. */ call: 'nom' | 'tout'; heard?: boolean; recent: string[]; keys: Record<string, string>; confirmSpend: boolean; seen?: boolean; library: { on: boolean; roots: { path: string; auto: boolean }[]; content: Record<'image' | 'sound' | 'speech', boolean>; paused: boolean } }
+interface Settings { agent: string; /** Ce que l'agent fait sans demander. */ freedom: 'direct' | 'grandes' | 'toujours'; /** Dollars par projet, 0 : sans limite. */ budget: number; /** Rien ne sort de la machine. */ localOnly: boolean; toolbox: 'auto' | 'complete' | 'courte'; /** Serveur compatible OpenAI de l'utilisateur. */ modelServer?: { url: string; label: string }; customAgent?: string; agentOptions: Record<string, Record<string, string>>; speech: string; language: string; speak: boolean; voice?: string; /** Voix de Contrechamp, et son débit. */ mouth: string; pace: number; handsFree: boolean; /** Répond à l'appel de son nom, ou à toute phrase. */ call: 'nom' | 'tout'; heard?: boolean; recent: string[]; keys: Record<string, string>; confirmSpend: boolean; seen?: boolean; library: { on: boolean; roots: { path: string; auto: boolean }[]; content: Record<'image' | 'sound' | 'speech', boolean>; paused: boolean } }
 let settings: Settings; const SF = () => path.join(app.getPath('userData'), 'reglages.json')
-const loadSettings = () => { let s = {}; try { s = JSON.parse(fs.readFileSync(SF(), 'utf8')) } catch { /* premier lancement */ } settings = { agent: '', agentOptions: {}, speech: 'auto', language: 'fr', speak: true, mouth: 'F1', pace: 1.1, handsFree: true, call: 'nom', recent: [], keys: {}, confirmSpend: true, library: { on: false, roots: [], content: { image: false, sound: false, speech: false }, paused: false }, ...s, ...((s as any).call ? {} : { handsFree: true }) } }
+const loadSettings = () => { let s = {}; try { s = JSON.parse(fs.readFileSync(SF(), 'utf8')) } catch { /* premier lancement */ } settings = { agent: '', freedom: 'grandes', budget: 0, localOnly: false, toolbox: 'auto', agentOptions: {}, speech: 'auto', language: 'fr', speak: true, mouth: 'F1', pace: 1.1, handsFree: true, call: 'nom', recent: [], keys: {}, confirmSpend: true, library: { on: false, roots: [], content: { image: false, sound: false, speech: false }, paused: false }, ...s, ...((s as any).call ? {} : { handsFree: true }) } }
 const saveSettings = () => { fs.writeFileSync(SF() + '.tmp', JSON.stringify(settings, null, 1)); fs.renameSync(SF() + '.tmp', SF()) }
 /** Sans trousseau système (certains Linux), une clé vit en mémoire le temps de la session et n'est jamais écrite. */
 const kept = new Map<string, string>()
@@ -232,9 +233,12 @@ function runExport(project: Project, opts: ExportOpts, luts: Record<string, stri
 }
 
 // ——— Agent
-let mcp: Mcp, agent: AgentLink | null = null; const calls = new Map<number, (r: ToolResult) => void>(), asks = new Map<number, (r: string | null) => void>(); let cn = 0
+let mcp: Mcp, agent: AgentLink | LocalAgent | null = null; const calls = new Map<number, (r: ToolResult) => void>(), asks = new Map<number, (r: string | null) => void>(); let cn = 0
 const callTool = (name: string, args: any, source: string, signal: AbortSignal) => new Promise<ToolResult>(ok => { const id = ++cn; if (!win) { ok({ isError: true, content: [{ type: 'text', text: 'Contrechamp est fermé.' }] }); return } calls.set(id, ok); signal.addEventListener('abort', () => { if (calls.delete(id)) { send('tool:abort', id); ok({ isError: true, content: [{ type: 'text', text: 'Annulé.' }] }) } }); send('tool', id, name, args, source) })
 
+/** Rien ne sort en mode local strict : la règle vaut ici, là où partent les données, et pas seulement dans l'interface. */
+const online = (what: string) => { if (settings.localOnly) throw new Error(`${what} envoie des données en ligne, et le mode local strict est actif. Vous pouvez le lever dans les réglages.`) }
+const servers = (): Server[] => [...LOCALS, ...(settings.modelServer?.url ? [{ id: 'local:perso', label: settings.modelServer.label || 'Mon serveur', url: settings.modelServer.url, kind: 'openai' as const, key: key('modele') || undefined }] : [])]
 const api: Record<string, (...a: any[]) => any> = {
   boot: async () => ({ settings: publicSettings(), platform: process.platform, version: app.getVersion(), open: openArg, mcp: { url: mcp.url(), port: mcp.port }, home: os.homedir(), videos: app.getPath('videos'), /** Essais automatiques : ni micro, ni téléchargement au lancement. */ mute: !!process.env.CONTRECHAMP_MUET }),
   'settings.set': (x: Partial<Settings>) => { const { keys: _k, ...r } = x; delete (r as any).library; Object.assign(settings, r); saveSettings(); return publicSettings() },
@@ -268,12 +272,14 @@ const api: Record<string, (...a: any[]) => any> = {
     for(const j of jobs.values()) if(j.state==='run' && j.label==='Analyse automatique Gemini') j.ctl.abort()
   },
   'gemini.understand': (id: string, file: string, from: number, to: number, audio: boolean, background=false) => {
+    online('Gemini')
     const m = known.get(id)
     if (!m || m.path !== file) throw Error('Source indisponible.')
     if ([...jobs.values()].some(j => j.label === 'Gemini · Compréhension' && j.state === 'run')) throw Error('Gemini est déjà en cours.')
     return job(background?'Analyse automatique Gemini':'Gemini · Compréhension', (_p, signal) => understand(m, from, to, audio, key('gemini'), signal, background)).promise
   },
   'gemini.run': (refs:{id:string;path:string}[],step:number,sound:boolean,query:string,preview=false,detached=false) => {
+    online('Gemini')
     const k=key('gemini')
     if (!k || !refs.length) throw Error('Clé ou sélection absente.')
     const ms=refs.map(r=>{
@@ -353,7 +359,7 @@ const api: Record<string, (...a: any[]) => any> = {
   /** Écoute ou lecture d'un résultat : seulement un fichier de l'index. */
   'library.preview': async (p: string) => { const e = await ask('entry', p); if (!e) throw new Error('Fichier hors de la recherche.'); return allow(e.path) },
   playing: (on: boolean) => { playing = on; prioritizePlayback(); libBusy() },
-  'cloud.generate': (model: string, a: any, src: any, label: string) => job(label, async (p, s) => { const f: any = { images: src.images }; if (src.video) f.video = await extract(src.video, src.range, src.min); if (src.mask) f.mask = await extract(src.mask, src.maskRange, src.min); if (src.audio) f.audio = await wav(src.audio, src.audioRange); const files = await cloud.generate(key('fal'), model, a, f, D('creations'), p, s); return Promise.all(files.map(x => importFile(x, { by: 'ai', from: src.from, at: src.range?.from, prompt: a.prompt, model }))) }).promise,
+  'cloud.generate': (model: string, a: any, src: any, label: string) => (online('Ce modèle'), job)(label, async (p, s) => { const f: any = { images: src.images }; if (src.video) f.video = await extract(src.video, src.range, src.min); if (src.mask) f.mask = await extract(src.mask, src.maskRange, src.min); if (src.audio) f.audio = await wav(src.audio, src.audioRange); const files = await cloud.generate(key('fal'), model, a, f, D('creations'), p, s); return Promise.all(files.map(x => importFile(x, { by: 'ai', from: src.from, at: src.range?.from, prompt: a.prompt, model }))) }).promise,
   'frame.save': (png: Uint8Array) => { const f = outFile('image', '.png'); fs.writeFileSync(f, png); return f },
   'voice.state': async () => voice('has', {}), 'voice.ears': () => warm('ears', 'Écoute de vos ordres'), 'voice.mouth': () => warm('mouth', 'Voix de Contrechamp'), 'voice.do': (fn: string, a: any) => { if (!['open', 'hold', 'loud', 'drop', 'words', 'say'].includes(fn)) throw new Error('refusé'); return voice(fn, a) }, 'voice.lang': async () => { if (vox) await voice('lang', { lang: settings.language, size: await size() }) },
   'files.browse': browse, 'project.place': place,
@@ -362,9 +368,12 @@ const api: Record<string, (...a: any[]) => any> = {
   /** Une seule image, calculée comme à l'export depuis les rushes d'origine. */
   'export.frame': async (p: Project, timeline: string, f: number, l: Record<string, string>) => { const d = fs.mkdtempSync(path.join(F.cacheDir(), 'image-')); try { await runExport(p, { timeline, format: 'png', out: path.join(d, 'i.png'), from: f, to: f + 1, loudness: null } as ExportOpts, l).promise; return new Uint8Array(fs.readFileSync(path.join(d, 'i', `${String(f).padStart(6, '0')}.png`))) } finally { fs.rmSync(d, { recursive: true, force: true }) } },
   'loudness.file': (f: string) => F.loudnessOf(f),
-  'agent.list': () => detect(settings.customAgent),
-  'agent.start': async (id: string, pid: string) => { agent?.stop(); agent = null; const cwd = D('agent/' + pid.replace(/\W/g, '')); fs.writeFileSync(path.join(cwd, 'AGENTS.md'), GUIDE); fs.writeFileSync(path.join(cwd, 'CLAUDE.md'), GUIDE); fs.writeFileSync(path.join(cwd, 'GEMINI.md'), GUIDE); const a = new AgentLink({ id, custom: settings.customAgent, cwd, adapters: unpack(path.join(HERE, 'adapters')), claude: () => { const from = unpack(path.join(HERE, 'adapters/claude')), home = D('adaptateurs'); return claudeReady(from, home) ? claudeAdapter(from, home) : job('Adaptateur de Claude Code (Anthropic)', p => claudeAdapter(from, home, p)).promise }, node: process.execPath, mcp: { url: mcp.url('agent'), token: mcp.token, bridge: unpack(path.join(HERE, 'bridge.cjs')) }, onEvent: e => { if (agent === a || e.type === 'mode') send('agent', e) }, onAsk: x => new Promise(ok => { const n = ++cn; asks.set(n, ok); send('agent:ask', n, x) }), log: s => { if (DEV) console.error('[agent]', s) } }); agent = a; try { const r = await a.start(); for (const [k, v] of Object.entries(settings.agentOptions[id] ?? {})) if (r.options.some((o: any) => o.id === k && o.value !== v && o.options.some((q: any) => q.value === v))) await a.setOption(k, v).catch(() => {}); settings.agent = id; saveSettings(); return { ...r, options: a.options } } catch (e) { a.stop(); if (agent === a) agent = null; throw e } },
-  'agent.prompt': (b: any[]) => { if (!agent) throw new Error('Aucun agent connecté.'); return agent.prompt(b) }, 'agent.cancel': () => agent?.cancel(), 'agent.stop': () => { agent?.stop(); agent = null },
+  'agent.list': async () => { const [l, s] = await Promise.all([detect(settings.customAgent), Promise.all(servers().map(async s => ({ id: s.id, label: s.label, install: '', url: ({ 'local:ollama': 'https://ollama.com', 'local:lmstudio': 'https://lmstudio.ai', 'local:llamacpp': 'https://github.com/ggml-org/llama.cpp' } as any)[s.id] ?? s.url, path: await reachable(s) ? s.url : undefined, local: isLocal(s.url), server: true })))]); return [...l.map(a => ({ ...a, local: false })), ...s] },
+  'agent.models': (id: string) => { const s = servers().find(s => s.id === id); if (!s) throw new Error('Serveur inconnu.'); return models(s) },
+  'agent.start': async (id: string, pid: string) => { agent?.stop(); agent = null; const srv = servers().find(s => s.id === id); if (!srv || !isLocal(srv.url)) online(srv ? srv.label : 'Cet agent'); mcp.short = settings.toolbox === 'courte' || settings.toolbox !== 'complete' && !!srv
+    if (srv) { const a: LocalAgent = new LocalAgent({ server: srv, model: settings.agentOptions[id]?.model, guide: BRIEF_GUIDE, tools: () => mcp.listed('agent'), call: (n, x, sig) => callTool(n, x, 'agent', sig), onEvent: e => { if (agent === a || e.type === 'mode') send('agent', e) } }); agent = a; try { const r = await a.start(); settings.agent = id; (settings.agentOptions[id] ??= {}).model = r.options[0].value; saveSettings(); return r } catch (e) { if (agent === a) agent = null; throw e } }
+    const cwd = D('agent/' + pid.replace(/\W/g, '')); fs.writeFileSync(path.join(cwd, 'AGENTS.md'), GUIDE); fs.writeFileSync(path.join(cwd, 'CLAUDE.md'), GUIDE); fs.writeFileSync(path.join(cwd, 'GEMINI.md'), GUIDE); const a = new AgentLink({ id, custom: settings.customAgent, cwd, adapters: unpack(path.join(HERE, 'adapters')), claude: () => { const from = unpack(path.join(HERE, 'adapters/claude')), home = D('adaptateurs'); return claudeReady(from, home) ? claudeAdapter(from, home) : job('Adaptateur de Claude Code (Anthropic)', p => claudeAdapter(from, home, p)).promise }, node: process.execPath, mcp: { url: mcp.url('agent'), token: mcp.token, bridge: unpack(path.join(HERE, 'bridge.cjs')) }, onEvent: e => { if (agent === a || e.type === 'mode') send('agent', e) }, onAsk: x => new Promise(ok => { const n = ++cn; asks.set(n, ok); send('agent:ask', n, x) }), log: s => { if (DEV) console.error('[agent]', s) } }); agent = a; try { const r = await a.start(); for (const [k, v] of Object.entries(settings.agentOptions[id] ?? {})) if (r.options.some((o: any) => o.id === k && o.value !== v && o.options.some((q: any) => q.value === v))) await a.setOption(k, v).catch(() => {}); settings.agent = id; saveSettings(); return { ...r, options: a.options } } catch (e) { a.stop(); if (agent === a) agent = null; throw e } },
+  'agent.prompt': (b: any[]) => { if (!agent) throw new Error('Aucun agent connecté.'); return agent.prompt(b).finally(() => send('agent', { type: 'end' })) }, 'agent.cancel': () => agent?.cancel(), 'agent.stop': () => { agent?.stop(); agent = null },
   'agent.option': async (id: string, v: string) => { (settings.agentOptions[settings.agent] ??= {})[id] = v; saveSettings(); await agent?.setOption(id, v) },
   'agent.answer': (n: number, v: string | null) => { asks.get(n)?.(v); asks.delete(n) },
   'mcp.command': () => ({ claude: `claude mcp add --transport http contrechamp ${mcp.url()} --header "Authorization: Bearer ${mcp.token}"`, json: JSON.stringify({ mcpServers: { contrechamp: { type: 'http', url: mcp.url(), headers: { Authorization: `Bearer ${mcp.token}` } } } }, null, 2) }),

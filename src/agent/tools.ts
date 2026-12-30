@@ -8,6 +8,7 @@ import { z } from 'zod'
 import { balance, matchTo, pickColour } from '../app/color-match'
 import { settled } from '../app/comps'
 import { call, url } from '../app/native'
+import { affordable, online, spend } from '../app/usage'
 import { loadPeaks, player } from '../app/player'
 import { ccc, cdl } from '../core/cdl'
 import { bake, cube, lutLimits } from '../app/lut'
@@ -31,7 +32,11 @@ import type { Imported } from '../app/models3d'
 import { active, app3, at as valAt, clipEnd, clipsOn, duration, fpsOf, frameOf, group, inv3, isAnim, lane, laneBetween, parseTime, prevClip, shotNo, speedOf, srcSpan, srcTime, tc, toFrame, toSec, uid, wordsIn } from '../core/util'
 import { EFFECTS } from '../engine/effects'
 import { EASES, FAMILIES, TRANSITIONS } from '../engine/transitions'
+import { Held } from '../app/store'
+import { heldAnswer } from '../app/proposals'
+import { aiTools } from './ai-tools'
 import { appTools } from './app-tools'
+import { CORE } from './toolbox'
 import { filmTools } from './film-tools'
 import { motionTools } from './motion-tools'
 import { postTools } from './post-tools'
@@ -377,13 +382,14 @@ tool('upscale', 'Agrandit et restaure un plan ou une image (Real-ESRGAN, local, 
 tool('list_ai_models', 'Modèles génératifs en ligne disponibles, usages et prix indicatifs.', {}, async () => ({ connected: !!get().settings.keys?.fal, models: CLOUD.map(m => ({ id: m.id, label: m.label, task: m.task, doc: m.doc, needs: m.needs, seconds: m.min || m.max ? [m.min ?? 0, m.max ?? null] : undefined })) }), true)
 export const estimate = (id: string, sec: number, a: any) => { const m = CLOUD.find(x => x.id === id)!; const v = m.price(Math.min(m.max ?? 1e9, Math.max(m.min ?? 0, sec)), a); return v === null ? 'prix non publié' : `environ ${v < 0.1 ? v.toFixed(3) : v.toFixed(2)} $` }
 const Gen = { model: z.string().describe('id ou nom, voir list_ai_models'), prompt: z.string().describe('En anglais de préférence, précis : sujet, action, lumière, optique, ce qui ne doit pas changer'), clip: z.string().optional().describe('Plan envoyé'), matte: z.string().optional(), mask_prompt: z.string().optional(), use_frame: z.array(Time).optional().describe('Images de la timeline envoyées comme références ou images de départ et de fin'), images: z.array(z.string()).optional().describe('Médias image de référence'), audio: z.string().optional(), seconds: z.number().optional(), resolution: z.string().optional(), aspect: z.string().optional(), voice: z.string().optional(), instrumental: z.boolean().optional(), place: z.enum(['replace', 'above', 'at_playhead', 'none']).default('none').describe('replace : remplace la source du plan ; above : au-dessus du plan ; at_playhead : pose à la tête de lecture') }
+const cost = (id: string, sec: number, a: any) => { const m = CLOUD.find(x => x.id === id)!; return m.price(Math.min(m.max ?? 1e9, Math.max(m.min ?? 0, sec)), a) ?? 0 }
 export async function generate(a: any, c: Pick<RunCtx, 'turn' | 'ask'>) {
   const m = CLOUD.find(x => x.id === a.model || x.label.toLowerCase() === String(a.model).toLowerCase()) ?? bad(`Modèle inconnu : ${a.model}.`), tl = tlOf(), k = a.clip || m.needs.includes('video') ? vclip(a.clip) : undefined; if (!get().settings.keys?.fal) bad('Aucune clé fal.ai enregistrée. L’utilisateur l’ajoute dans Réglages, Modèles en ligne.')
   const src: any = { images: [] }; let sec = a.seconds ?? 5; if (m.needs.includes('mask') && !a.matte) bad('Ce modèle demande un matte : segment_object d’abord.')
   if (k && m.needs.includes('video')) { const { m: q, r } = range(k, 0); sec = r.to - r.from; if (m.max && sec > m.max + 0.05) bad(`${m.label} accepte ${m.max} s au plus, ce plan en fait ${sec.toFixed(1)}. Coupe-le d'abord.`); src.video = q.path; src.range = r; src.from = q.id; src.min = m.min; if (a.matte) { const x = P().mattes[a.matte] ?? bad('Matte inconnu.'); src.mask = x.path; src.maskRange = { from: Math.max(0, r.from - x.from), to: r.to - x.from } } }
   for (const f of a.use_frame ?? []) { const i = await player.grab(P(), tl, Math.min(duration(tl) - 1, parseTime(tl, f)), { width: 1920 }), b = await bmp(i).convertToBlob({ type: 'image/png' }); src.images.push(await call('frame.save', new Uint8Array(await b.arrayBuffer()))) } for (const i of a.images ?? []) src.images.push(media(i).proxy ?? media(i).path); if (a.audio) src.audio = media(a.audio).path; if (m.needs.includes('image') && !src.images.length) bad('Ce modèle part d’une image : donne use_frame ou images.')
-  const price = estimate(m.id, sec, a), send = [k && src.video ? `le plan « ${k.name} » (${sec.toFixed(1)} s)` : '', src.images.length ? `${src.images.length} image(s)` : '', src.audio ? 'un son' : ''].filter(Boolean).join(', '); if (!(await c.ask(`${m.label} : ${price}`, `${a.prompt}\n\nEnvoyé à fal.ai : ${send || 'le texte seul'}.`, price))) return { refused: true, note: 'L’utilisateur a refusé cette génération. Ne la relance pas sans qu’il le demande.' }
-  const files: Media[] = await call('cloud.generate', m.id, r0(a), src, `${m.label} : ${a.prompt.slice(0, 40)}`); for (const f of files) { addMedia(f); await ready(f.id) } const f = files[0], by = c.turn ? 'agent' as const : 'user' as const, o = { by, turn: c.turn, label: `Poser l’image de ${m.label}` }
+  online(m.label); affordable(cost(m.id, sec, a)); const price = estimate(m.id, sec, a), send = [k && src.video ? `le plan « ${k.name} » (${sec.toFixed(1)} s)` : '', src.images.length ? `${src.images.length} image(s)` : '', src.audio ? 'un son' : ''].filter(Boolean).join(', '); if (!(await c.ask(`${m.label} : ${price}`, `${a.prompt}\n\nEnvoyé à fal.ai : ${send || 'le texte seul'}.`, price))) return { refused: true, note: 'L’utilisateur a refusé cette génération. Ne la relance pas sans qu’il le demande.' }
+  const files: Media[] = await call('cloud.generate', m.id, r0(a), src, `${m.label} : ${a.prompt.slice(0, 40)}`); spend({ calls: 1, estimated: cost(m.id, sec, a), tool: m.id }); for (const f of files) { addMedia(f); await ready(f.id) } const f = files[0], by = c.turn ? 'agent' as const : 'user' as const, o = { by, turn: c.turn, label: `Poser l’image de ${m.label}` }
   if (a.place === 'replace' && k) commit([['replace_media', { clips: [k.id], media: f.id, offset: src.range?.from ?? 0 }]], o); else if (a.place === 'above' && k) { const top = tl.tracks.filter(t => t.kind === 'video'), i = top.findIndex(t => t.id === k.track), free = top.slice(i + 1).find(t => !clipsOn(tl, t.id).some(x => x.start < clipEnd(k) && clipEnd(x) > k.start)); if (!free) commit([['add_track', { kind: 'video' }]], { ...o, key: 'gen' }); const nt = tlOf().tracks.filter(t => t.kind === 'video'), t = free ?? nt[nt.length - 1]; commit([['add_clips', { clips: [{ media: f.id, at: k.start, track: t.id, video_only: true, duration: k.dur }] }]], { ...o, key: free ? undefined : 'gen' }) } else if (a.place === 'at_playhead') commit([['add_clips', { clips: [{ media: f.id, at: get().playhead, ...(f.kind === 'audio' ? {} : {}) }] }]], o)
   return { media: files.map(sumMedia), placed: a.place }
 }
@@ -482,13 +488,15 @@ for (const c of COMMANDS.values()) if (!INNER.has(c.name)) T.push({ name: c.name
   if (c.name === 'create_shader') checkShader(a); if (c.name === 'add_effect' && a.type === 'chroma-key' && !a.params?.color) a = await keyed(a); if (c.name === 'edit_graph') a = await graphed(a)
   const before = tlOf(), r = dispatch(c.name, a, { by: 'agent', turn: x.turn }), tl = tlOf(), lost = /^(add|move|slip|trim)_?/.test(c.name) && before.id === tl.id ? Object.values(before.clips).filter(q => !tl.clips[q.id]).map(q => q.name) : []
   return { ok: true, result: compact(r), ...(lost.length ? { replaced: lost, note: 'Ces plans étaient au même endroit sur la même piste et ont été recouverts.' } : {}), timeline: { duration: duration(tl), tc: tc(tl, duration(tl)) } } } })
+aiTools({ tool, all: () => T })
 export const TOOLS = new Map(T.map(t => [t.name, t]))
 /** Schéma JSON prudent : certains agents refusent prefixItems ou $schema. */
 const tidy = (s: any): any => { if (Array.isArray(s)) return s.map(tidy); if (!s || typeof s !== 'object') return s; const o: any = {}; for (const [k, v] of Object.entries(s)) { if (['$schema', 'propertyNames', '~standard'].includes(k)) continue; if (k === 'prefixItems') { o.items = tidy((v as any[])[0]); o.minItems = o.maxItems = (v as any[]).length; continue } if ((k === 'maximum' && v === Number.MAX_SAFE_INTEGER) || (k === 'minimum' && v === Number.MIN_SAFE_INTEGER)) continue; o[k] = tidy(v) } return o }
-export const toolDefs = () => [...TOOLS.values()].map(t => ({ name: t.name, description: t.doc, inputSchema: tidy(z.toJSONSchema(t.args, { io: 'input', unrepresentable: 'any' })), readOnly: t.ro }))
+export const tidyArgs = (t: Tool) => tidy(z.toJSONSchema(t.args, { io: 'input', unrepresentable: 'any' }))
+export const toolDefs = () => [...TOOLS.values()].map(t => ({ name: t.name, description: t.doc, inputSchema: tidyArgs(t), readOnly: t.ro, core: CORE.has(t.name) }))
 export async function runTool(name: string, args: any, c: RunCtx): Promise<{ content: any[]; isError?: boolean }> {
   const t = TOOLS.get(name); if (!t) return { isError: true, content: [{ type: 'text', text: `Outil inconnu : ${name}` }] }
   try { const r = await t.run(t.args.parse(args ?? {}), c), xs = Array.isArray(r) && r.some(x => x?.type === 'image') ? r : [r]; return { content: xs.map(x => x?.type === 'image' ? x : { type: 'text', text: typeof x === 'string' ? x : JSON.stringify(x ?? { ok: true }) }) } }
-  catch (e: any) { return { isError: true, content: [{ type: 'text', text: e?.issues ? 'Arguments invalides : ' + e.issues.map((i: any) => i.code === 'unrecognized_keys' ? `champ inconnu « ${i.keys.join(' », « ')} »${i.path.length ? ` dans ${i.path.join('.')}` : `, champs possibles : ${Object.keys((t.args as any).shape ?? {}).join(', ')}`}` : `${i.path.join('.')} : ${i.message}`).join(' ; ') : String(e?.message ?? e) }] } }
+  catch (e: any) { if (e instanceof Held) return { content: [{ type: 'text', text: JSON.stringify(heldAnswer(e)) }] }; return { isError: true, content: [{ type: 'text', text: e?.issues ? 'Arguments invalides : ' + e.issues.map((i: any) => i.code === 'unrecognized_keys' ? `champ inconnu « ${i.keys.join(' », « ')} »${i.path.length ? ` dans ${i.path.join('.')}` : `, champs possibles : ${Object.keys((t.args as any).shape ?? {}).join(', ')}`}` : `${i.path.join('.')} : ${i.message}`).join(' ; ') : String(e?.message ?? e) }] } }
 }
 void attempt

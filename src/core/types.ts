@@ -228,6 +228,8 @@ export interface Clip {
   color?: string
   /** Scène à plusieurs caméras dont ce plan montre un angle. */
   cam?: string
+  /** Plan protégé par l'utilisateur : l'agent peut le déplacer avec le montage, jamais le couper, le régler ni le retirer. */
+  hold?: boolean
 }
 
 export interface Track { id: string; name: string; kind: 'video' | 'audio'; mute?: boolean; solo?: boolean; lock?: boolean; /** dB, ou courbe d'automation en images de timeline. */ gain?: Anim; pan?: Anim; fx?: AudioFx[]; /** Bus de destination ; sans lui, la sortie générale. */ bus?: string; /** Départs vers des bus, en dB. */ sends?: { bus: string; gain: number }[]; duck?: number; /** Ce que porte la piste : décide des pistes séparées à la livraison. */ role?: Role }
@@ -282,6 +284,8 @@ export interface Project {
   /** Références d'étalonnage : un plan tel qu'il était, recalculé à la demande. */
   stills?: Still[]
   brand?: Brand
+  /** Mémoire du film : intention, décisions, propositions, conducteurs. */
+  film?: import('./film').Film
 }
 
 export type Author = 'user' | 'agent' | 'voice'

@@ -7,6 +7,7 @@ import { get, redoTurn, set, turnEntries, undoTurn, useStore, useUI, type Ask, t
 import { active, lastFrame as duration } from '../core/util'
 import { handsFree, talk } from '../voice/mic'
 import { hush, silenceReply } from '../voice/speech'
+import { PropCard } from './Decisions'
 import { Dialog, IconBtn, Select } from './kit'
 
 const IDEAS: Record<string, string[]> = {
@@ -20,13 +21,14 @@ const IDEAS: Record<string, string[]> = {
 }
 export const Talk = memo(function Talk() {
   const s = useUI('turns', 'asks', 'agent', 'page'), free = useStore(s => !!s.settings.handsFree), some = useStore(s => !!duration(active(s.project)) || Object.keys(s.project.media).length > 0), end = useRef<HTMLDivElement>(null), box = useRef<HTMLDivElement>(null), stick = useRef(true), last = s.turns[s.turns.length - 1], a = s.agent, name = a.list.find(x => x.id === a.id)?.label
-  useEffect(() => { if (stick.current) end.current?.scrollIntoView({ block: 'end' }) }, [s.turns, s.asks])
+  const wait = useStore(s => s.project.film?.proposals)?.filter(p => p.state === 'ouverte')
+  useEffect(() => { if (stick.current) end.current?.scrollIntoView({ block: 'end' }) }, [s.turns, s.asks, wait?.length])
   const ideas = IDEAS[some ? s.page : 'vide']
   return <aside className="talk" aria-label="Conversation avec l’agent">
     <header><button type="button" className={`who ${a.state}`} onClick={() => set({ dialog: 'agent' })}><i aria-hidden />{a.state === 'off' && !a.id ? 'Choisir un agent' : <>{name ?? 'Agent'}<small>{{ off: 'en veille', starting: 'démarre…', ready: 'prêt', busy: 'au travail', error: 'arrêté' }[a.state]}</small></>}<ChevronDown size={14} /></button>{a.options.filter(o => o.category === 'model' || /model/i.test(o.id)).slice(0, 1).map(o => <Select key={o.id} hide label="Modèle" value={o.value} options={o.options.map((x: any) => ({ value: x.value, label: x.name }))} onChange={v => call('agent.option', o.id, v)} />)}</header>
     <div className="turns" ref={box} onScroll={e => { const b = e.currentTarget; stick.current = b.scrollHeight - b.scrollTop - b.clientHeight < 60 }}>
       {!s.turns.length && <div className="hello"><h1>Dites ce que vous voulez voir.</h1><p>{free ? <>Dites <b>« Contrechamp »</b>, puis votre demande.</> : <>Maintenez <kbd>V</kbd> et parlez.</>} L’agent monte, étalonne et truque sous vos yeux. Tout s’annule.</p><ul>{ideas.map(i => <li key={i}><button type="button" onClick={() => ask(i)}>{i}</button></li>)}</ul></div>}
-      {s.turns.map(t => <TurnView key={t.id} t={t} last={t === last} />)}{a.state === 'error' && <div className="err"><p>{a.error}</p><button type="button" onClick={() => startAgent(a.id)}>Relancer</button></div>}{s.asks.map(q => <AskView key={q.id} q={q} />)}<div ref={end} />
+      {s.turns.map(t => <TurnView key={t.id} t={t} last={t === last} />)}{a.state === 'error' && <div className="err"><p>{a.error}</p><button type="button" onClick={() => startAgent(a.id)}>Relancer</button></div>}{wait?.slice(-3).map(x => <PropCard key={x.id} x={x} />)}{s.asks.map(q => <AskView key={q.id} q={q} />)}<div ref={end} />
     </div><VoiceBar ideas={s.turns.length ? ideas : []} />
   </aside>
 })
