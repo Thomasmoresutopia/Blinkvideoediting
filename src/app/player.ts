@@ -16,7 +16,7 @@ interface Iter { gen: AsyncGenerator<VideoSample, void, unknown>; pos: number; u
 /** Un fichier vidéo décodé vers des textures, avec quelques lecteurs pour les usages simultanés du même rush. */
 class Stream {
   private sink?: Promise<{ sink: VideoSampleSink; t0: number; last: number }>; private its: Iter[] = []; private wants = new Set<number>(); private pins = new Map<number, number>(); private wait = new Map<number, ((ok: boolean) => void)[]>(); private running = 0; private input?: Input; private n = 0; used = 0
-  constructor(readonly path: string, private fps: number, private put: (i: number, s: VideoSample) => void, private has: (i: number) => boolean) {}
+  constructor(readonly path: string, private fps: number, private put: (i: number, s: VideoSample) => void | Promise<void>, private has: (i: number) => boolean) {}
   private open() { return this.sink ??= (async () => { this.input = new Input({ source: new UrlSource(url(this.path)), formats: ALL_FORMATS }); const t = await this.input.getPrimaryVideoTrack(); if (!t) throw new Error('Pas d’image'); const t0 = await t.getFirstTimestamp(), end = await t.computeDuration(); return { sink: new VideoSampleSink(t), t0, last: Math.max(0, Math.round((end - t0) * this.fps) - 1) } })() }
   /** `pin` : demande qu'un déplacement de la tête de lecture ne doit pas annuler (regard de l'agent, mesure). */
   want(i: number, pin = false): Promise<boolean> { if (this.has(i)) return Promise.resolve(true); if (pin) this.pins.set(i, (this.pins.get(i) ?? 0) + 1); return new Promise(ok0 => { const ok = (r: boolean) => { if (pin) { const n = this.pins.get(i)! - 1; n ? this.pins.set(i, n) : this.pins.delete(i) } ok0(r) }; this.wait.set(i, [...(this.wait.get(i) ?? []), ok]); this.wants.add(i); this.pump() }) }
@@ -34,7 +34,9 @@ class Stream {
         it.busy = true; it.used = ++this.n
         try {
           const r = await it.gen.next(); if (r.done || !r.value) { for (const w of this.wants) if (w >= it.pos) { this.wants.delete(w); this.done(w, false) } this.its.splice(this.its.indexOf(it), 1); continue }
-          const s = r.value, k = Math.round((s.timestamp - S.t0) * this.fps); this.put(k, s); s.close(); it.pos = k + 1
+          const s = r.value, k = Math.round((s.timestamp - S.t0) * this.fps); it.pos = k + 1
+          // Une image dépassée, que plus personne n'attend, n'a pas à partir vers la carte graphique.
+          if (this.wants.has(k) || [...this.wants].some(w => w < k && w >= i || w > S.last && k === S.last)) await this.put(k, s); s.close()
           for (const w of [...this.wants]) if (w === k || (w < k && w >= i) || (w > S.last && k === S.last)) { if (w !== k) this.alias(w, k); this.wants.delete(w); this.done(w, true) }
         } finally { it.busy = false }
       }
@@ -43,7 +45,14 @@ class Stream {
   alias: (w: number, k: number) => void = () => {}
   close() { for (const x of this.its) x.gen.return().catch(() => {}); this.its = []; this.pins.clear(); this.keep(() => false); this.input?.dispose(); this.sink = undefined }
 }
-interface Slot { tex: WebGLTexture; w: number; h: number; stacked?: boolean; bytes: number; used: number }
+interface Slot { tex: WebGLTexture; yuv?: Frame['yuv']; w: number; h: number; stacked?: boolean; bytes: number; used: number }
+
+/** Coefficients d'une image décodée en trois plans, quand la conversion est connue exactement ; sinon le navigateur s'en charge. */
+function planar(f: VideoFrame): [number, number, number, number] | undefined {
+  const c = f.colorSpace, m = c.matrix === 'bt709' ? [0.2126, 0.0722] : c.matrix === 'smpte170m' || c.matrix === 'bt470bg' ? [0.299, 0.114] : undefined
+  if (f.format !== 'I420' || !m || c.primaries && c.primaries !== 'bt709' || c.transfer && c.transfer !== 'bt709' && c.transfer !== 'iec61966-2-1') return
+  return c.fullRange ? [0, 1, m[0], m[1]] : [16 / 255, 255 / 219, m[0], m[1]]
+}
 
 const LUTS = new Map<string, Lut | null>()
 export async function needLuts(p: Project) { const paths = new Set<string>(); for (const t of Object.values(p.timelines)) for (const g of allGrades(t)) for (const n of g?.nodes ?? []) if (n.lut) paths.add(n.lut.path); for (const l of p.looks) for (const n of l.grade.nodes) if (n.lut) paths.add(n.lut.path); for (const f of paths) if (!LUTS.has(f)) { LUTS.set(f, null); try { LUTS.set(f, parseCube(await call('lut.read', f))) } catch (e: any) { toast(`LUT : ${e.message}`, true) } } for (const id of await needModels(p)) paths.add(id); return paths }
@@ -68,34 +77,48 @@ export class Player {
     canvas.addEventListener('webglcontextrestored', () => { this.revive(); toast('La carte graphique a été réinitialisée. L’image est revenue.') })
   }
   private lost = false
-  private engine() { const R = new Renderer(this.canvas); R.loadLut = p => LUTS.get(p) ?? undefined; R.loadModel = modelOf; return R }
-  private revive() { for (const x of this.streams.values()) x.close(); this.streams.clear(); this.cache.clear(); this.images.clear(); this.bytes = 0; this.held = undefined; this.last = null; this.R = this.engine(); this.lost = false; this.drawing = false; this.again = false; this.draw() }
+  /** Aucune carte graphique : le processeur calcule chaque pixel. */ private slow = false
+  private engine() { const R = new Renderer(this.canvas); { const gl = R.gl.gl, x = gl.getExtension('WEBGL_debug_renderer_info'); this.slow = /swiftshader|llvmpipe|softpipe|basic render/i.test(String(gl.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : gl.RENDERER))); if (this.slow) this.ease = 0.5 } R.loadLut = p => LUTS.get(p) ?? undefined; R.loadModel = modelOf; return R }
+  private revive() { for (const x of this.streams.values()) x.close(); this.streams.clear(); this.cache.clear(); this.images.clear(); this.spare.clear(); this.bytes = 0; this.held = undefined; this.last = null; this.R = this.engine(); this.lost = false; this.drawing = false; this.again = false; this.draw() }
   /** Finesse de l'image pendant la lecture. Elle baisse quand la machine ne suit pas, et remonte quand il reste de la marge ; à l'arrêt, l'image est toujours pleine. */
   ease = 1; private floor = 0; private pace = { f: 0, n: 0, late: 0, t: 0 }
   private adapt(step: number, tl: Timeline) { const p = this.pace, now = performance.now(); if (!p.t) { this.pace = { f: 0, n: 0, late: 0, t: now }; return } p.n += step; p.late += step - 1; if (now - p.t < 900) return; const r = p.late / Math.max(1, p.n); if (r > 0.12 && this.ease > 0.35) { this.floor = this.ease; this.ease = Math.max(0.35, this.ease * 0.7) } else if (!p.late) { p.f++; const up = Math.min(1, this.ease * 1.25); if (p.f >= 4 && up < (this.floor || 9) * 0.999) { this.ease = up; p.f = 0 } } void tl; this.pace = { f: p.late ? 0 : p.f, n: 0, late: 0, t: now } }
   resize(w: number, h: number) { if (w === this.size.w && h === this.size.h) return; this.size = { w, h }; this.draw() }
 
   // ——— Images
-  private source(p: Project, n: Need): { path: string; fps: number; stacked?: boolean; image?: boolean } | undefined { if (n.kind === 'matte') { const m = p.mattes[n.id]; return m && { path: m.path, fps: m.fps } } const m = p.media[n.id]; return m?.proxy ? { path: m.proxy, fps: m.fps || 25, stacked: !!m.hasAlpha && m.kind === 'video', image: m.kind === 'image' } : undefined }
-  private store(key: string, w: number, h: number, up: (gl: WebGL2RenderingContext) => void, stacked?: boolean) {
-    const g = this.R.gl, gl = g.gl, old = this.cache.get(key); if (old) return
-    while (this.bytes > 7e8 && this.cache.size > 24) { let k = '', u = Infinity; for (const [i, s] of this.cache) if (s.used < u) { u = s.used; k = i } const s = this.cache.get(k)!; if (![...this.cache.values()].some(x => x !== s && x.tex === s.tex)) gl.deleteTexture(s.tex); this.bytes -= s.bytes; this.cache.delete(k) }
-    const tex = g.scratch(); up(gl); g.params(); this.cache.set(key, { tex, w, h, stacked, bytes: w * h * 4, used: ++this.tick }); this.bytes += w * h * 4
+  private source(p: Project, n: Need): { path: string; fps: number; yuv?: boolean; stacked?: boolean; image?: boolean } | undefined { if (n.kind === 'matte') { const m = p.mattes[n.id]; return m && { path: m.path, fps: m.fps } } const m = p.media[n.id]; return m?.proxy ? { path: m.proxy, fps: m.fps || 25, stacked: !!m.hasAlpha && m.kind === 'video', image: m.kind === 'image', yuv: true } : undefined }
+  private room() {
+    while (this.bytes > 7e8 && this.cache.size > 24) { let k = '', u = Infinity; for (const [i, s] of this.cache) if (s.used < u) { u = s.used; k = i } const s = this.cache.get(k)!; this.bytes -= s.bytes; this.cache.delete(k); if (![...this.cache.values()].some(x => x.tex === s.tex)) this.release(s) }
   }
-  private stream(path: string, fps: number, stacked?: boolean) {
+  private store(key: string, s: Omit<Slot, 'used'>) { if (this.cache.has(key)) return this.release(s as Slot); this.room(); this.cache.set(key, { ...s, used: ++this.tick }); this.bytes += s.bytes }
+  /** Plans de textures laissés par des images oubliées : les remplir coûte moins que d'en créer. */
+  private spare = new Map<string, WebGLTexture[]>()
+  private release(s: Slot) { const gl = this.R.gl.gl; if (!s.yuv) { gl.deleteTexture(s.tex); return } const y = `${s.w}x${s.h}`, c = `${s.w / 2}x${s.h / 2}`; for (const [k, t] of [[y, s.tex], [c, s.yuv.cb], [c, s.yuv.cr]] as const) { const l = this.spare.get(k) ?? []; if (l.length < 16) l.push(t); else gl.deleteTexture(t); this.spare.delete(k); this.spare.set(k, l) } while (this.spare.size > 6) { const [k, l] = this.spare.entries().next().value!; l.forEach(t => gl.deleteTexture(t)); this.spare.delete(k) } }
+  private plane(w: number, h: number, d: Uint8Array): WebGLTexture { const g = this.R.gl, gl = g.gl; let t = this.spare.get(`${w}x${h}`)?.pop(); if (t) { gl.activeTexture(gl.TEXTURE15); gl.bindTexture(gl.TEXTURE_2D, t) } else { t = g.scratch(); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, w, h); g.params() } gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RED, gl.UNSIGNED_BYTE, d); return t }
+  private bufs: Uint8Array<ArrayBuffer>[] = []
+  /** Image décodée → textures. Décodée par le processeur, elle part telle quelle, en trois plans : cinq fois moins d'attente et presque trois fois moins de mémoire que de la faire convertir en couleurs par le navigateur. Décodée par la carte graphique, elle y reste. */
+  private async upload(key: string, f: VideoFrame, stacked?: boolean, yuv?: boolean) {
+    const w = f.displayWidth, h = f.displayHeight, r = f.visibleRect, k = yuv && r && r.width === w && r.height === h && !(w % 2 || h % 2) ? planar(f) : undefined; if (this.cache.has(key)) return
+    if (k) { const n = w * h, b = this.bufs.find(x => x.length === n * 1.5) ?? new Uint8Array(n * 1.5); this.bufs = this.bufs.filter(x => x !== b); const c = n / 4, R = this.R
+      try { await f.copyTo(b, { layout: [{ offset: 0, stride: w }, { offset: n, stride: w / 2 }, { offset: n + c, stride: w / 2 }] }); if (R !== this.R || this.lost) return; const tex = this.plane(w, h, b.subarray(0, n)), cb = this.plane(w / 2, h / 2, b.subarray(n, n + c)), cr = this.plane(w / 2, h / 2, b.subarray(n + c)); return this.store(key, { tex, yuv: { cb, cr, k }, w, h, stacked, bytes: n * 1.5 }) }
+      catch (e) { if (this.lost) return; console.warn('image en plans', e) } finally { if (this.bufs.length < 4) this.bufs.push(b) } }
+    this.store(key, { tex: this.texture(f), w, h, stacked, bytes: w * h * 4 })
+  }
+  private texture(x: VideoFrame | ImageBitmap) { const g = this.R.gl, gl = g.gl, t = g.scratch(); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, x); g.params(); return t }
+  private stream(path: string, fps: number, stacked?: boolean, yuv?: boolean) {
     let s = this.streams.get(path); if (!s) {
-      s = new Stream(path, fps, (i, v) => { const f = v.toVideoFrame(); try { this.store(`${path}#${i}`, f.displayWidth, f.displayHeight, gl => { gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, f) }, stacked) } finally { f.close() } }, i => this.cache.has(`${path}#${i}`))
+      s = new Stream(path, fps, async (i, v) => { const f = v.toVideoFrame(); try { await this.upload(`${path}#${i}`, f, stacked, yuv) } finally { f.close() } }, i => this.cache.has(`${path}#${i}`))
       s.alias = (w, k) => { const a = this.cache.get(`${path}#${k}`); if (a) this.cache.set(`${path}#${w}`, { ...a, bytes: 0 }) }; this.streams.set(path, s); while (this.streams.size > 12) { const v = [...this.streams.values()].filter(x => x !== s).sort((a, b) => a.used - b.used)[0]; v.close(); this.streams.delete(v.path) }
     } s.used = ++this.tick; return s
   }
   private images = new Map<string, Promise<boolean>>()
-  private image(path: string) { const k = path + '#0'; if (this.cache.has(k)) return Promise.resolve(true); let p = this.images.get(k); if (!p) { p = (async () => { try { const b = await createImageBitmap(await (await fetch(url(path))).blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }); this.store(k, b.width, b.height, gl => { gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, b) }); b.close(); return true } catch { return false } finally { this.images.delete(k) } })(); this.images.set(k, p) } return p }
+  private image(path: string) { const k = path + '#0'; if (this.cache.has(k)) return Promise.resolve(true); let p = this.images.get(k); if (!p) { p = (async () => { try { const b = await createImageBitmap(await (await fetch(url(path))).blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }); this.store(k, { tex: this.texture(b), w: b.width, h: b.height, bytes: b.width * b.height * 4 }); b.close(); return true } catch { return false } finally { this.images.delete(k) } })(); this.images.set(k, p) } return p }
   private idx = (n: Need, fps: number, image?: boolean) => image ? 0 : Math.floor(n.t * fps + 1e-3)
-  private ask(p: Project, ns: Need[], pin = false) { return Promise.all(ns.map(n => { const s = this.source(p, n); if (!s) return false; return s.image ? this.image(s.path) : this.stream(s.path, s.fps, s.stacked).want(this.idx(n, s.fps), pin) })) }
+  private ask(p: Project, ns: Need[], pin = false) { return Promise.all(ns.map(n => { const s = this.source(p, n); if (!s) return false; return s.image ? this.image(s.path) : this.stream(s.path, s.fps, s.stacked, s.yuv).want(this.idx(n, s.fps), pin) })) }
   /** Images déjà décodées ; à défaut, la plus proche si l'on préfère un aperçu immédiat. */
   private frames(p: Project, ns: Need[], near = false): { map: Map<string, Frame>; full: boolean; blind: boolean } {
     const map = new Map<string, Frame>(); let full = true, blind = false
-    for (const n of ns) { const s = this.source(p, n); if (!s) continue; const i = this.idx(n, s.fps, s.image); let c = this.cache.get(`${s.path}#${i}`); const stand = !c; if (!c) { full = false; if (near) for (let k = 1; k < 24 && !c; k++) c = this.cache.get(`${s.path}#${i - k}`) ?? this.cache.get(`${s.path}#${i + k}`) } if (c) { c.used = ++this.tick; map.set(n.key, { tex: c.tex, w: c.w, h: c.h, stacked: c.stacked, stand }) } else blind = true }
+    for (const n of ns) { const s = this.source(p, n); if (!s) continue; const i = this.idx(n, s.fps, s.image); let c = this.cache.get(`${s.path}#${i}`); const stand = !c; if (!c) { full = false; if (near) for (let k = 1; k < 24 && !c; k++) c = this.cache.get(`${s.path}#${i - k}`) ?? this.cache.get(`${s.path}#${i + k}`) } if (c) { c.used = ++this.tick; map.set(n.key, { tex: c.tex, yuv: c.yuv, w: c.w, h: c.h, stacked: c.stacked, stand }) } else blind = true }
     return { map, full, blind }
   }
   /** Ce que montre la visionneuse : le montage, ou la sortie d'un nœud de composition. */
@@ -105,9 +128,9 @@ export class Player {
   probe(u: number, v: number): Float32Array | null { const t = this.held; if (!t) return null; const gl = this.R.gl.gl, o = new Float32Array(4); gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo!); gl.readPixels(Math.min(t.w - 1, Math.max(0, Math.floor(u * t.w))), Math.min(t.h - 1, Math.max(0, Math.floor(v * t.h))), 1, 1, gl.RGBA, gl.FLOAT, o); return o }
   private scaleFor(tl: Timeline) { const q = this.size.w / tl.width * (get().playing ? this.ease : 1); return Math.min(1, Math.max(0.1, q)) }
   /** Dessine l'image f. `near` accepte un remplaçant proche ; `hold` garde l'image précédente à l'écran plutôt qu'un trou noir quand un plan n'a encore rien de décodé. */
-  private paint(p: Project, f: number, near: boolean, hold = false) {
+  private paint(p: Project, f: number, near: boolean, hold = false, quick = false) {
     const g = this.R.gl; if (this.baking = g.baking) return false; g.patient = true
-    try { return this.compose(p, f, near, hold) } catch (e) { if (!(e instanceof NotReady)) throw e; this.baking = true; g.endFrame(); return false } finally { g.patient = false }
+    this.R.coarse = quick || get().playing && this.ease < 1; try { return this.compose(p, f, near, hold) } catch (e) { if (!(e instanceof NotReady)) throw e; this.baking = true; g.endFrame(); return false } finally { g.patient = false; this.R.coarse = false }
   }
   /** Un effet se prépare encore sur la carte graphique : l'image précédente reste, la fenêtre continue de répondre. */
   private baking = false
@@ -122,12 +145,14 @@ export class Player {
   mark: number[] | null = null
   onMark = new Set<() => void>()
   /** Affiche l'image de la tête de lecture dès qu'elle est prête ; les demandes intermédiaires sont sautées. */
+  private fine = false; private finer: any
   draw() { if (get().playing || this.lost) return; if (this.drawing) { this.again = true; return } this.drawing = true; requestAnimationFrame(async () => {
     try { const s = get(), p = shown(s), tl = active(p), f = Math.min(s.playhead, Math.max(0, duration(tl) - 1)), ns = this.R.needs(p, tl, f, this.seen(p, f)), q = this.other(p, f)
-      if (!this.frames(p, ns).full) this.paint(p, f, true, true)
+      if (!this.frames(p, ns).full) this.paint(p, f, true, true, this.slow)
       for (const x of this.streams.values()) x.keep(() => false)
       const w = this.ask(p, ns); if (q) { await needLuts(q.p); await this.ask(q.p, this.R.needs(q.p, active(q.p), q.f)) }; await w
-      while (!get().playing && !this.paint(p, f, true) && this.baking && !this.lost && !this.again) await new Promise(r => setTimeout(r, 4))
+      const quick = this.slow && !this.fine; this.fine = false; clearTimeout(this.finer); if (quick) this.finer = setTimeout(() => { this.fine = true; this.draw() }, 140) // sans carte graphique, une image rapide suit le geste, l'image pleine vient quand il s'arrête
+      while (!get().playing && !this.paint(p, f, true, false, quick) && this.baking && !this.lost && !this.again) await new Promise(r => setTimeout(r, 4))
     } catch (e: any) { if (this.lost || this.R.gl.gl.isContextLost()) return; console.error('rendu', e); toast(`Rendu : ${String(e.message).slice(0, 160)}`, true) } finally { this.drawing = false; if (this.again) { this.again = false; this.draw() } }
   }) }
   private start() {
