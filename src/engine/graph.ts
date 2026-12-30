@@ -7,6 +7,8 @@ import type { Tex } from './gl'
 import { exprGlsl, nodeDef, outNode, type NodeDef } from './nodes'
 import type { Pass } from './define'
 import { HEAD, TRANSFORM } from './shaders'
+import type { Item } from './scene3d'
+import { add, app4, at4, I4, inv4, len, look, mul4, poseAt, projection, rot4, scale4, sub, trs, type Cam, type M4, type V3 } from './space'
 import { fix, needKey, paramUniform, type Frame, type Need, type Renderer } from './renderer'
 
 const I3 = [1, 0, 0, 0, 1, 0, 0, 0, 1]
@@ -34,7 +36,9 @@ export function quad(a: number[], b: number[], c: number[], d: number[]): number
 }
 
 interface Step { deps: Step[]; needs?: Need[]; /** Ce dont dépend le résultat, en plus des entrées. null : jamais relu d'une image à l'autre. */ sig: string | null; run: (t: Tex[]) => Tex | undefined; key?: number | null; uses: number; tex?: Tex; hit?: boolean }
-export interface Ctx { p: Project; tl: Timeline; c: Clip; w: number; h: number; frames?: Map<string, Frame>; /** Image du plan à l'image f de la timeline. */ plan: (f: number) => Tex | undefined; planNeed: (f: number) => Need | undefined; below?: Tex }
+export interface Ctx { p: Project; tl: Timeline; c: Clip; w: number; h: number; frames?: Map<string, Frame>; /** Image du plan à l'image f de la timeline. */ plan: (f: number) => Tex | undefined; /** Images d'un sous-montage. */ planNeeds: (f: number) => Need[]; planNeed: (f: number) => Need | undefined; below?: Tex; /** Point de vue de travail sur une scène 3D. */ eye?: Cam }
+/** Objets d'une scène 3D : images dont elle se sert, ce qui la définit, et sa disposition à tout instant. */
+interface Stage { deps: Step[]; sig: unknown[]; at: (g: number) => Item[] }
 
 /** Résultats gardés d'une image à l'autre, et numéros des signatures. */
 export class Memo {
@@ -81,14 +85,14 @@ export class GraphRun {
     this.memo.set(k, s); return s
   }
   private build(n: GraphNode, f: number): Step {
-    const { p, tl, c } = this.x, d = nodeDef(n.type, p.shaders), first = () => this.step(n.in.image, f), lf = f - c.start
+    const { p, tl, c } = this.x, d = nodeDef(n.type, p.shaders), first = () => this.step(n.in.image, f), lf = f - c.start, id0 = n.id
     if (!d) return first()
     if (n.on === false || d.op === 'pass') return d.inputs.length ? first() : this.blank
     const v = (id: string) => at(n.params[id], lf, d.params.find(q => q.id === id)?.def)
     let s: Step
     switch (d.op) {
       case 'note': return this.blank
-      case 'plan': { const nd = this.x.planNeed(f); s = { deps: [], needs: nd ? [nd] : [], sig: this.planSig(f, nd), run: () => this.x.plan(f), uses: 0 }; return s }
+      case 'plan': { const nd = this.x.planNeed(f); s = { deps: [], needs: nd ? [nd] : this.x.planNeeds(f), sig: this.planSig(f, nd), run: () => this.x.plan(f), uses: 0 }; return s }
       case 'below': return { deps: [], sig: null, uses: 0, run: () => this.below(f) }
       case 'text': { const px = this.x.h / 1080, t = { text: String(v('text')), size: v('size'), weight: v('weight'), color: v('color'), tracking: v('tracking'), x: v('pos')[0], y: v('pos')[1] }; return { deps: [], sig: 'text' + JSON.stringify([t, px, this.x.w]), uses: 0, run: () => this.R.title(tl, c, t, this.x.w, this.x.h, lf) } }
       case 'matte': return this.matte(String(v('matte') ?? ''), f)
@@ -96,6 +100,8 @@ export class GraphRun {
       case 'gen': return { deps: [], sig: this.fxSig(n, d, f), uses: 0, run: () => { const z = this.R.gl.clear(this.R.gl.tex(this.x.w, this.x.h)), o = this.R.effect(p, tl, c, { type: n.type, params: n.params }, z, f, this.x.frames!); if (o !== z) this.R.gl.free(z); return o } }
       case 'switch': { const q = Math.min(4, Math.max(1, +v('which'))), i = Math.floor(q + 1e-4), r = q - i, at4 = (j: number) => this.step(n.in[['image', 'A', 'C', 'E'][Math.min(3, j - 1)]], f); return r < 1e-3 ? at4(i) : { deps: [at4(i), at4(i + 1)], sig: 'mix' + r, uses: 0, run: ([a, b]) => this.draw(g => g.use(LERP).s('uA', a).s('uB', b).f('uK', r)) } }
       case 'time': return this.step(n.in.image, n.type === 'hold' ? c.start + Math.round(+v('frame')) : f + Math.round(+v('offset')))
+      case 'solid': return this.shoot(undefined, id0, f)
+      case 'render3d': return this.shoot(n, n.in.image, f)
       case 'media': case 'xform': case 'pin': s = this.moved(n, f); break
       case 'blend': {
         const N = Math.round(Math.min(9, Math.max(2, +v('count')))), st = Math.max(1, Math.round(+v('step'))), mode = Math.max(0, ['moyenne', 'médiane', 'maximum', 'minimum'].indexOf(String(v('mode'))))
@@ -166,20 +172,20 @@ export class GraphRun {
   }
 
   // ——— Images de départ
-  private media(n: GraphNode, f: number): { step: Step; fit: number[] } {
+  private media(n: GraphNode, f: number, big = 0): { step: Step; fit: number[]; a?: number } {
     const { p, tl, c, w, h } = this.x, d = nodeDef('media')!, lf = f - c.start, v = (id: string) => at(n.params[id], lf, d.params.find(q => q.id === id)?.def) as any, m = p.media[String(v('media'))]
     if (!m || m.kind === 'audio' || !m.width) return { step: this.blank, fit: I3 }
     let t = 0; const D = m.duration
     if (m.kind !== 'image') { t = v('start') + toSec(tl, lf) * at(n.params.speed as any, 0, 1); const e = v('end'); if (t < 0 || t >= D) { if (e === 'boucler') t = ((t % D) + D) % D; else if (e === 'disparaître') return { step: this.blank, fit: I3 } } t = Math.min(Math.max(0, t), Math.max(0, D - 0.5 / (m.fps || 25))) }
     const key = needKey('media', m.id, t, m.fps || 25), rot = (m.rotation ?? 0) % 180 !== 0, a = rot ? m.height / m.width : m.width / m.height, b = w / h, how = v('fit'), fw = how === 'étirer' || (how === 'remplir') === (a < b) ? 1 : a / b, fh = how === 'étirer' ? 1 : fw === 1 ? b / a : 1
     const display = SPACES[m.space].scene && !SPACES[p.media[c.media ?? '']?.space ?? 'rec709'].scene
-    const step = this.once('média ' + key, () => ({ deps: [], needs: [{ key, kind: 'media', id: m.id, t }], sig: this.frameSig(key, [m.path, m.space, m.rotation, display, Math.round(fw * w * this.zoom)]), uses: 0, run: () => { const fr = this.x.frames!.get(key); if (!fr) return; let o = this.R.decode(m, fr, fw * w * this.zoom); if (display) { const z = this.R.display(o, SPACES[m.space].scene as 1 | 2); this.R.gl.free(o); o = z } return o } }))
-    return { step, fit: mul3(T((1 - fw) / 2, (1 - fh) / 2), S(fw, fh)) }
+    const wide = big || fw * w * this.zoom, step = this.once(`média${big} ${key}`, () => ({ deps: [], needs: [{ key, kind: 'media', id: m.id, t }], sig: this.frameSig(key, [m.path, m.space, m.rotation, display, Math.round(wide)]), uses: 0, run: () => { const fr = this.x.frames!.get(key); if (!fr) return; let o = this.R.decode(m, fr, wide); if (display) { const z = this.R.display(o, SPACES[m.space].scene as 1 | 2); this.R.gl.free(o); o = z } return o } }))
+    return { step, a, fit: mul3(T((1 - fw) / 2, (1 - fh) / 2), S(fw, fh)) }
   }
   /** Une même image lue par plusieurs nœuds n'est décodée qu'une fois. */
   private once(k: string, mk: () => Step) { let s = this.memo.get(k); if (!s) this.memo.set(k, s = mk()); return s }
   private frameSig(key: string, o: unknown[]) { if (!this.x.frames) return key; const fr = this.x.frames.get(key); return fr && !fr.stand ? JSON.stringify([key, fr.w, fr.h, ...o]) : null }
-  private planSig(f: number, nd?: Need) { const { c, p } = this.x; if (c.kind === 'adjustment') return null; if (c.kind === 'media') { const m = p.media[c.media!]; return nd && m ? this.frameSig(nd.key, [m.path, m.space, m.rotation, this.x.w, this.x.h]) : null } return JSON.stringify([c.title, c.gen, f - c.start, c.dur, this.x.w, this.x.h]) }
+  private planSig(f: number, nd?: Need) { const { c, p } = this.x; if (c.kind === 'adjustment' || c.kind === 'nest') return null; if (c.kind === 'media') { const m = p.media[c.media!]; return nd && m ? this.frameSig(nd.key, [m.path, m.space, m.rotation, this.x.w, this.x.h]) : null } return JSON.stringify([c.title, c.gen, f - c.start, c.dur, this.x.w, this.x.h]) }
   private below(f: number): Tex | undefined {
     const { p, tl, c, below } = this.x; return below && this.warpFrom(below, this.R.matrix(p, tl, c, f))
   }
@@ -194,6 +200,56 @@ export class GraphRun {
     const { p, tl, c, w, h } = this.x, m = n.mask; if (!m || !m.shapes?.length && !m.matte) return this.blank
     const sh = +v('shutter'), N = sh > 0 && (moving(m.shapes) || m.tracker) ? 9 : 1, fs = Array.from({ length: N }, (_, k) => N === 1 ? f : f + (k / (N - 1) - 0.5) * sh), col = this.R.linear(String(v('color')))
     return { deps: [], needs: this.maskNeeds(m, f), sig: JSON.stringify(['roto', v('color'), w, h, fs.map(g => this.maskSig(m, g))]), uses: 0, run: () => { const g = this.R.gl; let acc = g.clear(g.tex(w, h)); for (const q of fs) { const mk = this.R.mask(p, tl, c, m, w, h, q, this.x.frames!); if (!mk) continue; const o = g.tex(w, h); g.use(TINT).s('uM', mk).s('uAcc', acc).f('uC', ...(col as [number, number, number])).f('uW', 1 / N).draw(o); g.free(mk, acc); acc = o } return acc } }
+  }
+
+  // ——— Scène 3D
+  /** Image posée dans la scène. Un média branché directement garde ses proportions et sa définition. */
+  private picture(id: string, f: number): { step: Step; a: number } { let n = this.by.get(id); for (let i = 0; n && i < 50 && (n.on === false || nodeDef(n.type, this.x.p.shaders)?.op === 'pass') && n.in.image; i++) n = this.by.get(n.in.image); if (n?.type === 'media' && n.on !== false) { const z = this.media(n, f, Math.min(4096, this.x.w * 2)); if (z.a) return { step: z.step, a: z.a } } return { step: this.step(id, f), a: this.x.w / this.x.h } }
+  /** Réunit les objets en amont d'un nœud 3D. Une image branchée là où l'on attend une scène devient une image dans l'espace. */
+  private stage(id: string | undefined, f: number): Stage {
+    const none: Stage = { deps: [], sig: [], at: () => [] }, n = id ? this.by.get(id) : undefined; if (!n || !id) return none; const k = `3d:${id}@${f}`; if (this.stack.has(k) || this.stack.size > 4000) return none
+    const { p, tl, c, w, h } = this.x, d = nodeDef(n.type, p.shaders); this.stack.add(k)
+    try {
+      if (d && d.inputs.length && (n.on === false || d.op === 'pass')) return this.stage(n.in.image, f)
+      const P = (g: number): Record<string, any> => Object.fromEntries(d!.params.map(q => [q.id, at(n.params[q.id], g - c.start, q.def)]))
+      if (d?.op !== 'solid') { const z = this.picture(id, f), def = nodeDef('image-3d')!, q = Object.fromEntries(def.params.map(x => [x.id, x.def])); return { deps: [z.step], sig: ['image', z.a], at: () => [{ key: id, kind: 'image', M: I4, p: q, tex: 0, aspect: z.a }] } }
+      const base = this.stage(n.in.image, f), own = (v: Record<string, any>, k = +v.scale): M4 => trs(v.pos, v.rot, [k || 1e-6, k || 1e-6, k || 1e-6])
+      if (n.type === 'group-3d') { const l = [base, ...['A', 'C', 'E'].map(i => this.stage(n.in[i], f))]; return { deps: l.flatMap(s => s.deps), sig: ['groupe', ...l.map(s => s.sig)], at: g => { const M = own(P(g)); let o = 0; return l.flatMap((s, i) => { const z = o; o += s.deps.length; return s.at(g).map(q => this.under(M, { ...q, key: `${id}.${i}/${q.key}`, ...(q.tex !== undefined ? { tex: q.tex + z } : {}) })) }) } } }
+      if (n.type === 'copies-3d') return { deps: base.deps, sig: ['copies', base.sig], at: g => { const v = P(g), l = base.at(g), still = l.filter(q => q.kind === 'camera' || q.kind === 'light' || q.kind === 'env'), solid = l.filter(q => !still.includes(q)); return [...still, ...copies(v).flatMap((M, i) => solid.map(q => this.under(M, { ...q, key: `${id}:${i}/${q.key}` })))] } }
+      const pic = n.in.A && d.inputs.some(q => q.id === 'A') && this.by.has(n.in.A) ? this.picture(n.in.A, f) : undefined, deps = pic ? [...base.deps, pic.step] : base.deps, tex = pic ? base.deps.length : undefined
+      if (n.type === 'image-3d' && !pic || n.type === 'relief-3d' && !pic) return base
+      const kind: Item['kind'] = ({ 'image-3d': 'image', 'shape-3d': 'shape', 'text-3d': 'text', 'relief-3d': 'relief', 'model-3d': 'model', 'light-3d': 'light', 'sky-3d': 'env', 'camera-3d': 'camera' } as Record<string, Item['kind']>)[n.type]
+      const one = (g: number): Item => {
+        const v = P(g); if (kind === 'camera') { const m = this.lens(v, g); return { key: id, kind, M: m.m, p: { on: !!v.live }, cam: m } }
+        if (kind === 'model') v.time = (+v.start + toSec(tl, g - c.start) * +v.speed); const M = kind === 'light' ? trs(v.pos) : kind === 'env' ? I4 : own(v)
+        return { key: id, kind, M, p: v, ...(tex !== undefined ? { tex, aspect: pic!.a } : {}), ...(kind === 'relief' ? { p: { ...v } } : {}) }
+      }
+      // Projection depuis la caméra d'une image choisie : la dernière caméra placée avant ce nœud dans la chaîne.
+      const cast = n.type === 'shape-3d' && at(n.params.project, 0, false) && pic ? (g: number) => { const F = c.start + Math.round(+P(g).frame), z = this.stage(n.in.image, F).at(F).findLast(q => q.kind === 'camera' && q.p.on)?.cam; return z && mul4(projection(z, pic.a, 0.05, 1000), inv4(z.m)) } : undefined
+      return { deps, sig: [n.type, base.sig, pic?.a, cast ? 'proj' : 0, kind === 'model' || kind === 'camera' ? !!this.R.loadModel(String(n.params.model ?? '')) : 0], at: g => { const i = one(g), from = cast?.(g); if (from) i.from = from; return [...base.at(g), i] } }
+    } finally { this.stack.delete(k) }
+  }
+  /** Déplace un objet avec son groupe : la caméra emmène son point de vue, la lumière sa cible. */
+  private under(M: M4, q: Item): Item { const m = mul4(M, q.M); if (q.cam) { const s = [0, 4, 8].map(i => Math.hypot(m[i], m[i + 1], m[i + 2])), r = m.map((v, i) => i < 12 && i % 4 < 3 ? v / (s[i >> 2] || 1) : v); return { ...q, M: r, cam: { ...q.cam, m: r, focus: q.cam.focus * (s[2] || 1) } } } if (q.kind === 'light') return { ...q, M: m, p: { ...q.p, target: app4(M, q.p.target) } }; return { ...q, M: m } }
+  /** Caméra décrite par les réglages d'un nœud, à l'instant g. */
+  private lens(v: Record<string, any>, g: number): Cam {
+    const { p, tl, c } = this.x, s = v.solve ? p.solves?.[v.solve] : undefined, F = Math.floor(g + 1e-6), r = s && this.R.ref(p, tl, c, F, s.media), shutter = +v.shutter, fstop = +v.fstop
+    if (s && r) { const u = g - F, z = u > 1e-6 ? this.R.ref(p, tl, c, F + 1, s.media)?.t ?? r.t : r.t, t = Math.floor(r.t * s.fps + 1e-3) / s.fps + (z - r.t) * u, I = r.M; return { m: poseAt(s, t), focal: s.focal, sensor: s.sensor, focus: +v.focus || len(at4(poseAt(s, t))), fstop, shutter, k1: s.k1, ...(r.M.some((x, i) => Math.abs(x - I3[i]) > 1e-9) ? { crop: [I[0], I[4], I[2], I[5]] } : {}) } }
+    const M = v.model ? this.R.loadModel(String(v.model)) : undefined, z = M?.camera?.(toSec(tl, g - c.start)); if (z) return { m: z.m, focal: +v.sensor / (this.x.w / this.x.h) / 2 / Math.tan(z.fovy * Math.PI / 360), sensor: +v.sensor, focus: +v.focus || 5, fstop, shutter }
+    const aim = v.aim === 'vers un point', m = aim ? look(v.pos, v.target, +v.roll) : mul4(trs(v.pos), rot4(add(v.rot as V3, [0, 0, +v.roll]))); return { m, focal: +v.focal, sensor: +v.sensor, focus: +v.focus || (aim ? Math.max(0.01, len(sub(v.pos, v.target))) : 5), fstop, shutter }
+  }
+  /** La scène à un instant, sans rien dessiner : les poignées et l'agent la lisent. `node` : celui que la visionneuse montre. */
+  scene(f: number, node?: string): { items: Item[]; cam?: Cam; render?: string } {
+    const solid = (n?: GraphNode) => !!n && nodeDef(n.type)?.op === 'solid', r = node && this.by.get(node)?.type === 'render-3d' ? this.by.get(node) : this.g.nodes.find(n => n.type === 'render-3d' && n.on !== false), top = node && solid(this.by.get(node)) ? node : r?.in.image, items = this.stage(top, f).at(f)
+    return { items, cam: this.x.eye ?? items.findLast(i => i.kind === 'camera' && i.p.on)?.cam, render: r?.id }
+  }
+  /** Photographie une scène. `n` : le nœud de rendu ; sans lui, une prise simple, pour voir n'importe quel nœud 3D. */
+  private shoot(n: GraphNode | undefined, id: string | undefined, f: number): Step {
+    const { p, c, w, h, eye } = this.x, s = this.stage(id, f), d = nodeDef('render-3d')!, v = (k: string): any => at(n?.params[k], f - c.start, d.params.find(q => q.id === k)!.def), back = n?.in.A && this.by.has(n.in.A) && v('view') === 'image' && !eye ? this.step(n.in.A, f) : undefined
+    const mid = s.at(f), cam = eye ?? mid.findLast(i => i.kind === 'camera' && i.p.on)?.cam, sh = v('view') === 'image' ? cam?.shutter ?? 0 : 0, fine = this.R.gl.depth === 'f32', q = Math.round(+v('quality')), N = fine ? q : Math.min(q, 8)
+    const key = (l: Item[]) => JSON.stringify(l.map(i => [i.key, i.M.map(x => +x.toFixed(6)), i.p, i.cam, i.from])), a = sh > 0 && !eye ? key(s.at(f - sh / 2)) : '', b = sh > 0 && !eye ? key(s.at(f + sh / 2)) : '', m = key(mid), live = a !== b || a !== '' && a !== m, T = live ? Math.max(2, N) : 1, times = live ? Array.from({ length: T }, (_, i) => s.at(f + ((i + 0.5) / T - 0.5) * sh)) : [mid]
+    const vs = ['ambient', 'fog', 'fogColor', 'view', 'near', 'far'].map(v); void p
+    return { deps: back ? [...s.deps, back] : s.deps, sig: JSON.stringify(['3d', s.sig, m, live ? [a, b] : 0, vs, N, eye, w, h]), uses: 0, run: t => this.R.space.render({ at: times, tex: t.slice(0, s.deps.length), w, h, samples: N, view: vs[3], near: +vs[4], far: Math.max(+vs[4] + 1e-3, +vs[5]), ambient: +vs[0], fog: +vs[1], fogColor: this.R.linear(String(vs[2])), back: back ? t[s.deps.length] : undefined, eye, clip: c.id, linear: this.R.linear }) }
   }
 
   // ——— Signatures et images nécessaires
@@ -242,6 +298,17 @@ export class GraphRun {
   }
   /** Images à décoder. */
   needs(f: number, node?: string): Need[] { const out = new Map<string, Need>(), seen = new Set<Step>(), go = (s: Step) => { if (seen.has(s)) return; seen.add(s); for (const n of s.needs ?? []) out.set(n.key, n); s.deps.forEach(go) }; go(this.step(node ?? outNode(this.g)?.id, f)); return [...out.values()] }
+}
+/** Matrices des copies d'un nœud « Copies ». */
+export function copies(v: Record<string, any>): M4[] {
+  const N = Math.max(1, Math.round(+v.count)), g = v.gap as V3, tw = v.twist as V3, j = +v.jitter, R = (i: number, k: number) => { const s = Math.sin((i + 1) * 12.9898 + k * 78.233 + +v.seed * 37.719) * 43758.5453; return (s - Math.floor(s)) * 2 - 1 }, side = Math.ceil(Math.sqrt(N))
+  return Array.from({ length: N }, (_, i) => {
+    let P: V3, r: V3 = [tw[0] * i, tw[1] * i, tw[2] * i]; const c = i - (N - 1) / 2
+    if (v.mode === 'cercle') { const a = i / N * 2 * Math.PI; P = [Math.sin(a) * +v.radius, 0, Math.cos(a) * +v.radius]; r = [r[0], r[1] + a * 180 / Math.PI, r[2]] } else if (v.mode === 'grille') P = [(i % side - (side - 1) / 2) * g[0], (Math.floor(i / side) - (Math.ceil(N / side) - 1) / 2) * g[1], (Math.floor(i / side) - (Math.ceil(N / side) - 1) / 2) * g[2]]
+    else if (v.mode === 'hasard') P = [R(i, 1) * g[0] / 2, R(i, 2) * g[1] / 2, R(i, 3) * g[2] / 2]; else P = [c * g[0], c * g[1], c * g[2]]
+    if (j) { P = [P[0] + R(i, 4) * j * 0.5, P[1] + R(i, 5) * j * 0.5 * (g[1] ? 1 : 0), P[2] + R(i, 6) * j * 0.5]; r = [r[0], r[1] + R(i, 7) * j * 180, r[2]] }
+    const k = (+v.grow) ** i * (1 + R(i, 8) * j * 0.3); return mul4(trs(P, r), scale4([k, k, k]))
+  })
 }
 /** Réduction estimée par la surface couverte, quand l'image est trop petite pour les points de sondage. */
 function shrinkByArea(M: number[], src: Tex, w: number, h: number) { const q = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([x, y]) => app3(M, x, y)); let a = 0; q.forEach((p, i) => { const n = q[(i + 1) % 4]; a += p[0] * n[1] - n[0] * p[1] }); const px = Math.abs(a / 2) * w * h; return px > 0 ? Math.min(64, Math.sqrt(src.w * src.h / px)) : 1 }

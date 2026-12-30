@@ -4,6 +4,7 @@ import * as F from './ffmpeg'
 import * as S from './speech'
 import * as Sync from './sync'
 import * as V from './vision'
+import { prepared } from './warp'
 import { net } from 'electron'
 
 // Les modèles se téléchargent par la pile réseau du système, avec son proxy et ses certificats ; celle de Node prend le relais si besoin.
@@ -19,6 +20,7 @@ const fns: Record<string, (a: any, p: (f: number, m?: string) => void, s: AbortS
   segment: (a, p, s) => V.segment(a.media, a.range, a.clicks, a.out, p, s),
   depth: (a, p, s) => V.depth(a.media, a.range, a.out, p, s),
   track: (a, p, s) => V.track(a.media, a.range, a.ref, a.model, a.region, p, s),
+  solve: (a, p, s) => V.solve(a.media, a.range, a.o, p, s),
   remove: (a, p, s) => V.removeObject(a.media, a.matte, a.range, a.grow, a.out, p, s),
   interpolate: (a, p, s) => V.interpolate(a.media, a.range, a.factor, a.out, p, s),
   upscale: (a, p, s) => V.upscale(a.media, a.range, a.factor, a.out, p, s),
@@ -30,6 +32,7 @@ const fns: Record<string, (a: any, p: (f: number, m?: string) => void, s: AbortS
     const heard = new Map<string, Sync.Sound | null>(); let n = 0; for (const f of a.files) { p(0.8 * n++ / a.files.length, 'Écoute des prises'); heard.set(f.id, await Sync.load(f.path, s).catch(e => { if (s.aborted) throw e; return null })) }
     const out: any[] = []; n = 0; for (const [x, y] of a.pairs) { if (s.aborted) throw new Error('Annulé'); p(0.8 + 0.2 * n++ / a.pairs.length, 'Comparaison'); const A = heard.get(x), B = heard.get(y), m = A && B ? Sync.align(A, B) : null; if (m) out.push({ a: x, b: y, ...m, sure: m.score >= Sync.SURE }); await new Promise(k => setImmediate(k)) } return out
   },
+  warp: a => prepared(a.path, a.filter, a.warp),
   backend: async () => V.backend(),
 }
 port.on('message', async (e: any) => {

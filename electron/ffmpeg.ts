@@ -100,7 +100,9 @@ export async function proxy(m: Media, onP: (f: number) => void, signal?: AbortSi
 export const rat = (f: number) => { for (const [a, b] of [[24000, 1001], [30000, 1001], [60000, 1001], [120000, 1001]]) if (Math.abs(f - a / b) < 0.005) return `${a}/${b}`; return String(+f.toFixed(4)) }
 export const still = (m: Media) => BROWSER_IMG.test(m.path) && m.width <= 8192 && m.height <= 8192 ? Promise.resolve(m.path) : once(cached(m.path, 'still', '.png'), t => run(['-y', '-i', m.path, '-frames:v', '1', '-vf', `scale='min(8192,iw)':-2`, t]))
 /** PCM flottant 48 kHz stéréo entrelacé, sans en-tête. */
-export const pcm = (file: string, filter?: string) => once(cached(file, 'pcm' + (filter ?? ''), '.f32'), t => run(['-y', '-i', file, '-vn', '-map', '0:a:0', '-af', [filter, 'aresample=48000:async=1:first_pts=0'].filter(Boolean).join(','), '-ac', '2', '-ar', '48000', '-f', 'f32le', t]))
+export const pcm = (file: string, filter?: string) => once(cached(file, 'pcm' + (filter ?? ''), '.f32'), t => run(['-y', ...(file.endsWith('.f32') ? ['-f', 'f32le', '-ar', '48000', '-ac', '2'] : []), '-i', file, '-vn', '-map', '0:a:0', '-af', [filter, 'aresample=48000:async=1:first_pts=0'].filter(Boolean).join(','), '-ac', '2', '-ar', '48000', '-f', 'f32le', t]))
+/** Mixage d'un sous-montage, gardé sous sa clé, avec ses crêtes à côté. */
+export const nestFile = (key: string) => path.join(CACHE, `montage-${key.replace(/\W/g, '')}.f32`)
 /** Crêtes par centième de seconde, lues au fil du décodage : le son complet n'est écrit sur le disque que pour les rushes montés. */
 export async function peaks(file: string): Promise<string> {
   return once(cached(file, 'ondes', '.pk'), async t => {

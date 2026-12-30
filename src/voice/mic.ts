@@ -51,7 +51,7 @@ export async function heard(text: string, held = false, sc = scene(held)) {
   if (a.do === 'answer') { const q = get().asks[0]; if (!q) return; const o = q.options, pick = a.pick ? o[a.pick < 0 ? o.length - 1 : a.pick - 1] : a.yes ? o.find(x => x.kind === 'allow_once') ?? o.find(x => x.kind.startsWith('allow')) : o.find(x => x.kind.startsWith('reject')); extend(); chime(a.yes === false ? 'no' : 'ok'); note(pick?.name ?? 'Refusé'); q.answer?.(pick?.id ?? null); return }
   if (a.do === 'order') {
     if (a.hit.id === 'sleep') { note('en veille'); chime('sleep'); until = 0; V({ open: false }); if (get().settings.call === 'tout') await voiceSet({ call: 'nom' }); toast('En veille. Dites « Contrechamp » pour me rappeler.'); return }
-    const r = await run(a.hit); if (r) { note(r.text); extend(); toast(r.text, r.bad); if (r.say) say(r.say, true); else if (r.bad) { chime('no'); if (!get().playing) say(r.text) } else if (!get().playing && !['stop', 'hush'].includes(a.hit.id)) chime('ok'); return }
+    const r = await run(a.hit, a.text); if (r) { note(r.text); extend(); toast(r.text, r.bad); if (r.say) say(r.say, true); else if (r.bad) { chime('no'); if (!get().playing) say(r.text) } else if (!get().playing && !['stop', 'hush'].includes(a.hit.id)) chime('ok'); return }
   }
   extend(); note(a.do === 'correct' ? 'correction' : 'à l’agent'); if (a.do === 'correct') { cancelAgent(); speakEnd(); hush() } else if (get().agent.state === 'busy') say('Noté, je le fais ensuite.'); else chime('ok')
   const t = 'text' in a ? a.text : text; ask(t[0].toUpperCase() + t.slice(1), true)

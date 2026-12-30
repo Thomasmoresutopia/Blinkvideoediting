@@ -9,6 +9,8 @@ export const b = (id: string, label: string, def: boolean): ParamDef => ({ id, l
 export const e = (id: string, label: string, opts: string[], def: string): ParamDef => ({ id, label, type: 'enum', opts, def })
 export const pt = (id: string, label: string, def: [number, number]): ParamDef => ({ id, label, type: 'point', def })
 export const an = (id: string, label: string, def: number): ParamDef => ({ id, label, type: 'angle', min: -360, max: 360, def, unit: '°' })
+/** Position, angles ou dimensions dans l'espace. */
+export const v3 = (id: string, label: string, def: [number, number, number], unit?: string): ParamDef => ({ id, label, type: 'vec', def, unit })
 export const amt = (d = 1) => f('amount', 'Intensité', 0, 1, d)
 
 export const main = (body: string) => `void main(){vec2 uv=vUv;${body}}`

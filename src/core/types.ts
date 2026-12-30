@@ -1,5 +1,6 @@
 // Modèle de projet : la seule source de vérité, partagée par l'interface, l'agent et le rendu.
 import type { Brand, Comp } from '../comp/types'
+import type { Solve } from '../engine/space'
 
 export type Ease = 'linear' | 'in' | 'out' | 'inout' | 'hold' | [number, number, number, number]
 export interface Key<T> { t: number; v: T; e?: Ease }
@@ -7,7 +8,7 @@ export interface Key<T> { t: number; v: T; e?: Ease }
 export type Anim<T = number> = T | { k: Key<T>[] }
 
 export type InputSpace =
-  | 'rec709' | 'srgb' | 'linear' | 'slog3' | 'logc3' | 'logc4' | 'vlog' | 'clog3' | 'log3g10' | 'bmdfilm5' | 'flog2' | 'nlog' | 'applelog' | 'dlog' | 'pq' | 'hlg' | 'p3d65' | 'acescct'
+  | 'rec709' | 'srgb' | 'linear' | 'slog3' | 'logc3' | 'logc4' | 'vlog' | 'clog3' | 'log3g10' | 'bmdfilm5' | 'flog2' | 'nlog' | 'applelog' | 'dlog' | 'pq' | 'hlg' | 'p3d65' | 'acescct' | 'acescct0' | 'acescct2' | 'cineon'
 export type OutputSpace = 'rec709' | 'p3d65' | 'pq' | 'hlg'
 
 export interface Word { t: number; d: number; w: string }
@@ -58,6 +59,8 @@ export interface Media {
   sync?: Sync
   /** Prise de voix faite dans l'application : même groupe, même texte. */
   take?: { group: string; n: number }
+  /** Suite d'images numérotées dont `path` est la copie sans perte. */
+  seq?: { files: string; from: number; to: number; layer?: string; layers?: string[]; notes?: string[] }
   /** Origine d'un média produit par l'IA ou dérivé d'un autre. */
   origin?: { by: 'ai' | 'derived'; from?: string; at?: number; prompt?: string; model?: string }
   /** Composition animée : le fichier de `path` en est le rendu, refait dès que ses pages changent. */
@@ -160,7 +163,12 @@ export interface AudioProps {
   comp?: number               // 0-1
   denoise?: number            // 0-1
   mute?: boolean
+  /** Traitements insérés sur le plan, dans l'ordre. */
+  fx?: AudioFx[]
 }
+export type AudioFxType = 'eq' | 'compresseur' | 'porte' | 'desesseur' | 'reverb' | 'echo' | 'saturation' | 'limiteur' | 'telephone'
+/** Traitement du son. Les réglages absents prennent la valeur d'origine ; voir src/audio/fx.ts. */
+export interface AudioFx { id: string; type: AudioFxType; on: boolean; params: Record<string, any> }
 
 export type Blend = 'normal' | 'add' | 'screen' | 'multiply' | 'overlay' | 'softlight' | 'hardlight' | 'lighten' | 'darken' | 'difference' | 'color' | 'luminosity'
 
@@ -183,14 +191,19 @@ export interface Transition { type: string; dur: number; params?: Record<string,
 
 export interface Clip {
   id: string
-  kind: 'media' | 'title' | 'generator' | 'adjustment'
+  /** nest : un autre montage du projet, joué comme un seul plan. Son image et son son sont deux plans liés. */
+  kind: 'media' | 'title' | 'generator' | 'adjustment' | 'nest'
   name: string
   media?: string
+  /** Timeline montrée par un sous-montage. */
+  nest?: string
   track: string
   start: number      // image de timeline
   dur: number        // images
   in: number         // secondes dans la source
   speed?: number     // 1 = normal, négatif = à l'envers, 0 = image figée
+  /** Vitesse variable : 1 = normale, t en images depuis le début du plan. Remplace `speed`. */
+  ramp?: { k: Key<number>[] }
   on?: boolean
   link?: string
   tf?: Transform
@@ -199,19 +212,28 @@ export interface Clip {
   graph?: Graph
   fx?: Effect[]
   grade?: Grade
+  /** Groupe d'étalonnage : ses nœuds s'ajoutent avant et après ceux du plan. */
+  group?: string
+  /** Étalonnages de rechange gardés avec le plan. */
+  versions?: { name: string; grade: Grade }[]
   mask?: Mask
   audio?: AudioProps
   title?: TitleProps
   gen?: { type: string; params: Record<string, Anim<any>> }
   tin?: Transition
   tout?: Transition
+  /** Plaque envoyée aux trucages : nom, rush d'origine, instant de sa première image, marge en images du rush. */
+  vfx?: { name: string; media: string; from: number; frames: number; handles: number; dir: string }
   follow?: { tracker: string; clip: string; mode: 'position' | 'full' }
   color?: string
   /** Scène à plusieurs caméras dont ce plan montre un angle. */
   cam?: string
 }
 
-export interface Track { id: string; name: string; kind: 'video' | 'audio'; mute?: boolean; solo?: boolean; lock?: boolean; gain?: number; pan?: number; duck?: number; /** Ce que porte la piste : décide des pistes séparées à la livraison. */ role?: Role }
+export interface Track { id: string; name: string; kind: 'video' | 'audio'; mute?: boolean; solo?: boolean; lock?: boolean; /** dB, ou courbe d'automation en images de timeline. */ gain?: Anim; pan?: Anim; fx?: AudioFx[]; /** Bus de destination ; sans lui, la sortie générale. */ bus?: string; /** Départs vers des bus, en dB. */ sends?: { bus: string; gain: number }[]; duck?: number; /** Ce que porte la piste : décide des pistes séparées à la livraison. */ role?: Role }
+/** Bus de mixage : reçoit des pistes et des départs, et va à la sortie générale. */
+export interface Bus { id: string; name: string; gain?: Anim; pan?: Anim; mute?: boolean; fx?: AudioFx[] }
+export interface GradeGroup { id: string; name: string; before?: Grade; after?: Grade }
 export type Role = 'dialogue' | 'musique' | 'effets' | 'ambiance'
 export interface Marker { id: string; t: number; dur?: number; text: string; color?: string; by?: 'user' | 'agent' }
 
@@ -227,20 +249,29 @@ export interface Timeline {
   markers: Marker[]
   grade?: Grade
   loudness?: number
+  buses?: Bus[]
+  /** Sortie générale du mixage. */
+  master?: { gain?: Anim; fx?: AudioFx[] }
+  groups?: GradeGroup[]
 }
 
 export interface Matte { id: string; media: string; label: string; kind: 'object' | 'depth'; path: string; from: number; to: number; fps: number; width: number; height: number }
 export interface Tracker { id: string; media: string; label: string; from: number; fps: number; /** Homographies 3×3 (coordonnées normalisées) de l'image de référence vers chaque image. */ m: number[][]; ref: number; quality: number }
 export interface CustomShader { id: string; label: string; kind: 'effect' | 'generator' | 'transition'; glsl: string; params: ParamDef[]; doc?: string }
-export interface ParamDef { id: string; label: string; type: 'float' | 'color' | 'bool' | 'enum' | 'point' | 'angle' | 'text' | 'media' | 'matte' | 'tracker'; min?: number; max?: number; def: any; opts?: string[]; unit?: string }
+export interface ParamDef { id: string; label: string; type: 'float' | 'color' | 'bool' | 'enum' | 'point' | 'vec' | 'angle' | 'text' | 'media' | 'matte' | 'tracker' | 'model' | 'solve'; min?: number; max?: number; def: any; opts?: string[]; unit?: string }
 export interface Look { id: string; name: string; grade: Grade }
 
+/** Objet 3D importé. `path` : le fichier d'origine, lu tel quel. */
+export interface Model3D { id: string; name: string; path: string; /** Animations du fichier : nom et durée. */ anims: { name: string; s: number }[]; tris: number; size: [number, number, number]; cams?: number }
 export interface Still { id: string; name: string; clip: Clip; /** Image dans le plan. */ f: number; width: number; height: number }
 export interface Project {
   v: 1
   id: string
   name: string
   media: Record<string, Media>
+  /** Objets 3D importés, et caméras retrouvées à partir d'un plan filmé. */
+  models?: Record<string, Model3D>
+  solves?: Record<string, Solve>
   timelines: Record<string, Timeline>
   active: string
   mattes: Record<string, Matte>

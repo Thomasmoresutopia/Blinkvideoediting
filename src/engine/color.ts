@@ -31,6 +31,10 @@ export function cat(from: number[], to: number[]) {
   const a = mv(BRAD, from), b = mv(BRAD, to)
   return mul3(inv3(BRAD), mul3([b[0] / a[0], 0, 0, 0, b[1] / a[1], 0, 0, 0, b[2] / a[2]], BRAD))
 }
+/** Primaires écrites dans un fichier (rouge, vert, bleu, blanc) → AP1. */
+export function fromPrimaries(c: number[]) { const w: XY = [c[6], c[7]], P = PRIM; P.fichier = [[c[0], c[1]], [c[2], c[3]], [c[4], c[5]], w]; return gamutMatrix('fichier', 'ap1') }
+/** Primaires d'un espace, dans l'ordre d'un en-tête OpenEXR. */
+export const primariesOf = (name: string) => PRIM[name].flat()
 export function gamutMatrix(from: string, to: string) {
   if (from === to) return [1, 0, 0, 0, 1, 0, 0, 0, 1]
   return mul3(inv3(rgbToXyz(to)), mul3(cat(xyz(PRIM[from][3]), xyz(PRIM[to][3])), rgbToXyz(from)))
@@ -56,6 +60,10 @@ export const SPACES: Record<InputSpace, SpaceDef> = {
   pq: { id: 14, label: 'HDR10 / PQ (Rec.2100)', gamut: 'rec2020', scene: 2 },
   hlg: { id: 15, label: 'HLG (Rec.2100)', gamut: 'rec2020', scene: 2 },
   acescct: { id: 16, label: 'ACEScct', gamut: 'ap1', scene: 1 },
+  /** Retours de trucage et images de synthèse : même codage, mais la mise en image du rush de départ. */
+  acescct0: { id: 16, label: 'ACEScct, image déjà finie', gamut: 'ap1', scene: 0 },
+  acescct2: { id: 16, label: 'ACEScct, image de synthèse', gamut: 'ap1', scene: 2 },
+  cineon: { id: 17, label: 'Cineon, film numérisé', gamut: 'rec709', scene: 1 },
 }
 export const OUTPUTS: Record<OutputSpace, { id: number; label: string; gamut: string; hdr: boolean }> = {
   rec709: { id: 0, label: 'Rec.709 (SDR)', gamut: 'rec709', hdr: false },
@@ -106,6 +114,7 @@ float decode1(int s,float v){
   if(s==12){ const float R0=-.05641088,Rt=.01,c=47.28711236,b=.00964052,g=.08550479,d=.69336945; float Pt=c*(Rt-R0)*(Rt-R0); return v>=Pt ? exp2((v-d)/g)-b : v>=0. ? sqrt(v/c)+R0 : R0; }
   if(s==13) return v<=.14 ? (v-.0929)/6.025 : (p10(3.89616*v-2.27752)-.0108)/.9892;
   if(s==16) return v<=.155251141552511 ? (v-.0729055341958355)/10.5402377416545 : exp2(v*17.52-9.72);
+  if(s==17) return (p10((v*1023.-685.)/300.)-.0107977516)/.9892022484;
   return v;
 }
 float encode1(int s,float x){
@@ -124,6 +133,7 @@ float encode1(int s,float x){
   if(s==12){ const float R0=-.05641088,Rt=.01,c=47.28711236,b=.00964052,g=.08550479,d=.69336945; return x>=Rt ? g*lg2(x+b)+d : x>=R0 ? c*(x-R0)*(x-R0) : 0.; }
   if(s==13) return x<=.0078 ? 6.025*x+.0929 : lg10(x*.9892+.0108)*.256663+.584555;
   if(s==16) return x<=.0078125 ? 10.5402377416545*x+.0729055341958355 : (lg2(x)+9.72)/17.52;
+  if(s==17) return (685.+300.*lg10(max(x*.9892022484+.0107977516,1e-6)))/1023.;
   return x;
 }
 const vec3 L2020=vec3(.2627,.678,.0593);

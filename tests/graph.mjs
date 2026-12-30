@@ -14,7 +14,7 @@ try {
   await T('import_media', { paths: [src, decor] }); const id = await st(() => Object.fromEntries(Object.values(window.cc.get().project.media).map(m => [m.name, m.id]))); await st(([W, H]) => window.cc.dispatch('create_timeline', { name: 'essai', width: W, height: H, fps: 25 }), [W, H])
   const c = (await T('add_clips', { clips: [{ media: id['rush.mp4'] }] })).result.clips[0].id
   // Bibliothèque et erreurs utiles
-  const lib = await T('list_nodes'); ok('bibliothèque', lib.nodes.length >= 36 && lib.templates.length === 7, `${lib.nodes.length} nœuds`); const err = a => T('edit_graph', a).then(() => '', e => e.message)
+  const lib = await T('list_nodes'); ok('bibliothèque', lib.nodes.length >= 36 && lib.templates.length === 11 && ['camera-3d', 'render-3d', 'text-3d'].every(i => lib.nodes.some(n => n.id === i)), `${lib.nodes.length} nœuds, ${lib.templates.length} modèles`); const err = a => T('edit_graph', a).then(() => '', e => e.message)
   ok('nœud inconnu', /inconnu/i.test(await err({ add: [{ type: 'rien' }] }))); ok('boucle refusée', /boucle/.test(await err({ add: [{ id: 'a', type: 'invert', after: 'plan' }, { id: 'b', type: 'invert', after: 'a' }], connect: [{ to: 'a', input: 'image', from: 'b' }] }))); ok('formule fausse refusée', !!(await err({ add: [{ type: 'expr', after: 'plan', params: { r: 'r *' } }] }))); ok('un refus ne laisse rien', !(await clips())[0].graph)
   // Page Composition : modèle, ajout au clavier, fil, contour
   await st(() => window.cc.set({ page: 'composition' })); await w.locator('.gopt select').first().selectOption(id['decor.png']); await w.locator('.gtpl button', { hasText: 'Fond vert' }).click(); await w.locator('.gn', { hasText: 'Sortie' }).waitFor()

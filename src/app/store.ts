@@ -1,3 +1,5 @@
+import type { Imported } from './models3d'
+import { mediaIn } from '../core/nest'
 import type { Draft } from '../core/script'
 // État de l'application. Le projet vit ici ; toute modification passe par `dispatch`, quel que soit son auteur.
 import { produce, setAutoFreeze } from 'immer'
@@ -6,7 +8,8 @@ import { useShallow } from 'zustand/react/shallow'
 import { COMMANDS, newProject } from '../core/commands'
 import type { Author, Clip, Grade, Media, Project, Timeline } from '../core/types'
 import type { Status } from '../core/search'
-import { active, clamp, clipEnd, group, lane, lastFrame as duration, rankAt } from '../core/util'
+import type { Cam } from '../engine/space'
+import { active, clamp, clipEnd, group, lane, lastFrame as duration, rankAt, fpsOf } from '../core/util'
 import { call, type Job } from './native'
 
 setAutoFreeze(false)
@@ -18,9 +21,10 @@ export interface Ask { id: number; kind: 'permission' | 'spend'; title: string; 
 export interface Compare { mode: 'grade' | 'turn' | 'still'; split: number; turn?: string; still?: string }
 export interface UI {
   script?: Draft
+  /** Exports à la suite. */ queue: import('../agent/film-tools').QueueItem[]
   project: Project; file: string | null; saved: Project | null; past: Entry[]; future: Entry[]
   playhead: number; playing: boolean; selection: string[]; inOut: [number, number] | null; hover: string | null
-  page: Page; tab: string; tool: 'select' | 'blade'; snap: boolean; zoom: number; node: string | null; fx: string | null; view: number; compare: Compare | null; overlay: 'none' | 'transform' | 'mask' | 'pick' | 'qualify' | 'warp' | 'node' | 'colour' | 'pen'; loop: boolean
+  page: Page; tab: string; tool: 'select' | 'blade'; snap: boolean; zoom: number; node: string | null; fx: string | null; view: number; compare: Compare | null; overlay: 'none' | 'transform' | 'mask' | 'pick' | 'qualify' | 'warp' | 'node' | 'colour' | 'pen' | 'floor'; /** Vue libre autour d'une scène 3D, sans toucher à la caméra du film. */ eye: Cam | null; gizmo: 'move' | 'turn' | 'scale'; loop: boolean
   /** Bord dont on choisit la transition. */ trans: 'in' | 'out' | null
   /** Nœuds de composition choisis, et celui dont la visionneuse montre la sortie. */ gsel: string[]; gview: string | null
   /** Masque en cours d'édition : clip, fx:<id>, grade:<id> ou node:<id>. */ maskAt: string
@@ -31,7 +35,7 @@ export interface UI {
 }
 const p0 = newProject('Sans titre')
 export const useStore = create<UI>(() => ({
-  project: p0, file: null, saved: p0, past: [], future: [], playhead: 0, playing: false, selection: [], inOut: null, hover: null, page: 'montage', tab: 'medias', tool: 'select', snap: true, zoom: 4, node: null, fx: null, gsel: [], gview: null, view: 0, compare: null, overlay: 'none', loop: false, trans: null, maskAt: 'clip', jobs: {}, turns: [],
+  queue: [], project: p0, file: null, saved: p0, past: [], future: [], playhead: 0, playing: false, selection: [], inOut: null, hover: null, page: 'montage', tab: 'medias', tool: 'select', snap: true, zoom: 4, node: null, fx: null, gsel: [], gview: null, view: 0, compare: null, overlay: 'none', eye: null, gizmo: 'move', loop: false, trans: null, maskAt: 'clip', jobs: {}, turns: [],
   agent: { id: '', state: 'off', options: [], list: [] }, asks: [], toast: null, settings: { keys: {}, recent: [] }, boot: null, dialog: null, mediaSel: [], voice: { state: 'off', level: 0 }, numbers: false, help: false, rec: null, cams: true, picks: [], finder: { open: false, n: 0 }, library: null,
 }))
 export const get = useStore.getState, set = useStore.setState
@@ -40,7 +44,7 @@ export const useUI = <K extends keyof UI>(...k: K[]): { [Q in K]: UI[Q] } => use
 /** Chaque page retrouve l'onglet qu'on y avait laissé, sinon le sien. */
 const tabOf: Partial<Record<Page, string>> = { effets: 'effets', composition: 'noeud', son: 'mixage', livraison: 'export' }
 /** La vue d'un nœud ne vaut que sur la page Composition, pour le plan où il se trouve. */
-useStore.subscribe((s, o) => { if (s.page !== o.page && o.page === 'composition' && (s.gview || s.view > 1)) set({ gview: null, view: 0 }) })
+useStore.subscribe((s, o) => { if (s.page !== o.page && o.page === 'composition' && (s.gview || s.view > 1)) set({ gview: null, view: 0 }); if (s.eye && !s.gview) set({ eye: null }) })
 useStore.subscribe((s, o) => { if (s.page !== o.page && s.tab === o.tab) { const t = tabOf[s.page] ?? 'medias'; tabOf[o.page] = o.tab; if (t !== s.tab) set({ tab: t }) } })
 export const tlOf = (s: UI = get()): Timeline => active(s.project)
 export const toast = (text: string, bad = false) => set({ toast: { text, bad, at: Date.now() } })
@@ -56,12 +60,12 @@ export function dispatch(name: string, args: any, o: { by?: Author; turn?: strin
 /** Plusieurs commandes en une étape : tout passe, ou rien. */
 export function commit(cmds: [string, any][], o: { by?: Author; turn?: string; key?: string; label?: string; select?: boolean; /** Rejoue le geste depuis cet état : un glisser reste une seule étape. */ from?: Project } = {}): any[] {
   const s = get(), by = o.by ?? 'user', out: any[] = []; let select: string[] | undefined, label = o.label
-  const last = s.past[s.past.length - 1], cont = !!(o.key && last?.key === o.key && last.after === s.project && (o.from ? last.before === o.from : Date.now() - last.at < 1500)), base = o.from ?? s.project
+  const last = s.past[s.past.length - 1], cont = !!(o.key && last?.key === o.key && last.after === s.project && (o.from ? last.before === o.from : Date.now() - last.at < 1500)), base = o.from ? o.from.media === s.project.media && o.from.mattes === s.project.mattes ? o.from : carry(o.from, {}) : s.project
   const after = produce(base, d => {
     for (const [n, a] of cmds) { const c = COMMANDS.get(n); if (!c) throw new Error(`Commande inconnue : ${n}`); const args = c.args.parse(a), ctx: any = { p: d, tl: active(d as any), by, playhead: s.playhead, selection: select ?? s.selection.filter(i => active(d as any).clips[i]) }; const r = c.run(ctx, args); out.push(r === undefined ? null : JSON.parse(JSON.stringify(r))); if (ctx.select) select = ctx.select; label ??= c.label(args) }
   }) as Project
   if (after === base) { if (o.from && cont) set({ project: base, past: s.past.slice(0, -1) }); return out }
-  push(base, after, { label: label ?? '', by, turn: o.turn, key: o.key }, cont)
+  push(o.from ?? base, after, { label: label ?? '', by, turn: o.turn, key: o.key }, cont)
   const tl = active(after); set(x => ({ selection: (o.select !== false && select ? select : x.selection).filter(i => tl.clips[i]), playhead: Math.max(0, x.playhead) })); return out
 }
 function push(before: Project, after: Project, e: { label: string; by: Author; turn?: string; key?: string }, cont = false) {
@@ -69,7 +73,7 @@ function push(before: Project, after: Project, e: { label: string; by: Author; t
   set({ project: after, past, future: [] }); if (!cont) listeners.forEach(f => f({ ...e, before, after }))
 }
 /** Ajoute une ressource (matte, suivi, média) : conservée même si l'on annule des gestes de montage. */
-export function resource(f: (p: Project) => void) { const n = produce(get().project, d => { f(d as Project) }) as Project; set({ project: n }) }
+export function resource(f: (p: Project) => void) { const n = produce(get().project, d => { f(d as Project) }) as Project, s = get(), l = s.past[s.past.length - 1]; if (n === s.project) return; /* Le geste en cours garde son étape quand une vignette arrive au milieu. */ set({ project: n, ...(l?.after === s.project ? { past: [...s.past.slice(0, -1), { ...l, after: n }] } : {}) }) }
 export const addMedia = (m: Media) => addMedias([m])
 export function addMedias(ms: Media[]) { resource(p => { for (const m of ms) p.media[m.id] = { ...m, ...pendingUpd.get(m.id) } }); for (const m of ms) pendingUpd.delete(m.id) }
 /** Nouvelles de la préparation (vignettes, ondes, copies fluides), groupées : cent fichiers prêts ne font pas cent rafraîchissements, ni un projet « modifié ». */
@@ -78,7 +82,7 @@ export function updateMedia(id: string, x: Partial<Media>) {
   pendingUpd.set(id, { ...pendingUpd.get(id), ...x }); flush ??= setTimeout(() => { flush = undefined; const s = get(), l = [...pendingUpd].filter(([i]) => s.project.media[i]); if (!l.length) return; for (const [i] of l) pendingUpd.delete(i); resource(p => { for (const [i, u] of l) Object.assign(p.media[i], u) }); if (s.saved === s.project) set({ saved: get().project }) }, 120)
 }
 /** Dit à la préparation quels médias sont montés : eux seuls reçoivent le son complet et une copie fluide. */
-let usedKey = ''; const sayUsed = () => { const tl = tlOf(), ids = [...new Set(Object.values(tl.clips).filter(c => c.media).sort((a, b) => a.start - b.start).map(c => c.media!))], k = get().project.id + ids.join(); if (k !== usedKey) { usedKey = k; call('media.use', ids).catch(() => {}) } }
+let usedKey = ''; const sayUsed = () => { const tl = tlOf(), ids = [...new Set(Object.values(tl.clips).filter(c => c.media || c.nest).sort((a, b) => a.start - b.start).flatMap(c => c.media ? [c.media] : get().project.timelines[c.nest!] ? mediaIn(get().project, get().project.timelines[c.nest!]) : []))], k = get().project.id + ids.join(); if (k !== usedKey) { usedKey = k; call('media.use', ids).catch(() => {}) } }
 let useT: any; useStore.subscribe((s, o) => { if (tlOf(s).clips !== tlOf(o).clips) { clearTimeout(useT); useT = setTimeout(sayUsed, 300) } })
 const RT = ['path', 'proxy', 'pcm', 'peaks', 'strip', 'status', 'error', 'transcript', 'analysis', 'duration', 'rendered', 'remarks', 'hasAudio', 'hasAlpha', 'size', 'tc', 'codec', 'width', 'height', 'fps'] as const
 function carry(target: Project, dropped: Record<string, any>): Project {
@@ -106,7 +110,7 @@ export function current(s: UI = get()): Clip | undefined {
   const tl = tlOf(s), v = new Set(tl.tracks.filter(t => t.kind === 'video').map(t => t.id)), sel = s.selection.map(i => tl.clips[i]).filter(Boolean)
   const under = (c: Clip) => s.page !== 'composition' || s.playhead >= c.start && s.playhead < clipEnd(c) // la page Composition suit la tête de lecture
   const vis = sel.find(c => v.has(c.track) && under(c)) ?? (sel[0]?.link ? group(tl, sel[0]).find(c => v.has(c.track) && under(c)) : undefined); if (vis) return vis
-  for (const t of [...tl.tracks].reverse()) if (t.kind === 'video' && !t.mute) { const cs = lane(tl, t.id), c = cs[rankAt(cs, s.playhead)]; if (c && s.playhead < clipEnd(c) && c.kind === 'media' && c.on !== false) return c }
+  for (const t of [...tl.tracks].reverse()) if (t.kind === 'video' && !t.mute) { const cs = lane(tl, t.id), c = cs[rankAt(cs, s.playhead)]; if (c && s.playhead < clipEnd(c) && (c.kind === 'media' || c.kind === 'nest') && c.on !== false) return c }
 }
 export const gradeOf = (c?: Clip): Grade => c?.grade ?? { nodes: [] }
 
@@ -130,14 +134,16 @@ export async function saveAs(name?: string, folder?: string) {
 export async function fresh(name?: string) { const s = get(); if (dirty(s) && (Object.keys(s.project.media).length || Object.keys(tlOf(s).clips).length)) await saveAs(); load({ project: newProject(name ?? 'Sans titre'), file: null }); if (name) await saveAs(name); return get().file }
 export async function open(f?: string) { f ??= await call('dialog.open'); if (f) load(await call('project.open', f)) }
 /** Importe des fichiers ou des dossiers. Les médias apparaissent par paquets, sans attendre la fin d'un gros dossier. */
-export async function importPaths(paths: string[]): Promise<{ media: Media[]; errors: string[] }> {
-  const files = await call<string[]>('media.expand', paths), have = new Map(Object.values(get().project.media).map(m => [m.path, m])), fresh = files.filter(f => !have.has(f)), done = new Map<string, Media>(), errors: string[] = []
+export async function importPaths(all: string[]): Promise<{ media: Media[]; errors: string[]; models: Imported[] }> {
+  const three = all.filter(f => /\.(glb|gltf|fbx|obj|stl|ply|usdz|usda|usdc|usd)$/i.test(f)), solid = three.length ? await (await import('./models3d')).importModels(three) : { models: [], errors: [] }, paths = all.filter(f => !three.includes(f))
+  if (!paths.length) { if (solid.errors.length) toast(solid.errors[0], true); return { media: [], ...solid } }
+  const files = await call<string[]>('media.expand', paths), have = new Map(Object.values(get().project.media).map(m => [m.seq?.files ?? m.path, m])), fresh = files.filter(f => !have.has(f)), done = new Map<string, Media>(), errors: string[] = [...solid.errors]
   for (let i = 0; i < fresh.length; i += 24) {
-    const ms: Media[] = []; for (const m of await call<any[]>('media.import', fresh.slice(i, i + 24))) if (m.error && !m.id) errors.push(`${m.path?.split(/[\\/]/).pop()} : ${m.error}`); else ms.push(m)
+    const ms: Media[] = []; for (const m of await call<any[]>('media.import', fresh.slice(i, i + 24), +fpsOf(tlOf()).toFixed(3))) if (m.error && !m.id) errors.push(`${m.path?.split(/[\\/]/).pop()} : ${m.error}`); else ms.push(m)
     const s = get(), v = ms.find(m => m.kind === 'video'), empty = !Object.values(s.project.media).some(m => m.kind === 'video') && !Object.keys(tlOf(s).clips).length
-    if (ms.length) { addMedias(ms); for (const m of ms) done.set(m.path, m) } if (empty && v) adopt(v); if (fresh.length > 48) toast(`${Math.min(i + 24, fresh.length)} fichiers importés sur ${fresh.length}`)
+    if (ms.length) { addMedias(ms); for (const m of ms) done.set(m.seq?.files ?? m.path, m) } if (empty && v) adopt(v); if (fresh.length > 48) toast(`${Math.min(i + 24, fresh.length)} fichiers importés sur ${fresh.length}`)
   }
-  if (errors.length) toast(errors.length > 1 ? `${errors.length} fichiers refusés. ${errors[0]}` : errors[0], true); return { media: files.flatMap(f => done.get(f) ?? have.get(f) ?? []), errors }
+  if (errors.length) toast(errors.length > 1 ? `${errors.length} fichiers refusés. ${errors[0]}` : errors[0], true); return { media: files.flatMap(f => done.get(f) ?? have.get(f) ?? []), errors, models: solid.models }
 }
 /** Un résultat de recherche, avec le passage trouvé s'il y en a un. */
 export interface Pick { path: string; in?: number; duration?: number }

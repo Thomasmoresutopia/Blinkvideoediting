@@ -1,0 +1,25 @@
+CONTRECHAMP ET SES COMPOSANTS
+
+Contrechamp est un logiciel libre : vous pouvez l'utiliser, l'étudier, le modifier et le redistribuer selon les termes de la licence publique générale GNU (GPL), version 3 ou ultérieure. Il est fourni sans aucune garantie. Le texte de la licence est dans le fichier LICENSE.
+Code source : https://github.com/Thomasmoresutopia/Blinkvideoediting
+
+Les films que vous faites avec Contrechamp vous appartiennent : la licence du logiciel ne s'applique pas à eux.
+
+COMPOSANTS REPRIS HORS DES PAQUETS NPM
+
+FFmpeg, programme séparé que Contrechamp lance (GPL version 3).
+  Windows : 6.1.1, fabriqué par Gyan Doshi, https://www.gyan.dev/ffmpeg/builds/
+  Linux : 7.0.2, fabriqué par John Van Sickle, https://johnvansickle.com/ffmpeg/
+  Mac : 6.1.1, https://osxexperts.net/
+  Code source : https://ffmpeg.org/releases/ffmpeg-6.1.1.tar.xz et https://ffmpeg.org/releases/ffmpeg-7.0.2.tar.xz
+TinyASR, reconnaissance de la parole de Telegram (Apache-2.0), https://github.com/dkaraush/tinyasr
+Décodeur Draco de Google (Apache-2.0) et meshoptimizer d'Arseny Kapoulkine (MIT), livrés avec three.js
+OpenMotion, guides de style et catalogue (Apache-2.0), voir modeles/openmotion/NOTICE.md
+DirectX Shader Compiler de Microsoft (University of Illinois / NCSA), livré avec ONNX Runtime sous Windows
+
+TÉLÉCHARGÉS À LA PREMIÈRE UTILISATION, NON LIVRÉS
+
+Libres : TinyASR, SAM 2.1, Depth Anything V2 Small, LaMa, SigLIP 2, CLAP, Opus-MT fr-en (Apache-2.0) ; Whisper, RIFE, Silero VAD (MIT) ; Real-ESRGAN (BSD-3-Clause).
+Gratuits mais pas libres : la voix de Contrechamp, Supertonic 3 de Supertone (OpenRAIL-M, qui interdit certains usages), et le SDK de l'agent Claude Code (conditions d'Anthropic), reçu seulement si vous choisissez cet agent. Contrechamp fonctionne sans l'un ni l'autre.
+
+PAQUETS EMBARQUÉS, AVEC LEUR LICENCE

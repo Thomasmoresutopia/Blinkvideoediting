@@ -1,7 +1,7 @@
 // Opérations de montage élémentaires. Toutes travaillent sur un brouillon Immer et gardent la timeline cohérente :
 // deux plans d'une même piste ne se chevauchent jamais, et les plans liés (image + son) bougent ensemble.
-import type { Clip, Media, Project, Timeline, Track } from './types'
-import { at, clipEnd, clipsOn, isAnim, nextClip, prevClip, speedOf, toSec, uid } from './util'
+import type { Clip, Key, Media, Project, Timeline, Track } from './types'
+import { advance, at, clipEnd, clipsOn, frameOf, framesFor, isAnim, nextClip, prevClip, speedAt, speedOf, toSec, uid } from './util'
 
 /** Erreur destinée à l'utilisateur ou à l'agent, avec de quoi se corriger. */
 export class EditError extends Error { name = 'EditError' }
@@ -62,6 +62,7 @@ const shiftKeys = (o: any, d: number): any => {
 /** Le début du plan se déplace de d images : ses images clés gardent leur place, et les nœuds de temps aussi. */
 const shiftClip = (tl: Timeline, c: Clip, d: number) => {
   for (const o of animated(c)) shiftKeys(o, -d)
+  if (c.ramp) c.ramp = { k: c.ramp.k.map(k => ({ ...k, t: k.t - d })) }
   for (const n of c.graph?.nodes ?? []) {
     if (n.type === 'hold' && !isAnim(n.params.frame)) n.params.frame = +(n.params.frame ?? 0) - d
     if (n.type === 'media' && !isAnim(n.params.start)) n.params.start = +(n.params.start ?? 0) + toSec(tl, d) * (isAnim(n.params.speed) ? 1 : +(n.params.speed ?? 1))
@@ -73,10 +74,9 @@ const animated = (c: Clip) => [c.tf, c.fx, c.grade, c.mask, c.title, c.gen, c.au
 export function splitClip(tl: Timeline, c: Clip, f: number, link?: string): Clip | null {
   if (f <= c.start || f >= clipEnd(c)) return null
   const off = f - c.start, right: Clip = JSON.parse(JSON.stringify(c))
-  right.id = uid('c'); right.start = f; right.dur = c.dur - off
+  const s = speedOf(c); right.id = uid('c'); right.start = f; right.dur = c.dur - off
   shiftClip(tl, right, off)
-  const s = speedOf(c)
-  if (s >= 0) right.in = c.in + toSec(tl, off) * s
+  if (s >= 0) right.in = c.in + advance(tl, c, off)
   else c.in = c.in + toSec(tl, c.dur - off) * -s
   if (right.title?.words) right.title.words = right.title.words.map(w => ({ ...w, t: w.t - toSec(tl, off) }))
   if (right.title?.roll) right.title.roll.from = (right.title.roll.from ?? 0) + off
@@ -121,7 +121,7 @@ export function trimEnd(tl: Timeline, c: Clip, f: number) {
 }
 export function trimStart(tl: Timeline, c: Clip, f: number) {
   const d = Math.min(f - c.start, c.dur - 1), s = speedOf(c)
-  if (s >= 0) c.in += toSec(tl, d) * s
+  if (s >= 0) c.in += advance(tl, c, d)
   c.start += d; c.dur -= d; delete c.tin
   shiftClip(tl, c, d)
   if (c.title?.words) c.title.words = c.title.words.map(w => ({ ...w, t: w.t - toSec(tl, d) }))
@@ -129,17 +129,23 @@ export function trimStart(tl: Timeline, c: Clip, f: number) {
 }
 /** Images de source disponibles avant et après la partie utilisée. */
 export function handles(p: Project, tl: Timeline, c: Clip): [number, number] {
-  const m = c.media ? p.media[c.media] : undefined
+  const m = sourceOf(p, tl, c)
   if (!m || m.kind === 'image' || speedOf(c) === 0) return [Infinity, Infinity]
+  if (c.ramp) { const v = speedAt(c, 0); return [v > 1e-6 ? Math.floor(c.in / v * tl.fps[0] / tl.fps[1] + 1e-3) : Infinity, Math.max(0, Math.floor(framesFor(tl, c, m.duration - c.in) + 1e-3) - c.dur)] }
   const s = Math.abs(speedOf(c)), f = tl.fps[0] / tl.fps[1]
   const a = Math.floor(c.in / s * f + 1e-3), b = Math.floor((m.duration - c.in) / s * f - c.dur + 1e-3)
   return speedOf(c) >= 0 ? [a, b] : [b, a]
 }
+/** Durée et nature de ce que montre un plan : son rush, ou le montage qu'il contient. */
+export function sourceOf(p: Project, tl: Timeline, c: Clip): Pick<Media, 'kind' | 'duration' | 'name'> | undefined {
+  if (c.media) return p.media[c.media]; const n = c.nest && p.timelines[c.nest]; void tl
+  return n ? { kind: 'video', name: n.name, duration: toSec(n, Object.values(n.clips).reduce((m, x) => Math.max(m, clipEnd(x)), 0)) } : undefined
+}
 export function limitToSource(p: Project, tl: Timeline, c: Clip) {
-  const m = c.media ? p.media[c.media] : undefined
+  const m = sourceOf(p, tl, c)
   if (!m || m.kind === 'image' || !speedOf(c)) return
   c.in = Math.max(0, c.in)
-  const max = Math.floor((m.duration - c.in) / Math.abs(speedOf(c)) * tl.fps[0] / tl.fps[1] + 1e-3)
+  const max = Math.floor(framesFor(tl, c, m.duration - c.in) + 1e-3)
   if (max < 1) err(`« ${m.name} » ne dure que ${m.duration.toFixed(2)} s : rien à prendre à partir de ${c.in.toFixed(2)} s.`)
   c.dur = Math.min(c.dur, max)
 }
@@ -260,6 +266,13 @@ export function moveClips(tl: Timeline, ids: string[], delta: number, trackDelta
   for (const c of cs) { c.start += delta; if (delta) { delete c.tin; delete c.tout } }
   for (const c of cs) carve(tl, c.track, c.start, clipEnd(c), cs.map(x => x.id))
 }
+/** Déplace un bord de n images dans la matière du plan. */
+function grow(tl: Timeline, o: Clip, e: 'start' | 'end', n: number) {
+  const s = speedOf(o)
+  if (e === 'end') { if (s < 0) o.in -= toSec(tl, n) * -s; o.dur += n }
+  else { if (s >= 0) o.in += advance(tl, o, n); o.start += n; o.dur -= n; shiftClip(tl, o, n) }
+  o.in = Math.max(0, o.in)
+}
 /** Rogne un bord. `ripple` décale la suite, `roll` déplace la coupe avec le voisin. Renvoie le décalage réellement appliqué. */
 export function trimClip(p: Project, tl: Timeline, id: string, edge: 'start' | 'end', delta: number, mode: 'normal' | 'ripple' | 'roll' = 'normal'): number {
   const c = getClip(tl, id), all = linked(tl, c), ids = new Set(all.map(o => o.id)), block = blocksOf(tl, all)[0]
@@ -283,43 +296,59 @@ export function trimClip(p: Project, tl: Timeline, id: string, edge: 'start' | '
     }
   }
   const d = Math.round(Math.min(hi, Math.max(lo, delta))); if (!d) return 0
-  const grow = (o: Clip, e: 'start' | 'end', n: number) => {
-    const s = speedOf(o)
-    if (e === 'end') { if (s < 0) o.in -= toSec(tl, n) * -s; o.dur += n }
-    else { if (s >= 0) o.in += toSec(tl, n) * s; o.start += n; o.dur -= n; shiftClip(tl, o, n) }
-    o.in = Math.max(0, o.in)
-  }
   if (mode === 'ripple') {
-    for (const o of group) { grow(o, edge, d); if (edge === 'start') o.start -= d }
+    for (const o of group) { grow(tl, o, edge, d); if (edge === 'start') o.start -= d }
     for (const o of group) fitFades(tl, o)
     const at = edge === 'start' ? block.start : block.end, more = edge === 'start' ? -d : d
     if (more > 0) openGap(tl, at, more, { skip: ids, split: false }); else if (edge === 'start') closeGap(tl, at, at - more, { skip: ids, drop: true }); else closeGap(tl, at + more, at, { skip: ids, drop: true })
   } else {
-    for (const [o, nb] of pairs) { grow(o, edge, d); if (mode === 'roll' && nb) grow(nb, edge === 'start' ? 'end' : 'start', d) }
+    for (const [o, nb] of pairs) { grow(tl, o, edge, d); if (mode === 'roll' && nb) grow(tl, nb, edge === 'start' ? 'end' : 'start', d) }
   }
   return d
 }
 /** Glisse le contenu d'un plan sans changer sa place. */
 export function slipClip(p: Project, tl: Timeline, id: string, delta: number) {
-  const cs = linked(tl, getClip(tl, id)).filter(c => c.media && p.media[c.media]?.kind !== 'image' && speedOf(c) !== 0); let lo = -Infinity, hi = Infinity
+  const cs = linked(tl, getClip(tl, id)).filter(c => (c.nest || c.media && p.media[c.media]?.kind !== 'image') && speedOf(c) !== 0); let lo = -Infinity, hi = Infinity
   // Le même glissement pour l'image et le son, borné par celui qui a le moins de matière.
-  for (const c of cs) { const s = Math.abs(speedOf(c)), f = tl.fps[0] / tl.fps[1]; lo = Math.max(lo, -Math.floor(c.in / s * f + 1e-3)); hi = Math.min(hi, Math.max(0, Math.floor((p.media[c.media!].duration - c.in) / s * f - c.dur + 1e-3))) }
+  for (const c of cs) { const s = Math.abs(speedOf(c)), f = tl.fps[0] / tl.fps[1]; lo = Math.max(lo, -Math.floor(c.in / s * f + 1e-3)); hi = Math.min(hi, Math.max(0, Math.floor((sourceOf(p, tl, c)!.duration - c.in) / s * f - c.dur + 1e-3))) }
   const d = Math.min(hi, Math.max(lo, delta)); for (const c of cs) c.in = Math.max(0, c.in + toSec(tl, d) * Math.abs(speedOf(c)))
 }
 export function setSpeed(p: Project, tl: Timeline, id: string, speed: number, ripple = true) {
   const cs = linked(tl, getClip(tl, id)), ids = new Set(cs.map(c => c.id)), b = blocksOf(tl, cs)[0], story = tellsStory(tl, b, ids)
-  if (speed === 0) { for (const c of cs) if (getTrack(tl, c.track).kind === 'audio') delete tl.clips[c.id]; else c.speed = 0; return }
+  if (speed === 0) { for (const c of cs) delete c.ramp; for (const c of cs) if (getTrack(tl, c.track).kind === 'audio') delete tl.clips[c.id]; else c.speed = 0; return }
   for (const c of cs) {
-    const old = speedOf(c), span = toSec(tl, c.dur) * (Math.abs(old) || 1), k = (Math.abs(old) || 1) / Math.abs(speed), flip = old * speed < 0
+    const old = speedOf(c), span = c.ramp ? advance(tl, c, c.dur) : toSec(tl, c.dur) * (Math.abs(old) || 1), k = (Math.abs(old) || 1) / Math.abs(speed), flip = old * speed < 0
     // Le décalage d'une coupe en J ou en L change d'échelle avec la vitesse, et de côté à l'envers.
-    c.start = Math.max(0, b.start + Math.round((flip ? b.end - clipEnd(c) : c.start - b.start) * k)); c.speed = speed
+    c.start = Math.max(0, b.start + Math.round((flip ? b.end - clipEnd(c) : c.start - b.start) * k)); c.speed = speed; delete c.ramp
     c.dur = Math.max(1, Math.round(span / Math.abs(speed) * tl.fps[0] / tl.fps[1])); limitToSource(p, tl, c)
   }
-  const end = blocksOf(tl, cs)[0].end
+  settle(tl, cs, b, story, ripple)
+}
+/** Après un changement de durée : décale la suite du récit, ou s'arrête au voisin quand le plan est posé par-dessus. */
+function settle(tl: Timeline, cs: Clip[], b: Block, story: boolean, ripple: boolean) {
+  const ids = new Set(cs.map(c => c.id)), end = blocksOf(tl, cs)[0].end
   if (ripple && story) { if (end > b.end) openGap(tl, b.end, end - b.end, { skip: ids, split: false }); else closeGap(tl, end, b.end, { skip: ids }) }
   // Au-dessus du récit, un plan ralenti s'arrête au suivant plutôt que de le recouvrir ou de tout décaler.
   else if (ripple) { const room = Math.min(...cs.map(c => (clipsOn(tl, c.track).find(o => !ids.has(o.id) && o.start >= b.end)?.start ?? Infinity) - clipEnd(c))); if (room < 0) for (const c of cs) trimEnd(tl, c, clipEnd(c) + room) }
   for (const c of cs) carve(tl, c.track, c.start, clipEnd(c), [...ids])
+}
+
+/** Vitesse variable. `keys` : t en images depuis le début du plan image, v de 0 à 20. `keep` : le plan garde sa durée ; sinon il garde son passage source et la suite se recale. */
+export function setRamp(p: Project, tl: Timeline, id: string, keys: Key<number>[], ripple = true, keep = false) {
+  const cs = linked(tl, getClip(tl, id)), ids = new Set(cs.map(c => c.id)), b = blocksOf(tl, cs)[0], story = tellsStory(tl, b, ids), v = cs.find(c => getTrack(tl, c.track).kind === 'video') ?? cs[0], t0 = v.start
+  if (cs.some(c => speedOf(c) < 0)) err('Un plan à l’envers ne prend pas de vitesse variable. Remettez-le à l’endroit d’abord.'); if (cs.some(c => p.media[c.media ?? '']?.kind === 'image')) err('Une image fixe n’a pas de vitesse.')
+  // Une coupe en J ou en L garde son décalage : la courbe est la même, vue depuis le début de chaque plan.
+  for (const c of cs) { const span = advance(tl, c, c.dur); c.ramp = { k: keys.map(k => ({ ...k, t: k.t - (c.start - t0) })) }; delete c.speed; if (!keep) { const n = framesFor(tl, c, span); if (Number.isFinite(n)) c.dur = Math.max(1, Math.round(n)) } limitToSource(p, tl, c) }
+  settle(tl, cs, b, story, ripple); for (const c of cs) carve(tl, c.track, c.start, clipEnd(c), [...ids])
+}
+/** Glisse un plan entre ses voisins, qui s'allongent et se raccourcissent : la durée du film ne change pas. */
+export function slideClip(p: Project, tl: Timeline, id: string, delta: number): number {
+  const all = linked(tl, getClip(tl, id)), own = new Set(all.map(c => c.id)); let lo = -Infinity, hi = Infinity
+  const sides = all.map(c => { unlocked(tl, c.track); const a = prevClip(tl, c), z = nextClip(tl, c); return { c, a: a && !own.has(a.id) ? a : undefined, z: z && !own.has(z.id) ? z : undefined } })
+  for (const { c, a, z } of sides) { lo = Math.max(lo, a ? 1 - a.dur : -(c.start - Math.max(0, ...clipsOn(tl, c.track).filter(o => clipEnd(o) <= c.start).map(clipEnd))), z ? -handles(p, tl, z)[0] : -Infinity); hi = Math.min(hi, z ? z.dur - 1 : Math.min(Infinity, ...clipsOn(tl, c.track).filter(o => o.start >= clipEnd(c)).map(o => o.start)) - clipEnd(c), a ? handles(p, tl, a)[1] : Infinity) }
+  const d = Math.round(Math.min(hi, Math.max(lo, delta))); if (!d) return 0
+  for (const { c, a, z } of sides) { if (a) grow(tl, a, 'end', d); if (z) grow(tl, z, 'start', d); c.start += d }
+  return d
 }
 
 /** Contrôle de cohérence, utilisé par les tests et par qc_check. */
@@ -329,9 +358,9 @@ export function invariants(p: Project, tl: Timeline): string[] {
   for (const c of Object.values(tl.clips)) {
     if (c.dur < 1 || !Number.isInteger(c.dur) || !Number.isInteger(c.start) || c.start < 0) out.push(`Durée ou position invalide : ${c.id} (${c.start}, ${c.dur})`)
     if (!tl.tracks.some(t => t.id === c.track)) out.push(`Piste absente : ${c.id}`)
-    const m = c.media && p.media[c.media]
-    if (c.media && !m) out.push(`Média absent : ${c.id}`)
-    if (m && m.kind !== 'image' && c.in + toSec(tl, c.dur) * Math.abs(speedOf(c)) > m.duration + 0.05) out.push(`Hors source : ${c.id}`)
+    const m = c.media ? p.media[c.media] : sourceOf(p, tl, c)
+    if ((c.media || c.nest) && !m) out.push(`Média absent : ${c.id}`)
+    if (m && m.kind !== 'image' && !c.ramp && c.in + toSec(tl, c.dur) * Math.abs(speedOf(c)) > m.duration + 0.05) out.push(`Hors source : ${c.id}`)
   }
   return out
 }

@@ -1,4 +1,6 @@
 // Modèles d'image locaux. Tout tourne sur la machine : aucun plan ne sort de l'ordinateur.
+import { PACKS } from './ears'
+import { Follower, solveTracks } from './solve'
 import * as ort from 'onnxruntime-node'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -10,13 +12,14 @@ import SAMC from './sam-constants.json'
 import { PatternTracker, RegionTracker, contrast, toImg, type Model } from './track'
 
 const HF = 'https://huggingface.co/'
+const TINY = 'TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models'
 export const MODELS: Record<string, { label: string; files: Record<string, string>; mb: number; licence: string }> = {
   sam2: { label: 'Segmentation vidéo (SAM 2.1)', mb: 165, licence: 'Apache-2.0', files: Object.fromEntries(['vision_encoder', 'mask_decoder', 'memory_attention', 'memory_encoder'].map(f => [f + '.onnx', `jax-image-tools/sam21-tiny-video-onnx/resolve/3cb090d9d0b4c897281fdcac7765c0f3a888c49f/${f}.onnx`])) },
   depth: { label: 'Profondeur (Depth Anything V2)', mb: 99, licence: 'Apache-2.0', files: { 'model.onnx': 'onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx' } },
   lama: { label: 'Reconstruction de décor (LaMa)', mb: 208, licence: 'Apache-2.0', files: { 'model.onnx': 'Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444/lama_fp32.onnx' } },
   rife: { label: 'Images intermédiaires (RIFE 4.25)', mb: 23, licence: 'MIT', files: { 'model.onnx': 't9749/rife-4.25-lite-onnx/resolve/8d1488a82e19fd2f2ca5b3ee1d1bfacd6787b9df/rife_v425lite.onnx' } },
   vad: { label: 'Détection de la parole (Silero)', mb: 3, licence: 'MIT', files: { 'model.onnx': 'onnx-community/silero-vad/resolve/e71cae966052b992a7eca6b17738916ce0eca4ec/onnx/model.onnx' } },
-  ears: { label: 'Écoute de vos ordres (Parakeet)', mb: 660, licence: 'CC BY 4.0, NVIDIA', files: Object.fromEntries(['vocab.txt', 'nemo128.onnx', 'decoder_joint-model.int8.onnx', 'encoder-model.int8.onnx'].map(f => [f, `istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/14bad591109f9512ad41f964d38c55b3c5d4a67e/${f}`])) },
+  ...Object.fromEntries(PACKS.map(p => [`ears-${p}`, { label: 'Écoute de vos ordres (TinyASR)', mb: 40, licence: 'Apache-2.0, Telegram', files: { [`${p}.tzf.gz`]: `${TINY}/${p}.tzf.gz`, 'silero_vad.onnx.gz': `${TINY}/silero_vad.onnx.gz` } }])),
   mouth: { label: 'Voix de Contrechamp (Supertonic)', mb: 400, licence: 'OpenRAIL-M, Supertone', files: Object.fromEntries([...['tts.json', 'unicode_indexer.json', 'duration_predictor.onnx', 'text_encoder.onnx', 'vector_estimator.onnx', 'vocoder.onnx'].map(f => [f, 'onnx/' + f]), ...['F1', 'F2', 'F3', 'F4', 'F5', 'M1', 'M2', 'M3', 'M4', 'M5'].map(f => [f + '.json', `voice_styles/${f}.json`])].map(([k, f]) => [k, `Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/${f}`])) },
   esrgan: { label: 'Agrandissement (Real-ESRGAN)', mb: 5, licence: 'BSD-3', files: { 'model.onnx': 'Heliosoph/realesrgan-onnx/resolve/488e5dda07333179f229a6205d92135eea4c25e9/realesr-general-x4v3.onnx' } },
 }
@@ -243,4 +246,13 @@ export async function upscale(m: Media, r: Range, factor: number, out: string, o
     } await wr.end()
   } catch (e) { wr.abort(); throw e } finally { rd.close() }
   return { from: img ? 0 : a / m.fps, width: ow, height: oh }
+}
+
+/** Retrouve la caméra d'un plan filmé : suit des centaines de points du décor, puis calcule la place de la caméra à chaque image. `matte` : sujets mobiles à ne pas suivre. */
+export async function solve(m: Media, r: Range, o: { focal?: number; sensor: number; matte?: { path: string; from: number; to: number; fps: number; width: number; height: number } }, onP: P, signal?: AbortSignal) {
+  const [a, b] = frames(m, r), n = b - a, k = Math.min(1, 1280 / Math.max(m.width, m.height)), w = even(m.width * k), h = even(m.height * k); if (n < 8) throw new Error('Il faut au moins huit images pour retrouver la caméra.'); if (n > 3000) throw new Error('Plan trop long : retrouvez la caméra sur deux minutes au plus, en coupant le plan ou en donnant from et to.')
+  const abort = () => { if (signal?.aborted) throw new Error('Annulé') }, rd = mediaReader(m, (await probe(m.path)).video!.pix, { w, h, fmt: 'rgb24' }), mw = 160, mh = Math.max(2, Math.round(160 * h / w)), mm = o.matte, mr = mm && mediaReader({ path: mm.path, fps: mm.fps, kind: mm.fps < 0.01 ? 'image' : 'video', width: mm.width, height: mm.height, colorTags: { matrix: 'bt709', range: 'tv' } } as any, 'yuv420p', { w: mw, h: mh, fmt: 'rgb24' }), masks: (Uint8Array | null)[] = []
+  const T = new Follower(480, mm ? (x, y, f) => { const d = masks[f]; if (!d) return false; const X = Math.floor(x * mw), Y = Math.floor(y * mh); for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) { const p = X + i, q = Y + j; if (p >= 0 && q >= 0 && p < mw && q < mh && d[(q * mw + p) * 3] > 40) return true } return false } : undefined); let gray: ReturnType<typeof contrast> | undefined
+  try { for (let i = 0; i < n; i++) { abort(); const d = await rd.frame(a + i); if (!d) throw new Error('Une image du plan est illisible.'); if (mr) { const t = Math.round(((a + i) / m.fps - mm!.from) * mm!.fps), q = t >= 0 && (mm!.fps < 0.01 || t < Math.round((mm!.to - mm!.from) * mm!.fps)) ? await mr.frame(mm!.fps < 0.01 ? 0 : t) : null; masks[i] = q ? Uint8Array.from(q) : null } gray ??= contrast(d, w, h); T.push(gray(d)); onP(0.5 * (i + 1) / n, `Points du décor ${i + 1}/${n}`) } } finally { rd.close(); mr?.close() }
+  const s = solveTracks(T.tracks, n, m.width / m.height, { focal: o.focal ? o.focal / o.sensor : undefined, onP: (f, t) => onP(0.5 + 0.5 * f, t), abort }); onP(1); return { ...s, from: a / m.fps, fps: m.fps, focal: s.F * o.sensor / 2, sensor: o.sensor, frames: n }
 }
