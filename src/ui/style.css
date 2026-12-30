@@ -1,6 +1,7 @@
 @font-face{font-family:"Archivo Variable";src:url(/fonts/archivo-latin-ext-standard-normal.woff2) format("woff2");font-weight:100 900;font-stretch:62% 125%;unicode-range:U+0100-02BA,U+1E00-1E9F}
 @font-face{font-family:"Archivo Variable";src:url(/fonts/archivo-latin-standard-normal.woff2) format("woff2");font-weight:100 900;font-stretch:62% 125%}
 @font-face{font-family:"Archivo Variable";src:url(/fonts/archivo-latin-standard-italic.woff2) format("woff2");font-weight:100 900;font-stretch:62% 125%;font-style:italic}
+@font-face{font-family:"JetBrains Mono";src:url(/fonts/jetbrains-mono-latin-wght-normal.woff2) format("woff2");font-weight:100 800}
 /* Tout est gris neutre : une teinte dans l'interface fausserait l'œil pendant l'étalonnage. Deux couleurs seulement : tungstène pour vous, lumière du jour pour l'agent. */
 :root{--bed:#131313;--pan:#1b1b1b;--up:#262626;--hi:#333;--line:#2c2c2c;--tx:#e2e2e2;--dim:#a2a2a2;--low:#808080;--you:#f2a65a;--it:#8fb8ff;--bad:#ff8a75;--r:5px;color-scheme:dark;font:400 13px/1.45 "Archivo Variable",system-ui,sans-serif;font-variant-numeric:tabular-nums}
 *{box-sizing:border-box;margin:0}html,body,#root{height:100%;overflow:hidden;background:var(--bed);color:var(--tx);user-select:none;-webkit-font-smoothing:antialiased}

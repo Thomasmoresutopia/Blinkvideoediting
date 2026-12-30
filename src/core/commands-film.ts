@@ -1,12 +1,12 @@
 // Commandes de finition : sous-montages, vitesse variable, console, groupes d'étalonnage, reprise de réglages, sous-titres importés.
 import { z } from 'zod'
 import { AUDIO_FX, AUDIO_PRESETS, audioFx } from '../audio/fx'
-import { groupOf } from './grades'
 import { wouldLoop } from './nest'
 import * as ops from './ops'
 import type { Ctx } from './commands'
 import type { Anim, AudioFx, Bus, Clip, Grade, Key, Timeline, Track } from './types'
-import { advance, clamp, clipEnd, clipsOn, fpsOf, isAnim, nextClip, prevClip, speedOf, tc, toSec, uid } from './util'
+import { TOKENS } from './tokens'
+import { clamp, clipEnd, clipsOn, fpsOf, isAnim, prevClip, speedOf, uid } from './util'
 
 /** Outils communs prêtés par commands.ts. */
 export interface Kit { cmd: (name: string, label: any, doc: string, shape: any, run: (c: Ctx, a: any) => any) => void; Time: z.ZodType; Ids: z.ZodType; T: (c: Ctx, v: any) => number; sel: (c: Ctx, ids?: string[]) => string[]; vis: (c: Ctx, id: string) => Clip; snd: (c: Ctx, id: string) => Clip | undefined; merge: (a: any, b: any) => any; brief: (c: Ctx, x: Clip) => any; animatable: (d: string) => z.ZodType; cloneGrade: (g: Grade) => Grade; title: () => z.ZodType; num: (v: any) => number }
@@ -125,5 +125,10 @@ export function filmCommands({ cmd, Time, Ids, T, sel, vis, snd, merge, brief, a
   cmd('grade_version', (a: any) => a.save !== undefined ? `Garder la version « ${a.save} »` : a.use ? `Version « ${a.use} »` : 'Versions d’étalonnage', 'Garde plusieurs étalonnages d’un même plan et passe de l’un à l’autre. save garde l’étalonnage actuel sous un nom, use reprend une version, remove l’oublie. Les nœuds du groupe ne changent pas.', { clips: z.array(z.string()).optional(), save: z.string().min(1).max(60).optional(), use: z.string().optional(), remove: z.string().optional() }, (c, a) => {
     if (!a.save && !a.use && !a.remove) ops.err('Donnez save, use ou remove.'); const out: any[] = []; for (const x of new Set(sel(c, a.clips).map(i => vis(c, i)))) { const l = x.versions ?? []; if (a.save) x.versions = [...l.filter(v => v.name !== a.save), { name: a.save, grade: cloneGrade(x.grade ?? { nodes: [] }) }]; if (a.use) x.grade = cloneGrade((l.find(v => v.name.toLowerCase() === a.use.toLowerCase()) ?? ops.err(`${x.name} n’a pas de version « ${a.use} ». Versions : ${l.map(v => v.name).join(', ') || 'aucune'}.`)).grade); if (a.remove) { x.versions = l.filter(v => v.name !== a.remove); if (!x.versions.length) delete x.versions } out.push({ clip: x.id, versions: x.versions?.map(v => v.name) ?? [] }) } return out
   })
-  void advance; void toSec; void tc; void nextClip; void groupOf
+  // ——— Trucages et copies de travail
+  cmd('set_vfx', 'Envoyer aux trucages', 'Interne.', { shots: z.array(z.object({ clip: z.string(), name: z.string(), media: z.string(), from: z.number(), frames: z.number(), handles: z.number(), dir: z.string() })) }, (c, a) => { for (const { clip, ...v } of a.shots) vis(c, clip).vfx = v })
+  cmd('burn_in', (a: any) => a.on ? 'Incruster les repères' : 'Retirer les repères', `Incruste des repères de travail sur toute l’image, pour une copie de visionnage : timecode, numéro de plan, fichier. text accepte ${Object.entries(TOKENS).map(([k, d]) => `{${k}} (${d})`).join(', ')}. Les mêmes mots marchent dans n’importe quel titre. on false les retire avant la livraison.`, { on: z.boolean().default(true), text: z.string().default('{tc}     plan {plan}     {source}  {tcsource}'), y: z.number().min(0).max(1).default(0.95), size: z.number().min(10).max(120).default(26) }, (c, a) => {
+    const old = c.tl.tracks.find(t => t.name === 'Repères'); if (old) { for (const x of clipsOn(c.tl, old.id)) delete c.tl.clips[x.id]; if (!a.on) { c.tl.tracks = c.tl.tracks.filter(t => t.id !== old.id); return { on: false } } } if (!a.on) return { on: false }; const n = Math.max(0, ...Object.values(c.tl.clips).map(clipEnd)); if (!n) ops.err('La timeline est vide.')
+    const t = old ?? ops.addTrack(c.tl, 'video', 'Repères'), k: Clip = { id: uid('c'), kind: 'title', name: 'Repères', track: t.id, start: 0, dur: n, in: 0, title: { text: a.text, font: 'JetBrains Mono', size: a.size, weight: 500, color: '#ffffff', y: a.y, width: 0.98, stroke: { color: '#000000c0', width: 4 } } as any }; c.tl.clips[k.id] = k; return { on: true, clip: k.id }
+  })
 }

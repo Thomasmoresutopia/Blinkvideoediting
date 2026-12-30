@@ -7,7 +7,7 @@ export interface Key<T> { t: number; v: T; e?: Ease }
 export type Anim<T = number> = T | { k: Key<T>[] }
 
 export type InputSpace =
-  | 'rec709' | 'srgb' | 'linear' | 'slog3' | 'logc3' | 'logc4' | 'vlog' | 'clog3' | 'log3g10' | 'bmdfilm5' | 'flog2' | 'nlog' | 'applelog' | 'dlog' | 'pq' | 'hlg' | 'p3d65' | 'acescct'
+  | 'rec709' | 'srgb' | 'linear' | 'slog3' | 'logc3' | 'logc4' | 'vlog' | 'clog3' | 'log3g10' | 'bmdfilm5' | 'flog2' | 'nlog' | 'applelog' | 'dlog' | 'pq' | 'hlg' | 'p3d65' | 'acescct' | 'acescct0' | 'acescct2' | 'cineon'
 export type OutputSpace = 'rec709' | 'p3d65' | 'pq' | 'hlg'
 
 export interface Word { t: number; d: number; w: string }
@@ -58,6 +58,8 @@ export interface Media {
   sync?: Sync
   /** Prise de voix faite dans l'application : même groupe, même texte. */
   take?: { group: string; n: number }
+  /** Suite d'images numérotées dont `path` est la copie sans perte. */
+  seq?: { files: string; from: number; to: number; layer?: string; layers?: string[]; notes?: string[] }
   /** Origine d'un média produit par l'IA ou dérivé d'un autre. */
   origin?: { by: 'ai' | 'derived'; from?: string; at?: number; prompt?: string; model?: string }
   /** Composition animée : le fichier de `path` en est le rendu, refait dès que ses pages changent. */
@@ -219,6 +221,8 @@ export interface Clip {
   gen?: { type: string; params: Record<string, Anim<any>> }
   tin?: Transition
   tout?: Transition
+  /** Plaque envoyée aux trucages : nom, rush d'origine, instant de sa première image, marge en images du rush. */
+  vfx?: { name: string; media: string; from: number; frames: number; handles: number; dir: string }
   follow?: { tracker: string; clip: string; mode: 'position' | 'full' }
   color?: string
   /** Scène à plusieurs caméras dont ce plan montre un angle. */

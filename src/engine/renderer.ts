@@ -1,6 +1,7 @@
 // Compositeur : le même code sert à la visionneuse, aux regards de l'agent et à l'export.
 import type { Anim, Clip, Effect, GradeNode, Mask, Media, ParamDef, Project, Shape, Timeline, TitleProps, Tracker, Transition, OutputSpace } from '../core/types'
 import { fullGrade } from '../core/grades'
+import { alive, fillIn } from '../core/tokens'
 import { app3, at, clipEnd, fpsOf, inv3, isAnim, lane, lastFrame, maxOf, mul3, rankAt, rgb, speedOf, srcTime, toSec } from '../core/util'
 import { gamutMatrix, OUTPUTS, rgbToXyz, SPACES, whiteBalance } from './color'
 import { curveFn, warpField, ZONES, type Lut } from './curves'
@@ -372,7 +373,7 @@ export class Renderer {
       const n = p.timelines[c.nest!]; if (!n || !this.inside(p, tl, c, f)) return
       const width = this.fitSize(p, tl, c)[0] * W * maxOf(c.tf?.scale, 1) * Math.max(maxOf(c.tf?.sx, 1), maxOf(c.tf?.sy, 1)) * (gr ? zoomOf(c.graph!) : 1), z = Math.min(1, Math.max(0.05, width / n.width)); w = Math.round(n.width * z); h = Math.round(n.height * z)
       base = q => { const s = this.inside(p, tl, c, q); return s && this.deeper(() => this.render(p, s.tl, s.f, frames, { scale: z, raw: o.raw })) }
-    } else if (c.kind === 'title') base = q => this.title(tl, c, c.title!, W, H, q - c.start)
+    } else if (c.kind === 'title') base = q => this.title(tl, c, alive(c.title!.text) ? { ...c.title!, text: fillIn(p, tl, q, c.title!.text) } : c.title!, W, H, q - c.start)
     else if (c.kind === 'generator') base = q => { const z = g.clear(g.tex(W, H)), r = this.effect(p, tl, c, { type: c.gen!.type, params: c.gen!.params }, z, q, frames); if (r !== z) g.free(z); return r }
     else base = () => g.use(SH.MIX_MASK).s('uA', below).s('uB', below).f('uK', 1).i('uHas', 0).draw(g.tex(W, H))
     if (gr) { const node = o.node?.clip === c.id ? o.node.id : undefined; src = new GraphRun(this, { ...this.graphCtx(p, tl, c), w, h, frames, plan: base, below }, c.graph!).render(f, node) }

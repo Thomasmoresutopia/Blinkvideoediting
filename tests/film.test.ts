@@ -6,6 +6,9 @@ import { fullGrade } from '../src/core/grades'
 import { mediaIn } from '../src/core/nest'
 import { invariants } from '../src/core/ops'
 import { advance, clipEnd, clipsOn, duration, frameOf, srcSpan, srcTime } from '../src/core/util'
+import { compare } from '../src/core/compare'
+import { readSubtitles } from '../src/core/subtitles'
+import { fillIn } from '../src/core/tokens'
 import { warp } from '../electron/warp'
 void mixdown
 
@@ -78,3 +81,17 @@ describe('étalonnage de scène', () => {
   })
   it('garde et reprend des versions', () => { const { run, tl, on } = three(), a = on('V1')[0].id; run('grade', { clips: [a], new_node: 'P', set: { exposure: 1 } }); run('grade_version', { clips: [a], save: 'Chaud' }); run('grade', { clips: [a], node: 'P', set: { exposure: -1 } }); run('grade_version', { clips: [a], save: 'Froid' }); run('grade_version', { clips: [a], use: 'chaud' }); expect(tl().clips[a].grade!.nodes[0].exposure).toBe(1); run('grade', { clips: [a], node: 'P', set: { exposure: 0 } }); expect(tl().clips[a].versions![0].grade.nodes[0].exposure).toBe(1); expect(() => run('grade_version', { clips: [a], use: 'Neige' })).toThrow(/Chaud, Froid/) })
 })
+describe('sous-titres écrits', () => {
+  it('lit SRT, VTT et ASS', () => {
+    expect(readSubtitles('\ufeff1\r\n00:00:01,000 --> 00:00:02,500\r\n<i>Bonjour</i>\r\ntoi\r\n\r\n2\r\n00:01:00,000 --> 00:01:01,000\r\nFin\r\n')).toEqual([{ from: 1, to: 2.5, text: 'Bonjour\ntoi' }, { from: 60, to: 61, text: 'Fin' }])
+    expect(readSubtitles('WEBVTT\n\nNOTE x\n\nintro\n00:01.000 --> 00:02.000 align:start\nA &amp; B\n\n00:03.000 --> 00:04.000\nC')).toEqual([{ from: 1, to: 2, text: 'A & B' }, { from: 3, to: 4, text: 'C' }])
+    expect(readSubtitles('[Script Info]\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.20,Default,,0,0,0,,{\\an8}Oui, bien\\Nsûr\n')).toEqual([{ from: 1, to: 2.2, text: 'Oui, bien\nsûr' }])
+  })
+  it('lit des blocs collés sans ligne vide', () => { expect(readSubtitles('1\n00:00:01,000 --> 00:00:02,000\nUn\n2\n00:00:03,000 --> 00:00:04,000\nDeux')).toEqual([{ from: 1, to: 2, text: 'Un' }, { from: 3, to: 4, text: 'Deux' }]) })
+})
+describe('comparaison', () => {
+  it('voit une insertion sans accuser les plans qu’elle pousse', () => { const { p, run, tl, on } = three(), a = tl().id; run('duplicate_timeline', { name: 'V2' }); run('add_clips', { clips: [{ media: 'w', in: 0, out: 1, at: 50, video_only: true }], mode: 'insert' }); run('trim', { clip: on('V1')[0].id, edge: 'start', delta: 5, mode: 'ripple' }); run('grade', { clips: [on('V1')[3].id], new_node: 'X', set: { exposure: 1 } })
+    const r = compare(p, p.timelines[a], tl()), v = r.changes.filter(c => c.track === 'V1'); expect(v.map(c => [c.what, c.name, c.detail])).toEqual([['recoupé', 'Interview', 'entrée +5 im.'], ['ajouté', 'Lac', '1.0 s'], ['remanié', 'Interview', 'étalonnage']]); expect(r.shift).toBe(20) })
+  it('voit un plan passé devant l’autre', () => { const { p, run, tl, on } = three(), a = tl().id; run('duplicate_timeline', { name: 'V2' }); const id = on('V1')[2].id; for (const c of Object.values(tl().clips)) { const k = tl().clips[id], l = c.link === k.link; if (l) c.start = 0; else c.start += 50 } const r = compare(p, p.timelines[a], tl()); expect(r.changes.filter(c => c.track === 'V1').map(c => [c.what, c.detail])).toEqual([['déplacé', 'était à 00:00:04:00']]) })
+})
+describe('repères', () => { it('disent le plan et le timecode du moment', () => { const { p, run, tl } = three(); p.media.v.tc = 3600; run('burn_in', {}); const t = Object.values(tl().clips).find(c => c.name === 'Repères')!; expect(t.dur).toBe(150); expect(fillIn(p, tl(), 60, t.title!.text)).toBe('00:00:02:10     plan 002     Interview.mov  01:00:04:10'); run('burn_in', { on: false }); expect(tl().tracks.some(x => x.name === 'Repères')).toBe(false) }) })

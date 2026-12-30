@@ -7,7 +7,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { COMMANDS, newProject } from '../core/commands'
 import type { Author, Clip, Grade, Media, Project, Timeline } from '../core/types'
 import type { Status } from '../core/search'
-import { active, clamp, clipEnd, group, lane, lastFrame as duration, rankAt } from '../core/util'
+import { active, clamp, clipEnd, group, lane, lastFrame as duration, rankAt, fpsOf } from '../core/util'
 import { call, type Job } from './native'
 
 setAutoFreeze(false)
@@ -19,6 +19,7 @@ export interface Ask { id: number; kind: 'permission' | 'spend'; title: string; 
 export interface Compare { mode: 'grade' | 'turn' | 'still'; split: number; turn?: string; still?: string }
 export interface UI {
   script?: Draft
+  /** Exports à la suite. */ queue: import('../agent/film-tools').QueueItem[]
   project: Project; file: string | null; saved: Project | null; past: Entry[]; future: Entry[]
   playhead: number; playing: boolean; selection: string[]; inOut: [number, number] | null; hover: string | null
   page: Page; tab: string; tool: 'select' | 'blade'; snap: boolean; zoom: number; node: string | null; fx: string | null; view: number; compare: Compare | null; overlay: 'none' | 'transform' | 'mask' | 'pick' | 'qualify' | 'warp' | 'node' | 'colour' | 'pen'; loop: boolean
@@ -32,7 +33,7 @@ export interface UI {
 }
 const p0 = newProject('Sans titre')
 export const useStore = create<UI>(() => ({
-  project: p0, file: null, saved: p0, past: [], future: [], playhead: 0, playing: false, selection: [], inOut: null, hover: null, page: 'montage', tab: 'medias', tool: 'select', snap: true, zoom: 4, node: null, fx: null, gsel: [], gview: null, view: 0, compare: null, overlay: 'none', loop: false, trans: null, maskAt: 'clip', jobs: {}, turns: [],
+  queue: [], project: p0, file: null, saved: p0, past: [], future: [], playhead: 0, playing: false, selection: [], inOut: null, hover: null, page: 'montage', tab: 'medias', tool: 'select', snap: true, zoom: 4, node: null, fx: null, gsel: [], gview: null, view: 0, compare: null, overlay: 'none', loop: false, trans: null, maskAt: 'clip', jobs: {}, turns: [],
   agent: { id: '', state: 'off', options: [], list: [] }, asks: [], toast: null, settings: { keys: {}, recent: [] }, boot: null, dialog: null, mediaSel: [], voice: { state: 'off', level: 0 }, numbers: false, help: false, rec: null, cams: true, picks: [], finder: { open: false, n: 0 }, library: null,
 }))
 export const get = useStore.getState, set = useStore.setState
@@ -132,11 +133,11 @@ export async function fresh(name?: string) { const s = get(); if (dirty(s) && (O
 export async function open(f?: string) { f ??= await call('dialog.open'); if (f) load(await call('project.open', f)) }
 /** Importe des fichiers ou des dossiers. Les médias apparaissent par paquets, sans attendre la fin d'un gros dossier. */
 export async function importPaths(paths: string[]): Promise<{ media: Media[]; errors: string[] }> {
-  const files = await call<string[]>('media.expand', paths), have = new Map(Object.values(get().project.media).map(m => [m.path, m])), fresh = files.filter(f => !have.has(f)), done = new Map<string, Media>(), errors: string[] = []
+  const files = await call<string[]>('media.expand', paths), have = new Map(Object.values(get().project.media).map(m => [m.seq?.files ?? m.path, m])), fresh = files.filter(f => !have.has(f)), done = new Map<string, Media>(), errors: string[] = []
   for (let i = 0; i < fresh.length; i += 24) {
-    const ms: Media[] = []; for (const m of await call<any[]>('media.import', fresh.slice(i, i + 24))) if (m.error && !m.id) errors.push(`${m.path?.split(/[\\/]/).pop()} : ${m.error}`); else ms.push(m)
+    const ms: Media[] = []; for (const m of await call<any[]>('media.import', fresh.slice(i, i + 24), +fpsOf(tlOf()).toFixed(3))) if (m.error && !m.id) errors.push(`${m.path?.split(/[\\/]/).pop()} : ${m.error}`); else ms.push(m)
     const s = get(), v = ms.find(m => m.kind === 'video'), empty = !Object.values(s.project.media).some(m => m.kind === 'video') && !Object.keys(tlOf(s).clips).length
-    if (ms.length) { addMedias(ms); for (const m of ms) done.set(m.path, m) } if (empty && v) adopt(v); if (fresh.length > 48) toast(`${Math.min(i + 24, fresh.length)} fichiers importés sur ${fresh.length}`)
+    if (ms.length) { addMedias(ms); for (const m of ms) done.set(m.seq?.files ?? m.path, m) } if (empty && v) adopt(v); if (fresh.length > 48) toast(`${Math.min(i + 24, fresh.length)} fichiers importés sur ${fresh.length}`)
   }
   if (errors.length) toast(errors.length > 1 ? `${errors.length} fichiers refusés. ${errors[0]}` : errors[0], true); return { media: files.flatMap(f => done.get(f) ?? have.get(f) ?? []), errors }
 }
