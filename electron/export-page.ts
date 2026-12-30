@@ -3,16 +3,18 @@ import { ipcRenderer } from 'electron'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { audible, mixdown, pcmFilter, pcmSpec } from '../src/audio/graph'
+import { audible, mixdown, nestKey, nestMix, pcmFilter, pcmSpec } from '../src/audio/graph'
+import { mediaIn } from '../src/core/nest'
 import { roleOf } from '../src/core/post'
 import type { ExportOpts } from '../src/core/formats'
-import type { Media, Project, Role } from '../src/core/types'
+import type { Clip, Media, Project, Role, Timeline } from '../src/core/types'
 import { duration, fpsOf, toSec } from '../src/core/util'
 import { parseCube } from '../src/engine/curves'
 import type { Tex } from '../src/engine/gl'
 import { planar, Renderer, type Frame, type Need, type Planes, type Sized } from '../src/engine/renderer'
 import * as D from './dcp'
 import * as F from './ffmpeg'
+import { prepared } from './warp'
 
 /** Comment les images d'un rush voyagent jusqu'à la carte graphique : 16 bits, 8 bits quand le fichier n'en a pas plus, ou plans vidéo d'origine. */
 type Form = { as: 'rgba16' | 'rgba8' } | { as: 'planes'; p: Planes; full: boolean }
@@ -61,10 +63,14 @@ async function run(p: Project, o: ExportOpts, luts: Record<string, string>, prog
   { const need = (silent ? 0 : n / fps * 384e3) + n / fps * ({ h264: 2.5e6, h265: 2e6, prores422hq: 28e6, prores4444: 42e6, dnxhr: 28e6, dcp: 25e6 } as Record<string, number>)[o.format]! * (o.scale ?? 1) ** 2 * tl.width * tl.height / 2.07e6 || 0; let free = Infinity; try { const d = fs.statfsSync(path.dirname(o.out)); free = d.bavail * d.bsize } catch { /* système sans mesure */ } if (free < need) throw new Error(`Il faut environ ${Math.ceil(need / 1e9)} Go libres pour cet export, il en reste ${(free / 1e9).toFixed(1)}. Choisissez un autre disque ou une qualité plus légère.`) }
   const six = (dcp ? o.layout !== 'stereo' : o.layout === '5.1') && !silent && o.format !== 'stems', ain = ['-f', 'f32le', '-ar', '48000', ...(six ? ['-ch_layout', '5.1'] : ['-ac', '2']), '-i', tmp], limit = `alimiter=limit=${10 ** (CEILING / 20)}:level=false:latency=true`
   if (!silent) {
-    prog(0.01, 'Mixage'); const peaks = new Map<string, Uint8Array>(); mixed = []; for (const m of new Set(Object.values(tl.clips).map(c => p.media[c.media ?? '']))) if (m?.peaks && fs.existsSync(m.peaks)) peaks.set(m.id, fs.readFileSync(m.peaks)); const pcms = new Map<string, Promise<string>>(), A = from / fps, B = to / fps
-    const load = async (c: any, m: Media, at: number, len: number) => { const s = pcmSpec(p, c); let f = pcms.get(s.key); if (!f) pcms.set(s.key, f = F.pcm(m.path, pcmFilter(s.speed, s.denoise))); const h = fs.openSync(await f, 'r'), size = fs.fstatSync(h).size, k = Math.max(0, Math.min(len * 8, size - at * 8)), b = Buffer.alloc(len * 8); if (k) fs.readSync(h, b, 0, k, at * 8); fs.closeSync(h); return new Float32Array(b.buffer, b.byteOffset, len * 2) }
+    prog(0.01, 'Mixage'); const peaks = new Map<string, Uint8Array>(); mixed = []; for (const m of mediaIn(p, tl).map(i => p.media[i])) if (m?.peaks && fs.existsSync(m.peaks)) peaks.set(m.id, fs.readFileSync(m.peaks)); const pcms = new Map<string, Promise<string>>(), A = from / fps, B = to / fps
+    const file = (c: Clip, t: Timeline) => { const s = pcmSpec(p, c, t); let f = pcms.get(s.key); if (!f) pcms.set(s.key, f = (async () => prepared(c.nest ? await nest(c.nest) : s.media.path, pcmFilter(s.speed, s.denoise), s.warp))()); return f }
+    const load = (t: Timeline) => async (c: Clip, _: Media, at: number, len: number) => { const h = fs.openSync(await file(c, t), 'r'), size = fs.fstatSync(h).size, k = Math.max(0, Math.min(len * 8, size - at * 8)), b = Buffer.alloc(len * 8); if (k) fs.readSync(h, b, 0, k, at * 8); fs.closeSync(h); return new Float32Array(b.buffer, b.byteOffset, len * 2) }
+    // Un sous-montage se mixe d'abord à part, ses propres sous-montages en premier : ses crêtes servent aux baisses automatiques.
+    const mixes = new Map<string, Promise<string>>(), nest = (id: string) => { let q = mixes.get(id); if (!q) mixes.set(id, q = (async () => { const t = p.timelines[id], out = F.nestFile(nestKey(p, id)), tmp = `${out}.${process.pid}`; await nests(t); if (fs.existsSync(out) && fs.existsSync(out + '.pk')) { peaks.set('nest:' + id, fs.readFileSync(out + '.pk')); return out } const fd = fs.openSync(tmp, 'w'); try { const pk = await nestMix(p, id, load(t), peaks, b => { if (stopped()) throw new Error('Annulé'); fs.writeSync(fd, Buffer.from(b.buffer, b.byteOffset, b.byteLength)) }); peaks.set('nest:' + id, pk); fs.writeFileSync(out + '.pk', pk) } finally { fs.closeSync(fd) } fs.renameSync(tmp, out); return out })()); return q }
+    const nests = async (t: Timeline) => { for (const c of audible(t)) if (c.nest) await nest(c.nest) }; await nests(tl)
     const roles = new Map(tl.tracks.filter(t => t.kind === 'audio').map(t => [t.id, roleOf(p, tl, t)])), parts = o.format === 'stems' || six ? ROLES.filter(r => audible(tl).some(c => roles.get(c.track) === r)) : [], steps = 1 + parts.length
-    const pass = async (file: string, step: number, keep?: Set<string>) => { const fd = fs.openSync(file, 'w'); let pk = 0; for (let t = A; t < B - 1e-6; t += 60) { if (stopped()) throw new Error('Annulé'); const [L, R] = await mixdown(p, tl, t, Math.min(B, t + 60), load, peaks, 1, keep), b = new Float32Array(L.length * 2); for (let i = 0; i < L.length; i++) { b[i * 2] = L[i]; b[i * 2 + 1] = R[i]; const a = Math.max(Math.abs(L[i]), Math.abs(R[i])); if (a > pk) pk = a } fs.writeSync(fd, Buffer.from(b.buffer)); prog(only ? 0.01 + 0.9 * (step + (t - A) / (B - A)) / steps : 0.01 + 0.04 * (step + (t - A) / (B - A)) / steps, 'Mixage') } fs.closeSync(fd); return pk }
+    const pass = async (out: string, step: number, keep?: Set<string>) => { const fd = fs.openSync(out, 'w'); let pk = 0; for (let t = A; t < B - 1e-6; t += 60) { if (stopped()) throw new Error('Annulé'); const [L, R] = await mixdown(p, tl, t, Math.min(B, t + 60), load(tl), peaks, 1, keep, { master: !keep }), b = new Float32Array(L.length * 2); for (let i = 0; i < L.length; i++) { b[i * 2] = L[i]; b[i * 2 + 1] = R[i]; const a = Math.max(Math.abs(L[i]), Math.abs(R[i])); if (a > pk) pk = a } fs.writeSync(fd, Buffer.from(b.buffer)); prog(only ? 0.01 + 0.9 * (step + (t - A) / (B - A)) / steps : 0.01 + 0.04 * (step + (t - A) / (B - A)) / steps, 'Mixage') } fs.closeSync(fd); return pk }
     hasAudio = await pass(tmp, 0) > 1e-5
     if (hasAudio) for (const [i, r] of parts.entries()) { const f = tmp.replace('.f32', `-${r}.f32`); mixed.push({ role: r, file: f, peak: 0 }); mixed[i].peak = await pass(f, i + 1, new Set([...roles].filter(([, x]) => x === r).map(([k]) => k))) }
     if (hasAudio && six) {
@@ -91,7 +97,7 @@ async function run(p: Project, o: ExportOpts, luts: Record<string, string>, prog
     await wav('mixage', [...ain, ...af]); for (const m of mixed) await wav(NAMES[m.role], [...raw(m.file), '-af', g(v)])
     const me = mixed.filter(m => m.role !== 'dialogue'); if (me.length) await wav('version internationale', [...me.flatMap(m => raw(m.file)), '-filter_complex', `${me.map((_, i) => `[${i}:a]`).join('')}amix=inputs=${me.length}:normalize=0,${g(v)}[o]`, '-map', '[o]'])
     for (const f of [tmp, ...mixed.map(m => m.file)]) fs.rmSync(f, { force: true })
-    return { file: files.mixage, files, duration: n / fps, loudness: loud && { before: loud.integrated, target: o.loudness }, ...(cut > 0.05 ? { note: `Pistes séparées baissées de ${cut.toFixed(2)} dB pour ne pas saturer.` } : {}) }
+    return { file: files.mixage, files, duration: n / fps, loudness: loud && { before: loud.integrated, target: o.loudness }, ...(cut > 0.05 || tl.master?.fx?.some(x => x.on) ? { note: [cut > 0.05 ? `Pistes séparées baissées de ${cut.toFixed(2)} dB pour ne pas saturer.` : '', tl.master?.fx?.some(x => x.on) ? 'Les traitements de la sortie générale sont dans le mixage, pas dans les pistes séparées.' : ''].filter(Boolean).join(' ') } : {}) }
   }
   for (const m of mixed) fs.rmSync(m.file, { force: true })
   if (only) { if (!hasAudio) throw new Error('Aucun son dans la timeline.'); await F.run(['-y', ...ain, ...af, '-c:a', 'pcm_s24le', partial]); fs.renameSync(partial, o.out); fs.rmSync(tmp, { force: true }); return { file: o.out, duration: n / fps, loudness: loud && { before: loud.integrated, target: o.loudness } } }
@@ -102,7 +108,8 @@ async function run(p: Project, o: ExportOpts, luts: Record<string, string>, prog
   const P: Project = { ...p, timelines: { ...p.timelines, [tl.id]: view } }, srcs = new Map<string, Source>(), up = new Map<string, { t: WebGLTexture; w: number; h: number; key: string; from?: Buffer; rgb?: Tex }>()
   const pixs = new Map<string, Promise<string>>()
   /** Un rush montré à moins de la moitié de sa taille est réduit dès le décodage, jamais sous le double de la taille affichée : la réduction finale reste celle du moteur. */
-  const useful = (m: Media) => { let z = 0; for (const c of Object.values(tl.clips)) if (c.media === m.id) z = Math.max(z, R.shown(P, view, c)); return m.rotation || !z ? 1 : Math.min(1, z * 2) }
+  const seen = (m: Media, t: Timeline, k = 1, deep = 0): number => { let z = 0; if (deep < 8) for (const c of Object.values(t.clips)) if (c.media === m.id) z = Math.max(z, k * R.shown(P, t, c)); else if (c.nest && p.timelines[c.nest]) z = Math.max(z, seen(m, p.timelines[c.nest], k * R.shown(P, t, c), deep + 1)); return z }
+  const useful = (m: Media) => { const z = seen(m, view); return m.rotation || !z ? 1 : Math.min(1, z * 2) }
   const source = async (d: Need) => {
     const k = d.kind + d.id; let s = srcs.get(k); if (s) return s
     if (d.kind === 'matte') { const x = p.mattes[d.id]; s = new Source(() => F.mediaReader({ path: x.path, fps: x.fps, kind: x.fps < 0.01 ? 'image' : 'video', width: x.width, height: x.height, colorTags: { matrix: 'bt709', range: 'tv' } }, 'yuv420p', { fmt: 'rgba' }), x.fps, x.width, x.height, { as: 'rgba8' }) }

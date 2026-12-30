@@ -47,10 +47,31 @@ export const toSec = (tl: Timeline, f: number) => f * tl.fps[1] / tl.fps[0]
 export const toFrame = (tl: Timeline, s: number) => Math.round(s * tl.fps[0] / tl.fps[1])
 export const clipEnd = (c: Clip) => c.start + c.dur
 export const duration = (tl: Timeline) => Object.values(tl.clips).reduce((m, c) => Math.max(m, clipEnd(c)), 0)
-export const speedOf = (c: Clip) => c.speed ?? 1
+/** Temps de source parcouru par une vitesse variable, en images de montage : `c[f]` au début de l'image f. Une courbe se remplace, elle ne se modifie jamais sur place : le calcul est gardé avec elle. */
+const ramps = new WeakMap<object, { c: Float64Array; first: number; last: number }>()
+function rampOf(c: Clip) {
+  const k = c.ramp!, key = isDraft(k) ? original(k)! : k; let r = ramps.get(key); const n = Math.max(c.dur, k.k[k.k.length - 1]?.t ?? 0) + 1
+  if (!r || r.c.length < n + 1) { const o = new Float64Array(n + 64); for (let f = 0; f < o.length - 1; f++) o[f + 1] = o[f] + Math.max(0, at(k as Anim, f + 0.5, 1)); r = { c: o, first: Math.max(0, at(k as Anim, -1e9, 1)), last: Math.max(0, at(k as Anim, 1e9, 1)) }; ramps.set(key, r) }
+  return r
+}
+/** Images de source (à la cadence du montage) entre le début du plan et l'image locale f, avant ou après lui compris. */
+function travelled(c: Clip, f: number) { const r = rampOf(c), n = r.c.length - 1; if (f <= 0) return f * r.first; if (f >= n) return r.c[n] + (f - n) * r.last; const i = Math.floor(f); return r.c[i] + (r.c[i + 1] - r.c[i]) * (f - i) }
+/** Vitesse du plan ; moyenne quand elle varie. */
+export const speedOf = (c: Clip) => c.ramp ? Math.max(1e-4, travelled(c, c.dur) / c.dur) : c.speed ?? 1
+/** Vitesse à une image du plan. */
+export const speedAt = (c: Clip, f: number) => c.ramp ? Math.max(0, at(c.ramp as Anim, f, 1)) : c.speed ?? 1
+/** Secondes de source entre le début du plan et l'image locale f, pour une vitesse positive. */
+export const advance = (tl: Pick<Timeline, 'fps'>, c: Clip, f: number) => (c.ramp ? travelled(c, f) : f * speedOf(c)) * tl.fps[1] / tl.fps[0]
+/** Image locale où passe l'instant source t : l'inverse d'`advance`. */
+export function frameOf(tl: Pick<Timeline, 'fps'>, c: Clip, t: number): number {
+  const d = (t - c.in) * tl.fps[0] / tl.fps[1]; if (!c.ramp) return d / (speedOf(c) || 1)
+  let lo = -c.dur, hi = c.dur * 2; for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (travelled(c, m) < d) lo = m; else hi = m } return hi
+}
+/** Plus grand nombre d'images tenant dans `sec` secondes de source. */
+export function framesFor(tl: Pick<Timeline, 'fps'>, c: Clip, sec: number): number { const d = sec * tl.fps[0] / tl.fps[1]; if (!c.ramp) return speedOf(c) ? d / Math.abs(speedOf(c)) : Infinity; const r = rampOf(c); if (r.last <= 1e-6 && travelled(c, r.c.length) <= d) return Infinity; let lo = 0, hi = 1; while (travelled(c, hi) <= d && hi < 1e8) hi *= 2; for (let i = 0; i < 50; i++) { const m = (lo + hi) / 2; if (travelled(c, m) <= d) lo = m; else hi = m } return lo }
 /** Instant source (s) affiché par un plan à l'image locale f. À l'envers, `in` reste le début du passage utilisé. */
 export function srcTime(tl: Timeline, c: Clip, f: number) {
-  const s = speedOf(c), d = toSec(tl, f)
+  if (c.ramp) return c.in + advance(tl, c, f); const s = speedOf(c), d = toSec(tl, f)
   return s >= 0 ? c.in + d * s : c.in + (toSec(tl, c.dur - 1) - d) * -s
 }
 export const srcSpan = (tl: Timeline, c: Clip) => toSec(tl, c.dur) * Math.abs(speedOf(c))
@@ -77,7 +98,7 @@ export function rankAt(cs: Clip[], f: number) { let lo = 0, hi = cs.length; whil
 export function laneBetween(tl: Timeline, track: string, from: number, to: number): Clip[] { const cs = lane(tl, track); let a = Math.max(0, rankAt(cs, from)); if (cs[a] && clipEnd(cs[a]) <= from) a++; const b = rankAt(cs, to - 1); return b < a ? NONE : cs.slice(a, b + 1) }
 export const active = (p: Project) => p.timelines[p.active]
 /** Plans du film dans l'ordre où ils se numérotent : « plan 12 » désigne le même pour la voix, l'agent et la timeline. */
-export function shots(tl: Timeline): Clip[] { const c = lanes(tl); return c.shots ??= tl.tracks.filter(t => t.kind === 'video').flatMap((t, i) => (c.byTrack.get(t.id) ?? NONE).filter(x => x.kind === 'media').map(x => [x, i] as const)).sort((a, b) => a[0].start - b[0].start || a[1] - b[1]).map(x => x[0]) }
+export function shots(tl: Timeline): Clip[] { const c = lanes(tl); return c.shots ??= tl.tracks.filter(t => t.kind === 'video').flatMap((t, i) => (c.byTrack.get(t.id) ?? NONE).filter(x => x.kind === 'media' || x.kind === 'nest').map(x => [x, i] as const)).sort((a, b) => a[0].start - b[0].start || a[1] - b[1]).map(x => x[0]) }
 export const shotNo = (tl: Timeline, id: string): number => { const c = lanes(tl); c.numbers ??= new Map(shots(tl).map((x, i) => [x.id, i + 1])); return c.numbers.get(id) ?? 0 }
 export const prevClip = (tl: Timeline, c: Clip) => Object.values(tl.clips).find(o => o.track === c.track && o.id !== c.id && clipEnd(o) === c.start)
 export const nextClip = (tl: Timeline, c: Clip) => Object.values(tl.clips).find(o => o.track === c.track && o.id !== c.id && o.start === clipEnd(c))

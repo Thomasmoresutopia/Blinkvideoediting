@@ -1,3 +1,4 @@
+import { mediaIn } from '../core/nest'
 import type { Draft } from '../core/script'
 // État de l'application. Le projet vit ici ; toute modification passe par `dispatch`, quel que soit son auteur.
 import { produce, setAutoFreeze } from 'immer'
@@ -78,7 +79,7 @@ export function updateMedia(id: string, x: Partial<Media>) {
   pendingUpd.set(id, { ...pendingUpd.get(id), ...x }); flush ??= setTimeout(() => { flush = undefined; const s = get(), l = [...pendingUpd].filter(([i]) => s.project.media[i]); if (!l.length) return; for (const [i] of l) pendingUpd.delete(i); resource(p => { for (const [i, u] of l) Object.assign(p.media[i], u) }); if (s.saved === s.project) set({ saved: get().project }) }, 120)
 }
 /** Dit à la préparation quels médias sont montés : eux seuls reçoivent le son complet et une copie fluide. */
-let usedKey = ''; const sayUsed = () => { const tl = tlOf(), ids = [...new Set(Object.values(tl.clips).filter(c => c.media).sort((a, b) => a.start - b.start).map(c => c.media!))], k = get().project.id + ids.join(); if (k !== usedKey) { usedKey = k; call('media.use', ids).catch(() => {}) } }
+let usedKey = ''; const sayUsed = () => { const tl = tlOf(), ids = [...new Set(Object.values(tl.clips).filter(c => c.media || c.nest).sort((a, b) => a.start - b.start).flatMap(c => c.media ? [c.media] : get().project.timelines[c.nest!] ? mediaIn(get().project, get().project.timelines[c.nest!]) : []))], k = get().project.id + ids.join(); if (k !== usedKey) { usedKey = k; call('media.use', ids).catch(() => {}) } }
 let useT: any; useStore.subscribe((s, o) => { if (tlOf(s).clips !== tlOf(o).clips) { clearTimeout(useT); useT = setTimeout(sayUsed, 300) } })
 const RT = ['path', 'proxy', 'pcm', 'peaks', 'strip', 'status', 'error', 'transcript', 'analysis', 'duration', 'rendered', 'remarks', 'hasAudio', 'hasAlpha', 'size', 'tc', 'codec', 'width', 'height', 'fps'] as const
 function carry(target: Project, dropped: Record<string, any>): Project {
@@ -106,7 +107,7 @@ export function current(s: UI = get()): Clip | undefined {
   const tl = tlOf(s), v = new Set(tl.tracks.filter(t => t.kind === 'video').map(t => t.id)), sel = s.selection.map(i => tl.clips[i]).filter(Boolean)
   const under = (c: Clip) => s.page !== 'composition' || s.playhead >= c.start && s.playhead < clipEnd(c) // la page Composition suit la tête de lecture
   const vis = sel.find(c => v.has(c.track) && under(c)) ?? (sel[0]?.link ? group(tl, sel[0]).find(c => v.has(c.track) && under(c)) : undefined); if (vis) return vis
-  for (const t of [...tl.tracks].reverse()) if (t.kind === 'video' && !t.mute) { const cs = lane(tl, t.id), c = cs[rankAt(cs, s.playhead)]; if (c && s.playhead < clipEnd(c) && c.kind === 'media' && c.on !== false) return c }
+  for (const t of [...tl.tracks].reverse()) if (t.kind === 'video' && !t.mute) { const cs = lane(tl, t.id), c = cs[rankAt(cs, s.playhead)]; if (c && s.playhead < clipEnd(c) && (c.kind === 'media' || c.kind === 'nest') && c.on !== false) return c }
 }
 export const gradeOf = (c?: Clip): Grade => c?.grade ?? { nodes: [] }
 

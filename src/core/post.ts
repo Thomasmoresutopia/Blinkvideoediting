@@ -1,7 +1,7 @@
 // Postproduction : son enregistré à part, plusieurs caméras. Les mêmes gestes servent à la voix, à l'interface et à l'agent.
 import type { Angle, Clip, Media, Multicam, Project, Role, Timeline, Track } from './types'
 import * as ops from './ops'
-import { clipEnd, clipsOn, duration, fpsOf, speedOf, srcSpan, toSec, uid } from './util'
+import { advance, clipEnd, clipsOn, duration, fpsOf, speedOf, srcSpan, toSec, uid } from './util'
 
 /** Passage du son enregistré à part qui répond à ce passage du rush, s'il le couvre. */
 export function soundFor(p: Project, m: Media, inn: number, span: number): { media: Media; in: number } | null {
@@ -16,7 +16,7 @@ export function applySync(p: Project, m: Media, before?: string): { done: number
     for (const x of ops.linked(tl, v)) {
       if (ops.getTrack(tl, x.track).kind !== 'audio' || x.media !== m.id && x.media !== before) continue
       // Une coupe en J ou en L a décalé le son : son début se lit par rapport à celui de l'image.
-      const inn = v.in + toSec(tl, x.start - v.start) * speedOf(v), q = m.sync && soundFor(p, m, inn, srcSpan(tl, x))
+      const inn = v.ramp ? v.in + advance(tl, v, x.start - v.start) : v.in + toSec(tl, x.start - v.start) * speedOf(v), q = m.sync && soundFor(p, m, inn, srcSpan(tl, x))
       if (q) { x.media = q.media.id; x.in = q.in; done++ } else { if (m.sync) short++; if (x.media !== m.id && m.hasAudio) { x.media = m.id; x.in = Math.max(0, inn) } }
     }
   }

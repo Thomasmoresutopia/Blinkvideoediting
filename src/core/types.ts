@@ -160,7 +160,12 @@ export interface AudioProps {
   comp?: number               // 0-1
   denoise?: number            // 0-1
   mute?: boolean
+  /** Traitements insérés sur le plan, dans l'ordre. */
+  fx?: AudioFx[]
 }
+export type AudioFxType = 'eq' | 'compresseur' | 'porte' | 'desesseur' | 'reverb' | 'echo' | 'saturation' | 'limiteur' | 'telephone' | 'choeur'
+/** Traitement du son. Les réglages absents prennent la valeur d'origine ; voir src/audio/fx.ts. */
+export interface AudioFx { id: string; type: AudioFxType; on: boolean; params: Record<string, any> }
 
 export type Blend = 'normal' | 'add' | 'screen' | 'multiply' | 'overlay' | 'softlight' | 'hardlight' | 'lighten' | 'darken' | 'difference' | 'color' | 'luminosity'
 
@@ -183,14 +188,19 @@ export interface Transition { type: string; dur: number; params?: Record<string,
 
 export interface Clip {
   id: string
-  kind: 'media' | 'title' | 'generator' | 'adjustment'
+  /** nest : un autre montage du projet, joué comme un seul plan. Son image et son son sont deux plans liés. */
+  kind: 'media' | 'title' | 'generator' | 'adjustment' | 'nest'
   name: string
   media?: string
+  /** Timeline montrée par un sous-montage. */
+  nest?: string
   track: string
   start: number      // image de timeline
   dur: number        // images
   in: number         // secondes dans la source
   speed?: number     // 1 = normal, négatif = à l'envers, 0 = image figée
+  /** Vitesse variable : 1 = normale, t en images depuis le début du plan. Remplace `speed`. */
+  ramp?: { k: Key<number>[] }
   on?: boolean
   link?: string
   tf?: Transform
@@ -199,6 +209,10 @@ export interface Clip {
   graph?: Graph
   fx?: Effect[]
   grade?: Grade
+  /** Groupe d'étalonnage : ses nœuds s'ajoutent avant et après ceux du plan. */
+  group?: string
+  /** Étalonnages de rechange gardés avec le plan. */
+  versions?: { name: string; grade: Grade }[]
   mask?: Mask
   audio?: AudioProps
   title?: TitleProps
@@ -211,7 +225,10 @@ export interface Clip {
   cam?: string
 }
 
-export interface Track { id: string; name: string; kind: 'video' | 'audio'; mute?: boolean; solo?: boolean; lock?: boolean; gain?: number; pan?: number; duck?: number; /** Ce que porte la piste : décide des pistes séparées à la livraison. */ role?: Role }
+export interface Track { id: string; name: string; kind: 'video' | 'audio'; mute?: boolean; solo?: boolean; lock?: boolean; /** dB, ou courbe d'automation en images de timeline. */ gain?: Anim; pan?: Anim; fx?: AudioFx[]; /** Bus de destination ; sans lui, la sortie générale. */ bus?: string; /** Départs vers des bus, en dB. */ sends?: { bus: string; gain: number }[]; duck?: number; /** Ce que porte la piste : décide des pistes séparées à la livraison. */ role?: Role }
+/** Bus de mixage : reçoit des pistes et des départs, et va à la sortie générale. */
+export interface Bus { id: string; name: string; gain?: Anim; pan?: Anim; mute?: boolean; fx?: AudioFx[] }
+export interface GradeGroup { id: string; name: string; before?: Grade; after?: Grade }
 export type Role = 'dialogue' | 'musique' | 'effets' | 'ambiance'
 export interface Marker { id: string; t: number; dur?: number; text: string; color?: string; by?: 'user' | 'agent' }
 
@@ -227,6 +244,10 @@ export interface Timeline {
   markers: Marker[]
   grade?: Grade
   loudness?: number
+  buses?: Bus[]
+  /** Sortie générale du mixage. */
+  master?: { gain?: Anim; fx?: AudioFx[] }
+  groups?: GradeGroup[]
 }
 
 export interface Matte { id: string; media: string; label: string; kind: 'object' | 'depth'; path: string; from: number; to: number; fps: number; width: number; height: number }

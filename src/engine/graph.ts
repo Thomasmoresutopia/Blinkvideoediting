@@ -34,7 +34,7 @@ export function quad(a: number[], b: number[], c: number[], d: number[]): number
 }
 
 interface Step { deps: Step[]; needs?: Need[]; /** Ce dont dépend le résultat, en plus des entrées. null : jamais relu d'une image à l'autre. */ sig: string | null; run: (t: Tex[]) => Tex | undefined; key?: number | null; uses: number; tex?: Tex; hit?: boolean }
-export interface Ctx { p: Project; tl: Timeline; c: Clip; w: number; h: number; frames?: Map<string, Frame>; /** Image du plan à l'image f de la timeline. */ plan: (f: number) => Tex | undefined; planNeed: (f: number) => Need | undefined; below?: Tex }
+export interface Ctx { p: Project; tl: Timeline; c: Clip; w: number; h: number; frames?: Map<string, Frame>; /** Image du plan à l'image f de la timeline. */ plan: (f: number) => Tex | undefined; /** Images d'un sous-montage. */ planNeeds: (f: number) => Need[]; planNeed: (f: number) => Need | undefined; below?: Tex }
 
 /** Résultats gardés d'une image à l'autre, et numéros des signatures. */
 export class Memo {
@@ -88,7 +88,7 @@ export class GraphRun {
     let s: Step
     switch (d.op) {
       case 'note': return this.blank
-      case 'plan': { const nd = this.x.planNeed(f); s = { deps: [], needs: nd ? [nd] : [], sig: this.planSig(f, nd), run: () => this.x.plan(f), uses: 0 }; return s }
+      case 'plan': { const nd = this.x.planNeed(f); s = { deps: [], needs: nd ? [nd] : this.x.planNeeds(f), sig: this.planSig(f, nd), run: () => this.x.plan(f), uses: 0 }; return s }
       case 'below': return { deps: [], sig: null, uses: 0, run: () => this.below(f) }
       case 'text': { const px = this.x.h / 1080, t = { text: String(v('text')), size: v('size'), weight: v('weight'), color: v('color'), tracking: v('tracking'), x: v('pos')[0], y: v('pos')[1] }; return { deps: [], sig: 'text' + JSON.stringify([t, px, this.x.w]), uses: 0, run: () => this.R.title(tl, c, t, this.x.w, this.x.h, lf) } }
       case 'matte': return this.matte(String(v('matte') ?? ''), f)
@@ -179,7 +179,7 @@ export class GraphRun {
   /** Une même image lue par plusieurs nœuds n'est décodée qu'une fois. */
   private once(k: string, mk: () => Step) { let s = this.memo.get(k); if (!s) this.memo.set(k, s = mk()); return s }
   private frameSig(key: string, o: unknown[]) { if (!this.x.frames) return key; const fr = this.x.frames.get(key); return fr && !fr.stand ? JSON.stringify([key, fr.w, fr.h, ...o]) : null }
-  private planSig(f: number, nd?: Need) { const { c, p } = this.x; if (c.kind === 'adjustment') return null; if (c.kind === 'media') { const m = p.media[c.media!]; return nd && m ? this.frameSig(nd.key, [m.path, m.space, m.rotation, this.x.w, this.x.h]) : null } return JSON.stringify([c.title, c.gen, f - c.start, c.dur, this.x.w, this.x.h]) }
+  private planSig(f: number, nd?: Need) { const { c, p } = this.x; if (c.kind === 'adjustment' || c.kind === 'nest') return null; if (c.kind === 'media') { const m = p.media[c.media!]; return nd && m ? this.frameSig(nd.key, [m.path, m.space, m.rotation, this.x.w, this.x.h]) : null } return JSON.stringify([c.title, c.gen, f - c.start, c.dur, this.x.w, this.x.h]) }
   private below(f: number): Tex | undefined {
     const { p, tl, c, below } = this.x; return below && this.warpFrom(below, this.R.matrix(p, tl, c, f))
   }

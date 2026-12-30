@@ -1,8 +1,10 @@
 // Lecture : décodage matériel, rendu par le même moteur que l'export, horloge calée sur le son.
 import { ALL_FORMATS, Input, UrlSource, VideoSampleSink, type VideoSample } from 'mediabunny'
-import { audible, clipStrip, duckCurve, pcmSpec, pcmTime, RATE, trackBus, type Strip } from '../audio/graph'
+import { audible, clipStrip, desk, duckCurve, nestKey, nestMix, pcmSpec, pcmTime, RATE, soundOf, type Desk, type Strip } from '../audio/graph'
+import { audioReady } from '../audio/fx'
 import type { Clip, Media, Project, Timeline } from '../core/types'
 import { active, clipEnd, fpsOf, lane, lastFrame as duration, rankAt, toSec } from '../core/util'
+import { allGrades } from '../core/grades'
 import { parseCube, type Lut } from '../engine/curves'
 import type { Tex } from '../engine/gl'
 import { Renderer, type Frame, type Need, type RenderOpts } from '../engine/renderer'
@@ -43,7 +45,7 @@ class Stream {
 interface Slot { tex: WebGLTexture; w: number; h: number; stacked?: boolean; bytes: number; used: number }
 
 const LUTS = new Map<string, Lut | null>()
-export async function needLuts(p: Project) { const paths = new Set<string>(); for (const t of Object.values(p.timelines)) for (const g of [t.grade, ...Object.values(t.clips).map(c => c.grade)]) for (const n of g?.nodes ?? []) if (n.lut) paths.add(n.lut.path); for (const l of p.looks) for (const n of l.grade.nodes) if (n.lut) paths.add(n.lut.path); for (const f of paths) if (!LUTS.has(f)) { LUTS.set(f, null); try { LUTS.set(f, parseCube(await call('lut.read', f))) } catch (e: any) { toast(`LUT : ${e.message}`, true) } } return paths }
+export async function needLuts(p: Project) { const paths = new Set<string>(); for (const t of Object.values(p.timelines)) for (const g of allGrades(t)) for (const n of g?.nodes ?? []) if (n.lut) paths.add(n.lut.path); for (const l of p.looks) for (const n of l.grade.nodes) if (n.lut) paths.add(n.lut.path); for (const f of paths) if (!LUTS.has(f)) { LUTS.set(f, null); try { LUTS.set(f, parseCube(await call('lut.read', f))) } catch (e: any) { toast(`LUT : ${e.message}`, true) } } return paths }
 
 /** Seule la préparation des rushes a avancé : ni le montage ni les réglages d'image n'ont bougé. */
 const sameFilm = (a: Project, b: Project) => a.timelines === b.timelines && a.active === b.active && a.mattes === b.mattes && a.trackers === b.trackers && a.shaders === b.shaders && a.looks === b.looks && Object.keys(b.media).every(k => { const x = a.media[k], y = b.media[k]; return x === y || x && x.space === y.space && x.duration === y.duration && x.path === y.path })
@@ -156,29 +158,37 @@ export class Player {
 
 /** Son de la timeline, programmé par blocs depuis le PCM préparé. */
 class Sound {
-  ctx = new AudioContext({ sampleRate: RATE, latencyHint: 'interactive' }); private master = this.ctx.createGain(); private an = [this.ctx.createAnalyser(), this.ctx.createAnalyser()]; private buses = new Map<string, ReturnType<typeof trackBus> & { an: AnalyserNode }>(); private strips = new Map<string, { s: Strip; next: number; c: Clip; busy: boolean }>(); private srcs = new Set<AudioBufferSourceNode>(); private t0 = 0; private f0 = 0; private on = false; private timer: any; private gen = 0
+  ctx = new AudioContext({ sampleRate: RATE, latencyHint: 'interactive' }); private master = this.ctx.createGain(); private an = [this.ctx.createAnalyser(), this.ctx.createAnalyser()]; private desk?: Desk; private buses = new Map<string, { input: AudioNode; an: AnalyserNode }>(); private strips = new Map<string, { s: Strip; next: number; c: Clip; busy: boolean }>(); private srcs = new Set<AudioBufferSourceNode>(); private t0 = 0; private f0 = 0; private on = false; private timer: any; private gen = 0
   private files = new Map<string, Promise<string>>(); peaks = new Map<string, Uint8Array>()
-  constructor() { const sp = this.ctx.createChannelSplitter(2); this.master.connect(this.ctx.destination); this.master.connect(sp); this.an.forEach((a, i) => { a.fftSize = 2048; sp.connect(a, i) }) }
+  constructor() { const sp = this.ctx.createChannelSplitter(2); this.master.connect(this.ctx.destination); this.master.connect(sp); this.an.forEach((a, i) => { a.fftSize = 2048; sp.connect(a, i) }); audioReady(this.ctx).then(() => { this.armed = true }, () => {}) }
   frame(tl: Timeline) { const lat = this.ctx.outputLatency || 0; return Math.max(this.f0, Math.floor(this.f0 + (this.ctx.currentTime - lat - this.t0) * fpsOf(tl) + 1e-3)) }
-  start(f: number) { this.halt(); this.on = true; const g = ++this.gen; this.ctx.resume(); this.f0 = f; this.t0 = this.ctx.currentTime + 0.12; const p = get().project, tl = active(p)
-    for (const t of tl.tracks) if (t.kind === 'audio') { const b = trackBus(this.ctx, this.master, t), an = this.ctx.createAnalyser(); an.fftSize = 1024; b.input.connect(an); const s = duckCurve(p, tl, t, this.peaks, f); if (s) { if (s.length > 1) b.duck.setValueCurveAtTime(s, this.t0, (s.length - 1) / fpsOf(tl)) } this.buses.set(t.id, { ...b, an }) }
+  /** La dynamique se charge une fois par contexte ; ensuite le son part sans attendre. */ private armed = false
+  start(f: number) { this.halt(); this.on = true; const g = ++this.gen; this.ctx.resume(); if (!this.armed) { this.f0 = f; this.t0 = this.ctx.currentTime + 1e6; audioReady(this.ctx).then(() => { this.armed = true; if (this.on && g === this.gen) this.start(get().playhead) }, e => { this.armed = true; console.error('son', e) }); return } this.f0 = f; this.t0 = this.ctx.currentTime + 0.12; const p = get().project, tl = active(p)
+    const D = this.desk = desk(this.ctx, this.master, tl, f, this.t0), meter = (id: string, input: AudioNode, from: AudioNode) => { const an = this.ctx.createAnalyser(); an.fftSize = 1024; from.connect(an); this.buses.set(id, { input, an }) }
+    for (const t of tl.tracks) if (t.kind === 'audio') { const b = D.tracks.get(t.id)!, s = duckCurve(p, tl, t, this.peaks, f); if (s) { if (s.length > 1) b.duck.setValueCurveAtTime(s, this.t0, (s.length - 1) / fpsOf(tl)) } meter(t.id, b.input, b.out) }
+    D.buses.forEach((o, id) => meter(id, o, o)); void this.nests(p, tl).then(n => { if (n && tl.tracks.some(t => t.duck) && g === this.gen && this.on) this.restart() })
     const go = () => { if (this.on && g === this.gen) { this.fill(p, tl, g); this.timer = setTimeout(go, 200) } }; go() }
   private re: any; restart() { clearTimeout(this.re); this.re = setTimeout(() => { if (this.on) this.start(this.frame(active(get().project))) }, 90) }
-  private halt() { clearTimeout(this.timer); for (const s of this.srcs) try { s.stop() } catch { /* pas commencé */ } this.srcs.clear(); this.strips.forEach(x => x.s.dispose()); this.strips.clear(); this.buses.forEach(b => b.dispose()); this.buses.clear() }
+  private halt() { clearTimeout(this.timer); for (const s of this.srcs) try { s.stop() } catch { /* pas commencé */ } this.srcs.clear(); this.strips.forEach(x => x.s.dispose()); this.strips.clear(); this.desk?.dispose(); this.desk = undefined; this.buses.forEach(b => b.an.disconnect()); this.buses.clear() }
   stop() { this.on = false; this.gen++; this.halt() }
   private mute = false; /** Film muet pendant une prise de voix sans casque. */ quiet(on: boolean) { this.mute = on; this.duck(false) }
   /** Instant de l'horloge sonore où passe une image. */ when(f: number) { return this.t0 + (f - this.f0) / fpsOf(active(get().project)) }
   duck(on: boolean) { this.master.gain.setTargetAtTime(this.mute ? 0 : on ? 0.12 : 1, this.ctx.currentTime, 0.05) }
-  file(p: Project, c: Clip): Promise<string> | undefined { const s = pcmSpec(p, c); if (!s.media.hasAudio) return; if (s.speed === 1 && !s.denoise && s.media.pcm) return Promise.resolve(s.media.pcm); const k = s.key; let f = this.files.get(k); if (!f) { this.files.set(k, f = call<string>('audio.prepare', s.media, s.speed, s.denoise)); f.catch(() => this.files.delete(k)) } return f }
-  async read(p: Project, c: Clip, at: number, n: number): Promise<Float32Array> { const f = await this.file(p, c); if (!f) return new Float32Array(0); const r = await fetch(url(f), { headers: { range: `bytes=${at * 8}-${(at + n) * 8 - 1}` } }); if (!r.ok) return new Float32Array(0); const b = await r.arrayBuffer(); return new Float32Array(b, 0, Math.floor(b.byteLength / 8) * 2) }
+  /** Sous-montages déjà mixés, par clé. */ private mixes = new Map<string, Promise<string>>()
+  /** Son d'un sous-montage : repris du disque, sinon mixé une fois pour toutes. */
+  nest(p: Project, id: string): Promise<string> { const k = nestKey(p, id); let m = this.mixes.get(k); if (!m) { this.mixes.set(k, m = (async () => { const old = await call<{ path: string; peaks: Uint8Array } | null>('audio.nest', k); if (old) { this.peaks.set('nest:' + id, old.peaks); return old.path } const sub = p.timelines[id]; await this.nests(p, sub); const pk = await nestMix(p, id, (c, _, at, n) => this.read(p, c, at, n, sub), this.peaks, (b, at) => call('audio.nest.write', k, at, new Uint8Array(b.buffer))); this.peaks.set('nest:' + id, pk); return call<string>('audio.nest.write', k, 0, undefined, pk) })()); m.catch(() => this.mixes.delete(k)) } return m }
+  /** Prépare d'avance les sous-montages qu'on va entendre. */
+  async nests(p: Project, tl: Timeline) { let fresh = false; for (const c of audible(tl)) if (c.nest) { const had = this.peaks.get('nest:' + c.nest); await this.nest(p, c.nest).catch(() => {}); if (this.peaks.get('nest:' + c.nest) !== had) fresh = true } return fresh }
+  file(p: Project, c: Clip, tl: Timeline = active(p)): Promise<string> | undefined { if (!soundOf(p, c)) return; const s = pcmSpec(p, c, tl); if (!s.media.hasAudio) return; if (c.nest) { let f = this.files.get(s.key); if (!f) { this.files.set(s.key, f = this.nest(p, c.nest).then(path => s.speed === 1 && !s.denoise && !s.warp ? path : call<string>('audio.prepare', { ...s.media, path }, s.speed, s.denoise, s.warp))); f.catch(() => this.files.delete(s.key)) } return f } if (s.speed === 1 && !s.denoise && !s.warp && s.media.pcm) return Promise.resolve(s.media.pcm); const k = s.key; let f = this.files.get(k); if (!f) { this.files.set(k, f = call<string>('audio.prepare', s.media, s.speed, s.denoise, s.warp)); f.catch(() => this.files.delete(k)) } return f }
+  async read(p: Project, c: Clip, at: number, n: number, tl?: Timeline): Promise<Float32Array> { const f = await this.file(p, c, tl); if (!f) return new Float32Array(0); const r = await fetch(url(f), { headers: { range: `bytes=${at * 8}-${(at + n) * 8 - 1}` } }); if (!r.ok) return new Float32Array(0); const b = await r.arrayBuffer(); return new Float32Array(b, 0, Math.floor(b.byteLength / 8) * 2) }
   private fill(p: Project, tl: Timeline, g: number) {
     const now = this.f0 + (this.ctx.currentTime - this.t0) * fpsOf(tl), hor = now + fpsOf(tl) * 3
     for (const c of audible(tl)) {
       if (clipEnd(c) <= now || c.start >= hor) continue; let x = this.strips.get(c.id)
       if (!x) { const st = Math.max(c.start, this.f0), bus = this.buses.get(c.track); if (!bus) continue; x = { s: clipStrip(this.ctx, bus.input, tl, c, st - c.start, this.t0 + (st - this.f0) / fpsOf(tl)), next: st, c, busy: false }; this.strips.set(c.id, x) }
-      if (x.busy || x.next >= clipEnd(c) || x.next >= hor) continue; const a = x.next, b = Math.min(clipEnd(c), a + Math.ceil(fpsOf(tl) * 2)), m = p.media[c.media!], y = x; y.busy = true; y.next = b
+      if (x.busy || x.next >= clipEnd(c) || x.next >= hor) continue; const a = x.next, b = Math.min(clipEnd(c), a + Math.ceil(fpsOf(tl) * 2)), m = soundOf(p, c)!, y = x; y.busy = true; y.next = b
       const s0 = Math.max(0, Math.round(pcmTime(tl, c, m, a - c.start) * RATE)), n = Math.round(toSec(tl, b - a) * RATE)
-      this.read(p, c, s0, n).then(d => { y.busy = false; if (g !== this.gen || !d.length) return; const nf = d.length / 2, buf = this.ctx.createBuffer(2, nf, RATE), L = buf.getChannelData(0), R = buf.getChannelData(1); for (let i = 0; i < nf; i++) { L[i] = d[i * 2]; R[i] = d[i * 2 + 1] } const q = this.ctx.createBufferSource(); q.buffer = buf; q.connect(y.s.input); const at = this.t0 + (a - this.f0) / fpsOf(tl), late = this.ctx.currentTime - at; if (late < nf / RATE) { q.start(Math.max(at, this.ctx.currentTime), Math.max(0, late)); this.srcs.add(q); q.onended = () => this.srcs.delete(q) } }, () => { y.busy = false })
+      this.read(p, c, s0, n, tl).then(d => { y.busy = false; if (g !== this.gen || !d.length) return; const nf = d.length / 2, buf = this.ctx.createBuffer(2, nf, RATE), L = buf.getChannelData(0), R = buf.getChannelData(1); for (let i = 0; i < nf; i++) { L[i] = d[i * 2]; R[i] = d[i * 2 + 1] } const q = this.ctx.createBufferSource(); q.buffer = buf; q.connect(y.s.input); const at = this.t0 + (a - this.f0) / fpsOf(tl), late = this.ctx.currentTime - at; if (late < nf / RATE) { q.start(Math.max(at, this.ctx.currentTime), Math.max(0, late)); this.srcs.add(q); q.onended = () => this.srcs.delete(q) } }, () => { y.busy = false })
     }
   }
   private buf = new Float32Array(2048)

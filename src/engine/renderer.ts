@@ -1,6 +1,7 @@
 // Compositeur : le même code sert à la visionneuse, aux regards de l'agent et à l'export.
 import type { Anim, Clip, Effect, GradeNode, Mask, Media, ParamDef, Project, Shape, Timeline, TitleProps, Tracker, Transition, OutputSpace } from '../core/types'
-import { app3, at, clipEnd, fpsOf, inv3, isAnim, lane, maxOf, mul3, rankAt, rgb, speedOf, srcTime, toSec } from '../core/util'
+import { fullGrade } from '../core/grades'
+import { app3, at, clipEnd, fpsOf, inv3, isAnim, lane, lastFrame, maxOf, mul3, rankAt, rgb, speedOf, srcTime, toSec } from '../core/util'
 import { gamutMatrix, OUTPUTS, rgbToXyz, SPACES, whiteBalance } from './color'
 import { curveFn, warpField, ZONES, type Lut } from './curves'
 import { effectDef, type EffectDef } from './effects'
@@ -76,6 +77,15 @@ export class Renderer {
     const m = p.media[c.media!], t = srcTime(tl, c, f - c.start)
     return Math.min(Math.max(0, t), Math.max(0, m.duration - 0.5 / (m.fps || 25)))
   }
+  /** Sous-montage et image qu'il montre à cet instant. Il prend la sortie du montage qui le contient : une seule mise en image, à la fin. */
+  private inside(p: Project, tl: Timeline, c: Clip, f: number): { tl: Timeline; f: number } | undefined {
+    const n = c.nest ? p.timelines[c.nest] : undefined; if (!n || this.depth > 8) return; const last = lastFrame(n) - 1; if (last < 0) return
+    let t = this.inner.get(n); if (!t || t.output !== tl.output || t.peak !== tl.peak) this.inner.set(n, t = { ...n, output: tl.output, peak: tl.peak })
+    return { tl: t, f: Math.min(last, Math.max(0, Math.floor(srcTime(tl, c, f - c.start) * fpsOf(n) + 1e-3))) }
+  }
+  private inner = new WeakMap<Timeline, Timeline>()
+  /** Étage du rendu : 0 pour le montage lui-même. */ private depth = 0
+  private deeper<T>(f: () => T): T { this.depth++; try { return f() } finally { this.depth-- } }
   /** Plan qui cache entièrement ce qui se trouve dessous : opaque, sans effet ni masque, et couvrant tout le cadre. */
   private covers(p: Project, tl: Timeline, c: Clip, f: number) {
     const m = c.media ? p.media[c.media] : undefined, x = c.tf
@@ -89,11 +99,11 @@ export class Renderer {
   }
   needs(p: Project, tl: Timeline, f: number, o: RenderOpts = {}): Need[] {
     const out = new Map<string, Need>()
-    const media = (c: Clip) => { const m = c.media && p.media[c.media]; if (!m || m.kind === 'audio') return; const t = m.kind === 'image' ? 0 : this.srcT(p, tl, c, f); const key = needKey('media', m.id, t, m.fps || 25); out.set(key, { key, kind: 'media', id: m.id, t }) }
+    const media = (c: Clip) => { if (c.nest) { const s = this.inside(p, tl, c, f); if (s) for (const n of this.deeper(() => this.needs(p, s.tl, s.f))) out.set(n.key, n); return } const m = c.media && p.media[c.media]; if (!m || m.kind === 'audio') return; const t = m.kind === 'image' ? 0 : this.srcT(p, tl, c, f); const key = needKey('media', m.id, t, m.fps || 25); out.set(key, { key, kind: 'media', id: m.id, t }) }
     const matte = (id: string | undefined, t: number) => { const x = id && p.mattes[id]; if (!x) return; const u = Math.min(Math.max(t, x.from), x.to - 0.5 / x.fps) - x.from; const key = needKey('matte', x.id, u, x.fps); out.set(key, { key, kind: 'matte', id: x.id, t: u }) }
     const extras = (c: Clip) => {
       if (this.graphed(c)) for (const n of new GraphRun(this, { ...this.graphCtx(p, tl, c), w: tl.width, h: tl.height }, c.graph!).needs(f, o.node?.clip === c.id ? o.node.id : undefined)) out.set(n.key, n)
-      const masks = [c.mask, ...(c.fx ?? []).filter(e => e.on).map(e => e.mask), ...(c.grade?.nodes ?? []).filter(n => n.on).map(n => n.mask)]
+      const masks = [c.mask, ...(c.fx ?? []).filter(e => e.on).map(e => e.mask), ...(fullGrade(tl, c)?.nodes ?? []).filter(n => n.on).map(n => n.mask)]
       for (const mk of masks) if (mk?.matte) { const x = p.mattes[mk.matte], r = x && this.ref(p, tl, c, f, x.media); if (r) matte(mk.matte, r.t) }
       if ((c.fx ?? []).some(e => e.on && effectDef(e.type)?.needs?.includes('depth'))) { const r = this.depthOf(p, tl, c, f); if (r) matte(r.id, r.t) }
     }
@@ -113,7 +123,7 @@ export class Renderer {
 
   // ——— Géométrie
   private fitSize(p: Project, tl: Timeline, c: Clip): [number, number] {
-    const m = c.media ? p.media[c.media] : undefined
+    const m: Pick<Media, 'width' | 'height' | 'rotation'> | undefined = c.media ? p.media[c.media] : c.nest ? p.timelines[c.nest] as any : undefined
     if (!m || !m.width) return [1, 1]
     const rot = (m.rotation ?? 0) % 180 !== 0, a = (rot ? m.height / m.width : m.width / m.height), b = tl.width / tl.height, fit = c.tf?.fit ?? 'fit'
     if (fit === 'stretch') return [1, 1]
@@ -122,7 +132,7 @@ export class Renderer {
   }
   /** Taille à laquelle un plan est montré au plus grand, rapportée à celle de sa source. Un suivi ou un effet peut l'agrandir sans prévenir : la source reste alors entière. */
   shown(p: Project, tl: Timeline, c: Clip): number {
-    const m = c.media ? p.media[c.media] : undefined, x = c.tf; if (!m?.width || c.follow || c.fx?.length || c.graph?.nodes.length || c.mask || c.grade?.nodes.some(n => n.mask)) return 1
+    const m: { width: number; height: number } | undefined = c.media ? p.media[c.media] : c.nest ? p.timelines[c.nest] : undefined, x = c.tf; if (!m?.width || c.follow || c.fx?.length || c.graph?.nodes.length || c.mask || fullGrade(tl, c)?.nodes.some(n => n.mask)) return 1
     const [fw, fh] = this.fitSize(p, tl, c), s = maxOf(x?.scale, 1); return Math.max(fw * tl.width * s * maxOf(x?.sx, 1) / m.width, fh * tl.height * s * maxOf(x?.sy, 1) / m.height)
   }
   /** Coordonnées normalisées du plan → coordonnées normalisées de sortie. */
@@ -336,8 +346,8 @@ export class Renderer {
   }
   /** Le plan passe par un graphe de composition. */
   private graphed(c: Clip) { return !!c.graph && c.graph.on !== false && c.graph.nodes.length > 0 }
-  private graphCtx(p: Project, tl: Timeline, c: Clip): Pick<Ctx, 'p' | 'tl' | 'c' | 'plan' | 'planNeed'> {
-    return { p, tl, c, plan: () => undefined, planNeed: f => { const m = c.kind === 'media' ? p.media[c.media!] : undefined; if (!m || m.kind === 'audio') return; const t = m.kind === 'image' ? 0 : this.srcT(p, tl, c, f); return { key: needKey('media', m.id, t, m.fps || 25), kind: 'media', id: m.id, t } } }
+  private graphCtx(p: Project, tl: Timeline, c: Clip): Pick<Ctx, 'p' | 'tl' | 'c' | 'plan' | 'planNeed' | 'planNeeds'> {
+    return { p, tl, c, plan: () => undefined, planNeeds: f => { const s = c.nest && this.inside(p, tl, c, f); return s ? this.deeper(() => this.needs(p, s.tl, s.f)) : [] }, planNeed: f => { const m = c.kind === 'media' ? p.media[c.media!] : undefined; if (!m || m.kind === 'audio') return; const t = m.kind === 'image' ? 0 : this.srcT(p, tl, c, f); return { key: needKey('media', m.id, t, m.fps || 25), kind: 'media', id: m.id, t } } }
   }
   /** Taille de décodage d'un média montré sur `width` pixels de large. */
   private decoded(m: Media, fr: Frame, width: number) {
@@ -358,6 +368,10 @@ export class Renderer {
       const frameAt = (q: number) => frames.get(needKey('media', m.id, m.kind === 'image' ? 0 : this.srcT(p, tl, c, q), m.fps || 25)), fr = frameAt(f); if (!fr) return
       const width = this.fitSize(p, tl, c)[0] * W * maxOf(c.tf?.scale, 1) * Math.max(maxOf(c.tf?.sx, 1), maxOf(c.tf?.sy, 1)) * (gr ? zoomOf(c.graph!) : 1)
       ;({ w, h } = this.decoded(m, fr, width)); space = m.space; scene = SPACES[m.space].scene; base = q => { const x = frameAt(q); return x && this.decode(m, x, width) }
+    } else if (c.kind === 'nest') {
+      const n = p.timelines[c.nest!]; if (!n || !this.inside(p, tl, c, f)) return
+      const width = this.fitSize(p, tl, c)[0] * W * maxOf(c.tf?.scale, 1) * Math.max(maxOf(c.tf?.sx, 1), maxOf(c.tf?.sy, 1)) * (gr ? zoomOf(c.graph!) : 1), z = Math.min(1, Math.max(0.05, width / n.width)); w = Math.round(n.width * z); h = Math.round(n.height * z)
+      base = q => { const s = this.inside(p, tl, c, q); return s && this.deeper(() => this.render(p, s.tl, s.f, frames, { scale: z, raw: o.raw })) }
     } else if (c.kind === 'title') base = q => this.title(tl, c, c.title!, W, H, q - c.start)
     else if (c.kind === 'generator') base = q => { const z = g.clear(g.tex(W, H)), r = this.effect(p, tl, c, { type: c.gen!.type, params: c.gen!.params }, z, q, frames); if (r !== z) g.free(z); return r }
     else base = () => g.use(SH.MIX_MASK).s('uA', below).s('uB', below).f('uK', 1).i('uHas', 0).draw(g.tex(W, H))
@@ -367,8 +381,9 @@ export class Renderer {
     const fx = o.noFx || o.raw ? [] : (c.fx ?? []).filter(e => e.on), stage = (e: Effect) => this.def(p, e.type)?.stage ?? 'post'
     for (const e of fx) if (stage(e) === 'pre') step(this.effect(p, tl, c, e, src, f, frames))
     let display = false
-    if (c.grade && !o.noGrade && !o.raw) { const r = this.grade(p, tl, c, c.grade.nodes, src, f, scene === 1, space, frames); display = r.display; step(r.tex) }
-    const hdr = OUTPUTS[tl.output].hdr, peak = hdr ? (tl.peak ?? 1000) / 203 : 1, roll = c.grade?.rolloff ?? 0
+    const gd = fullGrade(tl, c)
+    if (gd && !o.noGrade && !o.raw) { const r = this.grade(p, tl, c, gd.nodes, src, f, scene === 1, space, frames); display = r.display; step(r.tex) }
+    const hdr = OUTPUTS[tl.output].hdr, peak = hdr ? (tl.peak ?? 1000) / 203 : 1, roll = gd?.rolloff ?? 0
     const mode = display ? 0 : scene === 1 ? 1 : scene === 2 ? 2 : roll > 0 ? 2 : 0
     if (mode && !o.raw) step(this.display(src, mode, peak, mode === 1 ? 16 : scene === 2 ? 4.93 : 1 + roll * 4))
     for (const e of fx) if (stage(e) !== 'pre') step(this.effect(p, tl, c, e, src, f, frames))
@@ -402,7 +417,7 @@ export class Renderer {
 
   render(p: Project, tl: Timeline, f: number, frames: Map<string, Frame>, o: RenderOpts = {}): Tex {
     const g = this.gl, W = Math.round(tl.width * (o.scale ?? 1)), H = Math.round(tl.height * (o.scale ?? 1))
-    let acc = g.clear(g.tex(W, H)), blank = true; this.memo.trim(); this.tap = o.tap
+    let acc = g.clear(g.tex(W, H)), blank = true; if (!this.depth) { this.memo.trim(); this.tap = o.tap }
     const alone = o.node && tl.clips[o.node.clip], solo = !!alone && !usesBelow(alone.graph ?? { nodes: [] }) && alone.kind !== 'adjustment'
     const blend = (l: Tex, mode: string) => { if (blank && mode === 'normal') { g.free(acc); acc = l; blank = false; return } blank = false; const n = g.tex(W, H); g.use(SH.BLEND).s('uA', acc).s('uB', l).i('uMode', Math.max(0, BLENDS.indexOf(mode))).draw(n); g.free(acc, l); acc = n }
     for (const t of tl.tracks.slice(this.floor(p, tl, f, o))) {
