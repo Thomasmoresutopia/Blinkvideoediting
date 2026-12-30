@@ -1,6 +1,7 @@
 import { ScriptDialog } from './Script'
 import { useEffect, useState } from 'react'
 import { detectAgents, startAgent } from '../agent/session'
+import { copiesOf, kept, reopen, type Copy } from '../app/backup'
 import { call } from '../app/native'
 import { attempt, get, load, set, toast, useStore } from '../app/store'
 import { handsFree } from '../voice/mic'
@@ -8,7 +9,7 @@ import { hush, say } from '../voice/speech'
 import { Dialog, Select, Slide, Toggle } from './kit'
 import { VersionsDlg } from './Motion'
 const save = (x: any) => attempt(async () => set({ settings: await call('settings.set', x) }))
-export function Dialogs() { const d = useStore(s => s.dialog); return d === 'script' ? <ScriptDialog /> : d === 'agent' ? <AgentDlg /> : d === 'settings' ? <SettingsDlg /> : d === 'versions' ? <VersionsDlg close={close} /> : d === 'recover' ? <Recover /> : null }
+export function Dialogs() { const d = useStore(s => s.dialog); return d === 'script' ? <ScriptDialog /> : d === 'agent' ? <AgentDlg /> : d === 'settings' ? <SettingsDlg /> : d === 'versions' ? <VersionsDlg close={close} /> : d === 'copies' ? <Copies /> : d === 'recover' ? <Recover /> : null }
 const close = () => set({ dialog: null })
 function AgentDlg() {
   const a = useStore(s => s.agent), st = useStore(s => s.settings), [cmd, setCmd] = useState(st.customAgent ?? ''), [ext, setExt] = useState<any>(null); useEffect(() => { detectAgents() }, []); const found = a.list.filter(x => x.path), rest = a.list.filter(x => !x.path)
@@ -28,3 +29,13 @@ function SettingsDlg() {
     <h3>À propos</h3><p>Contrechamp {get().boot?.version} est un logiciel libre, sous licence GNU GPL version 3 ou ultérieure : vous pouvez l’utiliser, l’étudier, le modifier et le partager. Il est fourni sans garantie. Vos films vous appartiennent.</p><div className="rowf"><button type="button" className="btn" onClick={() => void call('open.url', 'https://github.com/Thomasmoresutopia/Blinkvideoediting')}>Code source</button><button type="button" className="btn" onClick={() => void call('open.licence', 'gpl')}>Licence</button><button type="button" className="btn" onClick={() => void call('open.licence', 'tiers')}>Licences des composants</button></div></Dialog>
 }
 function Recover() { const r = (get() as any).recover; return <Dialog title="Reprendre le travail" onClose={close}><p>Un projet non enregistré a été retrouvé : « {r?.project?.name} ».</p><div className="rowf"><button type="button" className="btn pri" onClick={() => { load(r); set({ saved: null }); close() }}>Reprendre</button><button type="button" className="btn" onClick={close}>Commencer un nouveau projet</button></div></Dialog> }
+
+const when = (t: number) => new Date(t).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })
+/** Copies de secours : l'état récent de ce projet, et le dernier état des autres. */
+function Copies() {
+  const id = useStore(s => s.project.id), [mine, setMine] = useState<Copy[] | null>(null), [all, setAll] = useState<Copy[]>([]); useEffect(() => { void attempt(async () => { setMine(await copiesOf(id)); setAll((await kept()).filter(c => c.id !== id)) }) }, [id])
+  const row = (c: Copy, t: string) => <li key={c.id}><div><b>{t}</b><small>{c.clips} plans, {c.media} médias{c.file ? `, ${c.file.split(/[\\/]/).pop()}` : ', jamais enregistré'}</small></div><button type="button" className="btn" onClick={() => attempt(async () => { const r = await reopen(c.id); close(); toast(`Copie de « ${r.project} » ouverte. Enregistrez-la sous un nom.`) })}>Ouvrir</button></li>
+  return <Dialog title="Récupérer un projet" onClose={close}><p>Contrechamp garde des copies pendant le travail : une par minute sur dix minutes, une par heure sur un jour, puis une par jour sur un mois.</p>
+    <h3>Ce projet</h3>{mine === null ? <p className="dim">Lecture des copies</p> : mine.length ? <ul className="agents">{mine.map(c => row({ ...c, file: get().file ?? undefined }, when(c.at)))}</ul> : <p className="dim">Aucune copie pour l’instant.</p>}
+    {all.length > 0 && <><h3>Autres projets</h3><ul className="agents">{all.map(c => row(c, `${c.name}, ${when(c.at)}`))}</ul></>}</Dialog>
+}

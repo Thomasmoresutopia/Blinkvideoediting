@@ -20,6 +20,7 @@ import * as F from './ffmpeg'
 import { fullAnalysis, previewFrames } from './survey'
 import { GUIDE } from './guide'
 import { Mcp, type ToolResult } from './mcp'
+import { readProject, Vault, writeSafe } from './safe'
 
 const DEV = process.env.CONTRECHAMP_DEV, unpack = (p: string) => p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1'), HERE = __dirname
 if (process.env.CONTRECHAMP_HOME) app.setPath('userData', process.env.CONTRECHAMP_HOME)
@@ -197,17 +198,18 @@ const importSeq = (file: string, o: { fps?: number; layer?: string; space?: Medi
 const outFile = (tag: string, ext: string) => path.join(D('creations'), `${tag}-${Date.now().toString(36)}${ext}`)
 
 // ——— Projets
-const SAVE = (p: Project, f: string) => { const t = f + '.tmp'; fs.writeFileSync(t, JSON.stringify(p)); fs.renameSync(t, f) }
+let vaultOf: Vault | undefined; const copies = () => vaultOf ??= new Vault(D('sauvegardes'))
 const recent = (f: string) => { settings.recent = [f, ...settings.recent.filter(x => x !== f)].slice(0, 12); saveSettings(); app.addRecentDocument(f) }
 async function openProject(f: string) {
-  const p: Project = JSON.parse(fs.readFileSync(f, 'utf8')); if (p.v !== 1 || !p.timelines) throw new Error('Ce fichier n’est pas un projet Contrechamp.')
+  const { project: p, notes, rescued } = await readProject(f, copies())
   for (const m of Object.values(p.media)) if (m.comp && !fs.existsSync(m.path)) { m.path = ''; m.status = 'pending'; delete m.rendered; delete m.error; for (const k of ['proxy', 'pcm', 'peaks', 'strip'] as const) delete m[k] }
   const dir = path.dirname(f), lost = Object.values(p.media).filter(m => m.path && !fs.existsSync(m.path)), back = Relink.near(lost, [dir, path.dirname(dir)]), missing: string[] = []
   for (const m of lost) { const x = back.get(m.id); if (x) moved(m, x); else { missing.push(m.path); m.error = Relink.GONE } }
   used = []; await revive(Object.values(p.media).filter(m => m.path))
   for (const x of Object.values(p.mattes)) allow(x.path); allow(p.brand?.logo)
   for (const m of Object.values(p.models ?? {})) if (!fs.existsSync(m.path)) { const n = path.basename(m.path.replace(/\\/g, '/')), g = [path.join(dir, n), path.join(dir, 'modeles', n)].find(x => fs.existsSync(x)); if (g) m.path = g; else missing.push(m.path) }
-  return { project: p, file: f, missing }
+  // Un fichier abîmé n'est pas remplacé d'office : la copie retrouvée demande un nouvel enregistrement.
+  return { project: p, file: rescued ? null : f, missing, notes, rescued }
 }
 const moved = (m: Media, to: string) => { if (m.proxy === m.path) m.proxy = to; m.path = to; delete m.error }
 /** Remet des médias en service. Un rush absent dont la copie fluide existe encore reste montable ; seul l'export le réclame. */
@@ -319,8 +321,10 @@ const api: Record<string, (...a: any[]) => any> = {
   'project.unpack': (zip: string, into?: string) => job('Ouverture du projet complet', () => Motion.unpack(zip, into ?? path.dirname(zip))).promise,
   'versions.list': (id: string) => Motion.versions(D('versions'), id), 'versions.keep': (p: Project, v: any) => Motion.keep(D('versions'), p, v), 'versions.get': (pid: string, id: string) => Motion.version(D('versions'), pid, id), 'versions.forget': (pid: string, id: string) => Motion.forget(D('versions'), pid, id),
   'brand.site': (u: string) => job(`Charte de ${u.replace(/^https?:\/\//, '').slice(0, 40)}`, async () => { const r = await Motion.brandOf(u, D('marques')); allow(r.brand.logo); return r }).promise, 'brand.list': () => { try { return JSON.parse(fs.readFileSync(path.join(D('marques'), 'chartes.json'), 'utf8')) } catch { return [] } }, 'brand.keep': (l: any[]) => { fs.writeFileSync(path.join(D('marques'), 'chartes.json'), JSON.stringify(l)); for (const b of l) allow(b.logo); return l },
-  'project.save': (p: Project, f: string) => { const x = /\.contrechamp$/i.test(f) ? f : f + '.contrechamp'; SAVE(p, x); recent(x); return x },
-  'project.autosave': (p: Project, f?: string) => { SAVE(p, path.join(D('sauvegardes'), `${p.id}.contrechamp`)); fs.writeFileSync(path.join(D('sauvegardes'), 'dernier.json'), JSON.stringify({ id: p.id, file: f ?? null, at: Date.now() })) },
+  'project.save': async (p: Project, f: string) => { const x = /\.contrechamp$/i.test(f) ? f : f + '.contrechamp'; await writeSafe(x, JSON.stringify(p)); recent(x); copies().keep(p, x).catch(e => send('notice', e.message)); return x },
+  'project.autosave': (p: Project, f?: string) => copies().keep(p, f ?? null), 'project.copies': (id: string) => copies().list(id), 'project.kept': () => copies().projects(),
+  'project.copy': async (id: string) => { const f = copies().where(id), r = await openProject(f); return { ...r, file: null, rescued: undefined } },
+  'dialog.unsaved': async (why: string) => (await dialog.showMessageBox(win!, { type: 'warning', title: 'Contrechamp', message: 'Le projet n’a pas pu être enregistré.', detail: why, buttons: ['Réessayer', 'Rester dans Contrechamp', 'Fermer sans enregistrer'], defaultId: 0, cancelId: 1, noLink: true })).response,
   'conform.read': (f: string) => { const p = path.resolve(f.replace(/^~(?=$|[\\/])/, os.homedir())), x = fs.statSync(p).isDirectory() ? path.join(p, 'Info.fcpxml') : p; if (!/\.(edl|fcpxml|xml|otio)$/i.test(x) || fs.statSync(x).size > 3e8) throw new Error('Fichier EDL, FCPXML, XML ou OTIO attendu.'); const b = fs.readFileSync(x); return b[0] === 0xff && b[1] === 0xfe ? b.toString('utf16le') : b.toString('utf8') },
   /** Rushes cités par un montage : à leur place, à côté du fichier, puis dans le dossier indiqué. */
   'conform.find': async (l: { id: string; path: string }[], folder: string | undefined, file: string) => {
@@ -329,7 +333,7 @@ const api: Record<string, (...a: any[]) => any> = {
   },
   'dialog.conform': async () => (await dialog.showOpenDialog(win!, { title: 'Montage à reprendre', filters: [{ name: 'Montage', extensions: ['edl', 'fcpxml', 'xml', 'otio'] }], properties: ['openFile'] })).filePaths[0],
   'project.open': openProject, 'project.relink': relink, 'dialog.folder': async (title: string) => (await dialog.showOpenDialog(win!, { title, properties: ['openDirectory'] })).filePaths[0],
-  'project.recover': async () => { try { const l = JSON.parse(fs.readFileSync(path.join(D('sauvegardes'), 'dernier.json'), 'utf8')); const r = await openProject(path.join(D('sauvegardes'), `${l.id}.contrechamp`)); return { ...r, file: l.file } } catch { return null } },
+  'project.recover': async () => { const l = await copies().last_(); if (!l) return null; try { const r = await openProject(copies().where(l.id)); return { ...r, file: l.file, at: l.at } } catch { return null } },
   'text.read': (f: string) => { const p = path.resolve(f.replace(/^~(?=$|[\\/])/, os.homedir())); if (!/\.(srt|vtt|ass|ssa|txt)$/i.test(p)) throw new Error('Fichier .srt, .vtt ou .ass attendu.'); if (!fs.existsSync(p)) throw new Error(`Fichier introuvable : ${p}`); if (fs.statSync(p).size > 2e7) throw new Error('Fichier trop gros pour des sous-titres.'); const b = fs.readFileSync(p); if (b[0] === 0xff && b[1] === 0xfe) return b.toString('utf16le'); const t = b.toString('utf8'); return t.includes('\ufffd') ? new TextDecoder('windows-1252').decode(b) : t },
   /** Versions revenues des trucages : suites d'images et films dont le nom commence par celui d'un plan. */
   'vfx.scan': (roots: string[], names: string[]) => { const files: string[] = []; for (const r of roots) { const dir = path.resolve(r.replace(/^~(?=$|[\\/])/, os.homedir())); if (!fs.existsSync(dir)) continue; files.push(...(fs.readdirSync(dir, { recursive: true }) as string[]).filter(f => EXT.test(f)).slice(0, 200000).map(f => path.join(dir, f))) } const g = Seq.gather([...new Set(files)], () => 1), all = [...g.seqs.map(s => ({ path: Seq.nameOf(s), one: Seq.fileAt(s, s.to) })), ...g.rest.filter(f => /\.(mov|mp4|mxf|mkv)$/i.test(f)).map(f => ({ path: f, one: f }))], out: any[] = []; for (const x of all) { const b = path.basename(x.path).toLowerCase(); if (/[_.-]plaque[_.-]/.test(b) || path.basename(path.dirname(x.path)).toLowerCase() === 'plaque') continue; const n = names.filter(k => b.startsWith(k.toLowerCase()) && !/[a-z0-9]/.test(b[k.length] ?? '')).sort((p, q) => q.length - p.length)[0]; if (n) out.push({ name: n, path: x.path, version: +(b.match(/v(\d{1,4})(?!.*v\d)/)?.[1] ?? 0), at: fs.statSync(x.one).mtimeMs }) } return out },
@@ -379,7 +383,9 @@ ipcMain.handle('api', async (e, name: string, ...a: any[]) => { if (e.sender !==
 async function createWindow() {
   win = new BrowserWindow({ width: 1600, height: 980, minWidth: 1100, minHeight: 700, show: false, backgroundColor: '#161616', title: 'Contrechamp', titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden', trafficLightPosition: { x: 14, y: 14 }, titleBarOverlay: process.platform === 'darwin' ? false : { color: '#161616', symbolColor: '#a8a8a8', height: 40 }, icon: path.join(HERE, '../dist/icon.png'), webPreferences: { preload: path.join(HERE, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false } })
   win.once('ready-to-show', () => { if (!process.env.CONTRECHAMP_HEADLESS) { win?.maximize(); win?.show() } }); win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:/.test(url)) shell.openExternal(url); return { action: 'deny' } }); win.webContents.on('will-navigate', (e, u) => { if (!u.startsWith(DEV ?? 'file:')) e.preventDefault() })
-  let closing = false; win.on('close', e => { if (!closing && win) { e.preventDefault(); send('closing'); setTimeout(() => { closing = true; win?.close() }, 20000); ipcMain.once('closed', () => { closing = true; win?.close() }) } }); win.on('closed', () => { win = null })
+  let closing = false, asked: ReturnType<typeof setTimeout> | undefined; win.on('close', e => { if (closing || !win) return; e.preventDefault(); if (asked) return; send('closing'); asked = setTimeout(() => { closing = true; win?.close() }, 20000); ipcMain.removeAllListeners('closed'); ipcMain.removeAllListeners('closing:hold'); ipcMain.once('closed', () => { clearTimeout(asked); closing = true; win?.close() })
+    // L'enregistrement a échoué : l'application attend la décision de l'utilisateur au lieu de se fermer au bout de vingt secondes.
+    ipcMain.once('closing:hold', () => { clearTimeout(asked); asked = undefined }) }); win.on('closed', () => { win = null })
   DEV ? await win.loadURL(DEV) : await win.loadFile(path.join(HERE, '../dist/index.html'))
 }
 app.on('second-instance', (_, argv) => { win?.show(); win?.focus(); const f = argv.find(a => /\.contrechamp$/i.test(a)); if (f) send('open', f) }); app.on('open-file', (e, f) => { e.preventDefault(); win ? send('open', f) : openArg = f })

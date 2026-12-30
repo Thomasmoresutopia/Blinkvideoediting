@@ -79,7 +79,7 @@ cmd('delete_track', 'Supprimer la piste', 'Supprime une piste et ses plans.', { 
 // ——— Montage
 const Add = z.strictObject({ media: z.string(), in: z.number().optional().describe('Début dans la source, en secondes'), out: z.number().optional().describe('Fin dans la source, en secondes'), at: Time.optional().describe('Position ; par défaut à la suite'), track: z.string().optional(), duration: Time.optional().describe('Durée (images fixes)'), name: z.string().optional(), hp: z.number().min(0).max(1000).optional().describe('Coupe-bas du son, Hz'), until: Time.optional().describe('Montage à quatre points : le passage in-out remplit exactement de at à until, en changeant de vitesse'), video_only: z.boolean().optional(), audio_only: z.boolean().optional() })
 cmd('add_clips', a => a.clips.length > 1 ? `Monter ${a.clips.length} plans` : 'Monter un plan', "Pose des plans dans la timeline, dans l'ordre donné, en une seule étape annulable. Sans `at`, chaque plan suit le précédent (bout à bout). mode insert décale la suite, overwrite recouvre. Le son synchrone est posé et lié automatiquement.", { clips: z.array(Add).min(1), mode: z.enum(['overwrite', 'insert']).default('overwrite') }, (c, a) => {
-  const out: any[] = []; let cursor: number | null = null
+  const out: any[] = [], ends = ops.trackEnds(c.tl); let cursor: number | null = null
   // « V2 » demandé alors que seule V1 existe : on ajoute la piste au lieu d'échouer.
   for (const s of a.clips) { const w = /^([VA])([1-9])$/.exec(s.track ?? ''), kind = w?.[1] === 'V' ? 'video' as const : 'audio' as const; if (w) while (!c.tl.tracks.some(t => t.name === s.track || t.id === s.track) && c.tl.tracks.filter(t => t.kind === kind).length < +w[2]) ops.addTrack(c.tl, kind) }
   for (const s of a.clips) {
@@ -89,13 +89,13 @@ cmd('add_clips', a => a.clips.length > 1 ? `Monter ${a.clips.length} plans` : 'M
     if (len < 1) ops.err(`Plan vide : ${m.name} de ${inn} à ${s.out}.`)
     const hasV = m.kind !== 'audio' && !s.audio_only, hasA = (m.hasAudio || !!m.sync && m.kind === 'video') && !s.video_only
     const vt: any = hasV ? s.track && ops.getTrack(c.tl, s.track).kind === 'video' ? ops.getTrack(c.tl, s.track) : c.tl.tracks.find(t => t.kind === 'video' && !t.lock) : undefined
-    const at0: number = s.at !== undefined ? T(c, s.at) : cursor ?? (hasV ? Math.max(0, ...clipsOn(c.tl, vt.id).map(clipEnd)) : s.track ? Math.max(0, ...clipsOn(c.tl, ops.getTrack(c.tl, s.track).id).map(clipEnd)) : 0)
+    const at0: number = s.at !== undefined ? T(c, s.at) : cursor ?? (hasV ? ends.get(vt.id) ?? 0 : s.track ? ends.get(ops.getTrack(c.tl, s.track).id) ?? 0 : 0)
     const set: Clip[] = [], link = hasV && hasA ? uid('l') : undefined
     if (hasV) set.push({ ...ops.mediaClip(m, vt.id, at0, len, inn, s.name), link })
     if (hasA) { const vi = hasV ? c.tl.tracks.filter(t => t.kind === 'video').indexOf(vt) : 0, as = c.tl.tracks.filter(t => t.kind === 'audio'); let atk = s.track && ops.getTrack(c.tl, s.track).kind === 'audio' ? ops.getTrack(c.tl, s.track) : hasV ? as[vi] : undefined; const own = as[vi], bed = own && a.mode === 'insert' && clipsOn(c.tl, own.id).some(x => x.start < at0 && clipEnd(x) > at0 && ops.isBed(c.tl, x)); if (!atk || atk.lock) atk = hasV && own && !own.lock && !bed ? own : ops.freeTrack(c.tl, 'audio', at0, at0 + len); const q = hasV ? post.soundFor(c.p, m, inn, toSec(c.tl, len)) : null; if (q || m.hasAudio) set.push({ ...ops.mediaClip(q?.media ?? m, atk.id, at0, len, q?.in ?? inn, s.name), link, ...(s.hp ? { audio: { hp: s.hp } } : {}) }) }
     if (s.until !== undefined) { const n = T(c, s.until) - at0; if (n < 1) ops.err('until doit venir après at.'); if (m.kind !== 'image') { const v = len / n; if (v < 0.05 || v > 20) ops.err(`Il faudrait une vitesse de ${v.toFixed(2)} : choisissez un passage plus proche de la durée à remplir.`); if (Math.abs(v - 1) > 1e-6) for (const x of set) x.speed = v } for (const x of set) x.dur = n }
     for (const x of set) ops.limitToSource(c.p, c.tl, x)
-    ops.place(c.tl, set, a.mode); cursor = Math.max(...set.map(clipEnd)); out.push(...set.map(x => brief(c, x)))
+    ops.place(c.tl, set, a.mode, ends); cursor = Math.max(...set.map(clipEnd)); out.push(...set.map(x => brief(c, x)))
   }
   c.select = out.map(x => x.id); return { clips: out }
 })
