@@ -37,6 +37,7 @@ import { heldAnswer } from '../app/proposals'
 import { aiTools } from './ai-tools'
 import { appTools } from './app-tools'
 import { CORE } from './toolbox'
+import { filmMemory } from './film-memory'
 import { filmTools } from './film-tools'
 import { motionTools } from './motion-tools'
 import { postTools } from './post-tools'
@@ -488,6 +489,7 @@ for (const c of COMMANDS.values()) if (!INNER.has(c.name)) T.push({ name: c.name
   if (c.name === 'create_shader') checkShader(a); if (c.name === 'add_effect' && a.type === 'chroma-key' && !a.params?.color) a = await keyed(a); if (c.name === 'edit_graph') a = await graphed(a)
   const before = tlOf(), r = dispatch(c.name, a, { by: 'agent', turn: x.turn }), tl = tlOf(), lost = /^(add|move|slip|trim)_?/.test(c.name) && before.id === tl.id ? Object.values(before.clips).filter(q => !tl.clips[q.id]).map(q => q.name) : []
   return { ok: true, result: compact(r), ...(lost.length ? { replaced: lost, note: 'Ces plans étaient au même endroit sur la même piste et ont été recouverts.' } : {}), timeline: { duration: duration(tl), tc: tc(tl, duration(tl)) } } } })
+filmMemory({ tool, media, ready, transcribe, sheet, image, solo, Time })
 aiTools({ tool, all: () => T })
 export const TOOLS = new Map(T.map(t => [t.name, t]))
 /** Schéma JSON prudent : certains agents refusent prefixItems ou $schema. */

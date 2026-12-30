@@ -1,0 +1,35 @@
+// Prises d'une même réplique, dites mot pour mot ou presque, et comparées critère par critère. Aucune note globale : le choix reste celui de l'utilisateur.
+import type { Card } from './cards'
+import { wordsOf } from './find'
+import { fold } from './search'
+import type { Media, Project, Word } from './types'
+
+const key = (w: string) => fold(w).replace(/[^a-z0-9]/g, ''), HESITATE = /^(euh+|heu+|hum+|hmm+|bah|ben|uh+|um+|erm)$/
+export interface TakeHit { media: string; from: number; to: number; text: string; /** Part des mots demandés, dans l'ordre. */ same: number; missing: string[]; words: Word[] }
+/** Retrouve une réplique même quand un mot change d'une prise à l'autre. Alignement local, mot à mot. */
+export function takesOf(p: Project, quote: string, o: { min?: number; media?: string[]; limit?: number } = {}): TakeHit[] {
+  const q = quote.split(/\s+/).map(key).flatMap(k => k ? [k] : []), out: TakeHit[] = [], min = o.min ?? 0.6; if (!q.length) return out
+  for (const m of Object.values(p.media)) {
+    if (!m.transcript || o.media && !o.media.includes(m.id)) continue; const w = wordsOf(m), k = w.map(x => key(x.w)), n = q.length, L = k.length; if (!L) continue
+    // Smith-Waterman : +2 pour un mot retrouvé, -1 pour un mot en trop ou en moins.
+    const S = Array.from({ length: n + 1 }, () => new Int16Array(L + 1)); for (let i = 1; i <= n; i++) for (let j = 1; j <= L; j++) S[i][j] = Math.max(0, S[i - 1][j - 1] + (q[i - 1] === k[j - 1] ? 2 : -1), S[i - 1][j] - 1, S[i][j - 1] - 1)
+    const used = new Uint8Array(L); for (let turn = 0; turn < 40; turn++) {
+      let b = 0, bj = 0, bi = 0; for (let i = 1; i <= n; i++) for (let j = 1; j <= L; j++) if (S[i][j] > b && !used[j - 1]) { b = S[i][j]; bi = i; bj = j } if (b < n * 2 * min * 0.7) break
+      let i = bi, j = bj, a = j; const got = new Set<number>(); while (i > 0 && j > 0 && S[i][j] > 0) { if (S[i][j] === S[i - 1][j - 1] + (q[i - 1] === k[j - 1] ? 2 : -1)) { if (q[i - 1] === k[j - 1]) got.add(i - 1); i--; j-- ; a = j } else if (S[i][j] === S[i - 1][j] - 1) i--; else { j--; a = j } }
+      let clash = false; for (let x = a; x < bj; x++) { if (used[x]) clash = true; used[x] = 1 } const same = got.size / n; if (clash || same < min) { continue } const ws = w.slice(a, bj), l = ws[ws.length - 1]; if (l.t + l.d - ws[0].t > n * 1.6 + 6) continue
+      out.push({ media: m.id, from: ws[0].t, to: +(l.t + l.d).toFixed(3), text: ws.map(x => x.w.trim()).join(' '), same: +same.toFixed(2), missing: q.filter((_, x) => !got.has(x)), words: ws })
+    }
+  }
+  return out.sort((x, y) => y.same - x.same || x.media.localeCompare(y.media) || x.from - y.from).slice(0, o.limit ?? 30)
+}
+export interface Compared { media: string; name: string; from: number; to: number; text: string; scores: { what: string; /** 0 à 1, ou vide si rien ne permet de le mesurer. */ v: number | null; note: string }[] }
+/** Ondes au centième de seconde, 0 à 255 : assez pour juger niveau et silences. */
+export function compareTakes(p: Project, l: TakeHit[], cards: Record<string, Card[]> = {}, peaks: (m: Media) => Uint8Array | undefined = () => undefined): Compared[] {
+  return l.map(t => {
+    const m = p.media[t.media], d = t.to - t.from, hes = t.words.filter(w => HESITATE.test(key(w.w))).length, rep = t.words.filter((w, i) => i && key(w.w) === key(t.words[i - 1].w) && key(w.w).length > 1).length, rate = t.words.length / Math.max(0.3, d), holes = t.words.slice(1).map((w, i) => ({ d: w.t - t.words[i].t - t.words[i].d, at: w.t })).filter(x => x.d > 0.45), c = (cards[t.media] ?? []).filter(c => c.to > t.from && c.from < t.to), avg = (f: (c: Card) => number | undefined) => { let s = 0, w = 0; for (const x of c) { const v = f(x), o = Math.min(t.to, x.to) - Math.max(t.from, x.from); if (v !== undefined) { s += v * o; w += o } } return w ? s / w : null }
+    const S: Compared['scores'] = [{ what: 'Texte', v: t.same, note: t.missing.length ? `manque « ${t.missing.slice(0, 5).join(' ')} »` : 'mot pour mot' }, { what: 'Diction', v: Math.max(0, +(1 - (hes + rep) * 0.2).toFixed(2)), note: hes + rep ? `${hes ? `${hes} hésitation${hes > 1 ? 's' : ''}` : ''}${hes && rep ? ', ' : ''}${rep ? `${rep} mot${rep > 1 ? 's' : ''} répété${rep > 1 ? 's' : ''}` : ''}` : 'sans hésitation' }, { what: 'Débit', v: null, note: `${rate.toFixed(1).replace('.', ',')} mots par seconde, ${holes.length ? `${holes.length} pause${holes.length > 1 ? 's' : ''}, la plus longue de ${Math.max(...holes.map(h => h.d)).toFixed(1).replace('.', ',')} s` : 'sans pause'}` }]
+    const pk = peaks(m); if (pk) { const a = [...pk.subarray(Math.floor(t.from * 100), Math.ceil(t.to * 100))].map(x => (x / 255) ** 2).sort((x, y) => x - y), loud = a[Math.floor(a.length * 0.9)] ?? 0, floor = a[Math.floor(a.length * 0.08)] ?? 0, top = a[a.length - 1] ?? 0, snr = 20 * Math.log10(Math.max(1e-4, loud) / Math.max(1e-4, floor)); S.push({ what: 'Son', v: +Math.max(0, Math.min(1, snr / 36) * (top >= 0.99 ? 0.5 : 1)).toFixed(2), note: `${Math.round(snr)} dB entre la voix et le fond${top >= 0.99 ? ', saturation probable' : ''}` }) } else S.push({ what: 'Son', v: null, note: 'pas encore mesuré' })
+    const sharp = avg(x => x.sharp), steady = avg(x => x.steady), face = avg(x => x.faces ? x.faces.v ? 1 : 0 : undefined); if (m.kind === 'video') { S.push({ what: 'Netteté', v: sharp === null ? null : +Math.min(1, sharp * 2.5).toFixed(2), note: sharp === null ? 'rush pas encore lu' : sharp > 0.25 ? 'net' : 'détails doux, à vérifier à l’œil' }, { what: 'Tenue du cadre', v: steady === null ? null : +steady.toFixed(2), note: steady === null ? 'rush pas encore lu' : steady > 0.7 ? 'cadre tenu' : 'cadre mobile' }, { what: 'Visage', v: face === null ? null : +face.toFixed(2), note: face === null ? 'rush pas encore lu' : face > 0.6 ? 'visible' : face > 0.1 ? 'visible par moments' : 'pas trouvé' }) }
+    return { media: t.media, name: m.name, from: +t.from.toFixed(2), to: +t.to.toFixed(2), text: t.text, scores: S }
+  })
+}

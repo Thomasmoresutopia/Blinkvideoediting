@@ -44,6 +44,7 @@ export interface Media {
   /** Fichier de lecture fluide, valeurs de code préservées. */
   proxy?: string
   /** PCM 48 kHz stéréo. */
+  /** Voix distinctes entendues dans ce rush, avec leurs passages. */ voices?: import('./find').Voice[]
   pcm?: string
   peaks?: string
   strip?: string
@@ -230,6 +231,8 @@ export interface Clip {
   cam?: string
   /** Plan protégé par l'utilisateur : l'agent peut le déplacer avec le montage, jamais le couper, le régler ni le retirer. */
   hold?: boolean
+  /** Ligne du conducteur dont vient ce plan. */
+  line?: string
 }
 
 export interface Track { id: string; name: string; kind: 'video' | 'audio'; mute?: boolean; solo?: boolean; lock?: boolean; /** dB, ou courbe d'automation en images de timeline. */ gain?: Anim; pan?: Anim; fx?: AudioFx[]; /** Bus de destination ; sans lui, la sortie générale. */ bus?: string; /** Départs vers des bus, en dB. */ sends?: { bus: string; gain: number }[]; duck?: number; /** Ce que porte la piste : décide des pistes séparées à la livraison. */ role?: Role }

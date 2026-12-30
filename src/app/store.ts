@@ -18,7 +18,7 @@ export type Page = 'montage' | 'etalonnage' | 'effets' | 'composition' | 'son' |
 export interface Entry { id: number; label: string; by: Author; turn?: string; key?: string; before: Project; after: Project; at: number; /** Proposition dont cette étape est l'application. */ prop?: string }
 export type Item = { type: 'text' | 'thought'; text: string } | { type: 'change'; label: string; n: number } | { type: 'see'; label: string; img: string } | { type: 'tool'; id: string; label: string; status: 'run' | 'done' | 'error'; detail?: string } | { type: 'error'; text: string } | { type: 'file'; path: string; label: string }
 export interface Turn { surveyIds?: string[]; id: string; ask: string; voice?: boolean; by: 'ui' | 'externe'; at: number; items: Item[]; plan?: { content: string; status: string }[]; status: 'queued' | 'run' | 'done' | 'stopped' | 'error' | 'undone'; before?: Project; after?: Project; touched: string[] }
-export interface Ask { id: number; kind: 'permission' | 'spend'; title: string; detail: string; options: { id: string; name: string; kind: string }[]; answer?: (id: string | null) => void }
+export interface Ask { id: number; kind: 'permission' | 'spend' | 'consent'; title: string; detail: string; options: { id: string; name: string; kind: string }[]; answer?: (id: string | null) => void }
 export interface Compare { mode: 'grade' | 'turn' | 'still'; split: number; turn?: string; still?: string }
 export interface UI {
   script?: Draft

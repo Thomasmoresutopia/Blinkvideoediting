@@ -1,6 +1,7 @@
 import { boundaries, prepareParts } from './gemini'
 // Processus de calcul : modèles locaux et suivi, hors du processus principal pour garder l'interface fluide.
 import * as F from './ffmpeg'
+import * as Shots from './shots'
 import * as S from './speech'
 import * as Sync from './sync'
 import * as V from './vision'
@@ -17,6 +18,9 @@ const fns: Record<string, (a: any, p: (f: number, m?: string) => void, s: AbortS
   init: async a => { F.configure(a.ffmpeg, a.cache); V.setModelDir(a.models); S.setSpeechDir(a.models + '/whisper') },
   geminiCuts: (a, p, s) => boundaries(a.media,s),
   geminiParts: (a, p, s) => prepareParts(a.items,a.size,s),
+  see: (a, p, s) => Shots.see(a.media, a.cuts, { vectors: a.vectors, models: a.models }, p, s),
+  voices: (a, p, s) => Shots.voices(a.media, a.speech, p, s),
+  rank: a => Shots.rank(a),
   segment: (a, p, s) => V.segment(a.media, a.range, a.clicks, a.out, p, s),
   depth: (a, p, s) => V.depth(a.media, a.range, a.out, p, s),
   track: (a, p, s) => V.track(a.media, a.range, a.ref, a.model, a.region, p, s),
