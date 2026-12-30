@@ -20,7 +20,8 @@ export function takesOf(p: Project, quote: string, o: { min?: number; media?: st
       out.push({ media: m.id, from: ws[0].t, to: +(l.t + l.d).toFixed(3), text: ws.map(x => x.w.trim()).join(' '), same: +same.toFixed(2), missing: q.filter((_, x) => !got.has(x)), words: ws })
     }
   }
-  return out.sort((x, y) => y.same - x.same || x.media.localeCompare(y.media) || x.from - y.from).slice(0, o.limit ?? 30)
+  const order = new Map(Object.keys(p.media).map((k, i) => [k, i])); /* l'identifiant d'un rush est tiré au sort : à égalité, c'est l'ordre d'import qui compte */
+  return out.sort((x, y) => y.same - x.same || order.get(x.media)! - order.get(y.media)! || x.from - y.from).slice(0, o.limit ?? 30)
 }
 const SMALL = new Set('les des une que qui est pas plus moi toi lui elle ils elles nous vous son ses mon mes ton tes sur dans avec pour par mais donc tout tous cette ces etait quand comme trouve cherche montre parle parler moment passage endroit'.split(' '))
 /** Deux mots se valent : identiques, même racine, ou presque pareils quand la transcription a mal entendu. « jour » n'est pas « journaux ». */
@@ -49,4 +50,13 @@ export function compareTakes(p: Project, l: TakeHit[], cards: Record<string, Car
     const sharp = avg(x => x.sharp), steady = avg(x => x.steady), face = avg(x => x.faces ? x.faces.v ? 1 : 0 : undefined); if (m.kind === 'video') { S.push({ what: 'Netteté', v: sharp === null ? null : +Math.min(1, sharp * 2.5).toFixed(2), note: sharp === null ? 'rush pas encore lu' : sharp > 0.25 ? 'net' : 'détails doux, à vérifier à l’œil' }, { what: 'Tenue du cadre', v: steady === null ? null : +steady.toFixed(2), note: steady === null ? 'rush pas encore lu' : steady > 0.7 ? 'cadre tenu' : 'cadre mobile' }, { what: 'Visage', v: face === null ? null : +face.toFixed(2), note: face === null ? 'rush pas encore lu' : face > 0.6 ? 'visible' : face > 0.1 ? 'visible par moments' : 'pas trouvé' }) }
     return { media: t.media, name: m.name, from: +t.from.toFixed(2), to: +t.to.toFixed(2), text: t.text, scores: S }
   })
+}
+const WEIGH: Record<string, number> = { Son: 0.5, Diction: 0.25, Netteté: 0.15, 'Tenue du cadre': 0.1 }
+export interface Ranked { hit: TakeHit; /** Propreté mesurée, de 0 à 1. */ clean: number; /** Écart entre la voix et le fond, tel qu'il s'affiche. */ sound?: string; /** Vide pour la prise retenue. */ why: string }
+/** Range les prises d'une réplique : le texte d'abord, puis, à texte presque égal, la plus propre. Des mesures seulement : le jeu se juge à l'écoute. */
+export function rankTakes(p: Project, l: TakeHit[], cards: Record<string, Card[]> = {}, peaks?: (m: Media) => Uint8Array | undefined): Ranked[] {
+  const top = Math.max(0, ...l.map(t => t.same)), all = compareTakes(p, l, cards, peaks).map((c, i) => { const s = c.scores.filter(x => x.v !== null && WEIGH[x.what]), w = s.reduce((n, x) => n + WEIGH[x.what], 0), son = c.scores.find(x => x.what === 'Son' && x.v !== null); return { hit: l[i], near: l[i].same >= top - 0.05, clean: +(w ? s.reduce((n, x) => n + x.v! * WEIGH[x.what], 0) / w : 0).toFixed(3), son: son?.v ?? null, sound: son ? /^-?\d+ dB/.exec(son.note)?.[0] : undefined, i } })
+  // Un écart infime ne départage rien : l'ordre des rushes décide, toujours le même.
+  all.sort((x, y) => +y.near - +x.near || (x.near ? Math.round(y.clean * 20) - Math.round(x.clean * 20) : 0) || y.hit.same - x.hit.same || x.i - y.i); const a = all[0]
+  return all.map((x, n) => ({ hit: x.hit, clean: x.clean, sound: x.sound, why: !n ? '' : !x.near ? `texte à ${Math.round(x.hit.same * 100)} % : « ${x.hit.text.slice(0, 60)} »` : a.son !== null && x.son !== null && a.son - x.son > 0.1 ? `même texte, son moins propre : ${x.sound} entre la voix et le fond, contre ${a.sound}` : a.clean - x.clean > 0.05 ? 'même texte, prise un peu moins propre' : 'même texte : à départager à l’écoute' }))
 }

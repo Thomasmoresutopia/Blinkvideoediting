@@ -37,3 +37,4 @@ Mis à jour à chaque lot. « Essayé » veut dire : par le vrai chemin, dans l'
 | Le premier jet reprenait plusieurs fois presque la même phrase | Une redite ne vient qu'en dernier recours |
 | Le premier affichage d'un effet figeait la fenêtre jusqu'à deux secondes, et l'agent attendait avec elle | L'effet se prépare en arrière-plan, l'image précédente reste à l'écran ; `first-look.mjs` le garde |
 | Un film de six cents plans vu en entier figeait la fenêtre plusieurs secondes : chaque plan de deux pixels recevait sa vignette, sa découpe et son cadre arrondi | Un plan étroit devient un trait à la couleur moyenne de son rush |
+| À texte égal, la prise d'une réplique était choisie d'après un identifiant tiré au sort, et pouvait être celle couverte par un bruit. L'essai de l'application empaquetée l'a révélé | Le son, la diction, la netteté et la tenue du cadre départagent, avec la mesure écrite sur la ligne ; cinq passages sur cinq gardent la prise propre |
