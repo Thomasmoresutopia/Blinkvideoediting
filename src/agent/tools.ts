@@ -396,7 +396,7 @@ tool('list_effects', "Bibliothèque d'effets, de générateurs, de transitions e
 tool('list_nodes', 'Nœuds de compositing pour edit_graph : entrées, réglages et modèles de graphes. category filtre une famille (Entrées, Fusion, Incrustation, Couleur, Canaux, Transformation, Temps, Divers…). Tous les effets et générateurs de list_effects s’utilisent aussi comme nœuds, sous le même identifiant.', { search: z.string().optional(), category: z.string().optional() }, async a => {
   const pl = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''), q = pl(a.search ?? ''), all = !!(q || a.category), par = (ps: any[]) => Object.fromEntries(ps.map(p => [p.id, p.type === 'enum' ? p.opts.join('|') : p.type === 'float' || p.type === 'angle' ? `${p.min}…${p.max} (${p.def})${p.unit ?? ''}` : `${p.type}${p.def !== '' ? ` (${JSON.stringify(p.def)})` : ''}`]))
   const xs = (all ? allNodes(P().shaders) : NODES.filter(n => n.id !== 'sortie')).filter(n => (!q || pl(n.id + n.label + n.doc + n.cat).includes(q)) && (!a.category || pl(n.cat) === pl(a.category)))
-  return { nodes: xs.map(n => ({ id: n.id, label: n.label, category: n.cat, doc: n.doc, inputs: inputsOf(n).map(i => `${i.id} (${i.label})`), params: par(n.params) })), templates: all ? undefined : TEMPLATES.map(t => ({ id: t.id, label: t.label, doc: t.doc })) }
+  return { nodes: xs.map(n => ({ id: n.id, label: n.label, category: n.cat, doc: n.doc, inputs: inputsOf(n).map(i => `${i.id} (${i.label})`), params: par(n.params) })), templates: all ? undefined : TEMPLATES.filter(t => !t.inner).map(t => ({ id: t.id, label: t.label, doc: t.doc })) }
 }, true)
 
 // ——— Contrôle et sortie

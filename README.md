@@ -4,6 +4,18 @@ Montage, étalonnage et effets visuels pilotés à la voix par l'agent IA de vot
 
 **Contrechamp est un logiciel libre**, sous licence [GNU GPL version 3 ou ultérieure](LICENSE), comme Blender. Vous pouvez l’utiliser, l’étudier, le modifier et le partager, y compris pour un travail payé. Les films que vous faites avec lui vous appartiennent. Pour participer : [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Version 2.1 · Espace 3D, voix plus légère, logiciel libre
+
+- **Scène 3D dans la timeline.** Images, formes, texte et logo en volume, modèles glTF, GLB, FBX, OBJ, STL, PLY et USDZ avec leurs animations, lumières à ombres douces, ciel, caméra avec profondeur de champ et flou de bougé. Effets → Espace 3D, ou « Ajoute un titre en volume qui dit… ».
+- **Poignées et vue libre.** Un objet se glisse, se tourne et s’agrandit dans l’image ; Maj le fait glisser sur le sol. La vue libre tourne autour de la scène sans toucher à la caméra du film.
+- **Caméra d’un plan filmé.** Panneau IA → Caméra du plan : le mouvement de la caméra est retrouvé sur la machine, trois clics montrent le sol, et un objet posé dans le décor y reste.
+- **Reconnaissance vocale TinyASR.** Le modèle français passe de 660 à 34 Mo et comprend mieux les ordres dans nos essais.
+- **Logiciel libre.** Licence GPL version 3 ou ultérieure, composants et licences listés dans Réglages → À propos.
+
+Sans carte graphique, une scène 3D se calcule lentement : baissez « Poses superposées » du nœud Rendu 3D pendant le travail, remontez-le avant l’export.
+
+Essais après compilation : `node tests/space3d.mjs`, `node tests/models3d.mjs`, `node tests/space-ui.mjs`, `node tests/match.mjs`.
+
 ## Version 2.0 · Finir un film
 
 Chaque fonction existe à la souris, à la voix et comme outil de l’agent.
@@ -110,6 +122,10 @@ Une règle tient l'ensemble : tout changement du projet passe par une commande d
 ## Compositing par nœuds
 
 `src/engine/nodes.ts` décrit les nœuds (entrées, réglages, shaders), et tous les effets et générateurs y servent aussi de nœuds. `src/engine/graph.ts` calcule le graphe d'un plan en couleurs linéaires flottantes : les transformations qui se suivent sont réunies en un seul rééchantillonnage, une étape inutile n'est pas calculée, et une mémoire garde ce qui n'a pas changé pendant un réglage ou d'une image à l'autre. `src/engine/templates.ts` contient les graphes prêts à l'emploi. La page Composition (`src/ui/Graph.tsx`) et la commande `edit_graph` de l'agent modifient le même graphe. `tests/nodes.mjs` compare les nœuds à leurs formules ; `tests/graph.mjs` compose à la souris dans l'application, puis compare le film exporté à l'aperçu.
+
+## Espace 3D
+
+`src/engine/space.ts` porte les calculs de position, de caméra et de projection, sans dépendance. `src/engine/scene3d.ts` dessine la scène avec three.js dans le contexte WebGL du moteur, en couleurs linéaires flottantes : flou de bougé, profondeur de champ et ombres douces viennent de la moyenne de plusieurs poses. `src/engine/trace.ts` transforme un texte ou un logo en volume. `electron/solve.ts` retrouve la caméra d’un plan : points suivis, première paire d’images, ajout des autres, puis ajustement de l’ensemble. `src/engine/solved.ts` règle ensuite le sol, l’origine et l’échelle. `tests/match.mjs` filme un décor dont la caméra est connue, la fait retrouver, y pose une bille et mesure son glissement.
 
 ## Étalonnage
 
