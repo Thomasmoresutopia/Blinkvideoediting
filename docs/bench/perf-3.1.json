@@ -1,0 +1,100 @@
+{
+ "demarrage_ms": 1163,
+ "film_entier_survol": {
+  "median_ms": 36.7,
+  "p95_ms": 83.7,
+  "fil_occupe_pct": 21,
+  "processeur_s": 2.5
+ },
+ "film_entier_selection": {
+  "median_ms": 33.2,
+  "p95_ms": 46,
+  "fil_occupe_pct": 15,
+  "processeur_s": 1.9
+ },
+ "film_entier_tete": {
+  "median_ms": 51.6,
+  "p95_ms": 73.1,
+  "fil_occupe_pct": 7,
+  "processeur_s": 2.5
+ },
+ "coupe_3000_plans": {
+  "median_ms": 44.1,
+  "p95_ms": 51.6,
+  "fil_occupe_pct": 44,
+  "processeur_s": 3.2
+ },
+ "annuler_3000_plans": {
+  "median_ms": 44.6,
+  "p95_ms": 64.9,
+  "fil_occupe_pct": 18,
+  "processeur_s": 2.5
+ },
+ "reglage_continu": {
+  "median_ms": 43.9,
+  "p95_ms": 62.2,
+  "fil_occupe_pct": 35,
+  "processeur_s": 2.8
+ },
+ "zoome_survol": {
+  "median_ms": 16.6,
+  "p95_ms": 17.6,
+  "fil_occupe_pct": 22,
+  "processeur_s": 0.2
+ },
+ "zoome_selection": {
+  "median_ms": 16.5,
+  "p95_ms": 17.5,
+  "fil_occupe_pct": 21,
+  "processeur_s": 0.3
+ },
+ "repos_5s": {
+  "fil_occupe_pct": 0,
+  "processeur_s": 0.2
+ },
+ "memoire_mo": 851,
+ "import": {
+  "fichiers": 6,
+  "pose_ms": 327,
+  "apercus_ms": 18588,
+  "copies_ms": 32153,
+  "fil_occupe_pct": 3,
+  "processeur_s": 19.2
+ },
+ "lecture_simple": {
+  "images_par_s": 16.9,
+  "sautees": 53,
+  "finesse": 0.35,
+  "arret_max_ms": 128,
+  "fil_occupe_pct": 22,
+  "processeur_s": 13.4
+ },
+ "deplacement_tete": {
+  "suivante_ms": 95.3,
+  "saut_ms": 114.6,
+  "saut_p95_ms": 192,
+  "fil_occupe_pct": 8,
+  "processeur_s": 10.6
+ },
+ "lecture_etalonnee": {
+  "images_par_s": 17.8,
+  "sautees": 47,
+  "finesse": 0.35,
+  "arret_max_ms": 125,
+  "fil_occupe_pct": 9,
+  "processeur_s": 10.6
+ },
+ "deplacement_3d": {
+  "suivante_ms": 144.8,
+  "p95_ms": 999.9,
+  "fil_occupe_pct": 4,
+  "processeur_s": 8.9
+ },
+ "lecture_3d": {
+  "images_par_s": 11.8,
+  "sautees": 87,
+  "finesse": 0.35,
+  "fil_occupe_pct": 24,
+  "processeur_s": 9.8
+ }
+}
