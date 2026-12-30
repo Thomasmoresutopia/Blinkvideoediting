@@ -1,0 +1,3 @@
+// Regarde où en est une instance lancée par le banc, sans la déranger. Usage : node tests/bench/suivre.mjs dossier-de-l-instance
+import fs from 'node:fs'; import { Client } from '@modelcontextprotocol/sdk/client/index.js'; import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+const { url, token } = JSON.parse(fs.readFileSync(process.argv[2] + '/mcp.json', 'utf8')), c = new Client({ name: 'suivi', version: '1' }); await c.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { Authorization: `Bearer ${token}` } } })); const r = await c.callTool({ name: 'jobs', arguments: {} }); console.log(r.content.map(x => x.text).join('\n').slice(-1200)); process.exit(0)

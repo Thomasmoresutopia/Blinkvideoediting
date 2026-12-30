@@ -38,3 +38,7 @@ it('depuis un scénario, les prises non choisies restent proposées avec leur ra
   const p = film(); p.media.c = talk('c', [['v2', 'Mon père disait que le bois ne pardonne jamais.']]); p.film!.scenes = [{ id: 's', name: 'INT. ATELIER', text: 'LE LUTHIER : Mon père disait que le bois ne pardonne jamais.', media: ['a', 'c'], by: 'dit' as const }]
   const b = draft(p, newTimeline('x'), { style: 'scenario' }), l = b.lines[0]; expect(b.lines).toHaveLength(1); expect(l.rejected).toHaveLength(1); expect(new Set([l.media, l.rejected![0].media])).toEqual(new Set(['a', 'c'])); expect(l.rejected![0].why).toContain('même texte')
 })
+it('une seconde version cherche d’autres passages, en gardant l’ouverture demandée', () => {
+  const p = film(), tl = newTimeline('x'), open = 'J’ai aimé ce métier plus que tout', a = draft(p, tl, { style: 'documentaire', person: 'Le luthier', open, target: 16 }), I = (b: typeof a) => resolveBoard(p, tl, b).filter(i => i.line.quote), avoid = I(a).map(i => ({ media: i.media!, from: i.start / 24, to: (i.start + i.frames) / 24 }))
+  const same = draft(p, tl, { style: 'documentaire', person: 'Le luthier', open, target: 16 }), b = draft(p, tl, { style: 'documentaire', person: 'Le luthier', open, target: 16, avoid }), Q = (x: typeof a) => x.lines.filter(l => l.quote).map(l => l.quote); expect(Q(same)).toEqual(Q(a)); expect(Q(b)[0]).toContain(open); expect(Q(b)).not.toEqual(Q(a))
+})

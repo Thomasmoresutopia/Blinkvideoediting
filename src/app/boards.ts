@@ -27,6 +27,8 @@ export function dropBoard(id: string, by: By) { const b = boardOf(id); if (by ==
 export const lockLine = (id: string, line: string, on: boolean) => put(id, b => ({ ...b, lines: b.lines.map(l => l.id === line ? { ...l, lock: on || undefined } : l) }))
 
 export function roughCut(a: DraftAsk, by: By): Board { const b = draft(get().project, tlOf(), a), x = addBoard({ ...b, by }); record({ by, kind: 'choix', what: `Conducteur « ${x.name} » : ${x.lines.filter(l => l.quote).length} répliques`, why: x.why }); return x }
+/** Plusieurs versions d'un coup : chacune cherche d'autres passages que les précédentes, sauf ceux qui s'imposent. */
+export function roughCuts(styles: Style[], ask: (s: Style) => Omit<DraftAsk, 'style' | 'avoid'>, by: By): Board[] { const avoid: NonNullable<DraftAsk['avoid']> = []; return styles.map(style => { const b = roughCut({ ...ask(style), style, avoid: [...avoid] }, by), fps = fpsOf(homeOf(b)); for (const i of itemsOf(b)) if (i.line.quote && i.media) avoid.push({ media: i.media, from: i.start / fps, to: (i.start + i.frames) / fps }); return b }) }
 export function makeVariant(of: string, style: Style, o: { target?: number; name?: string }, by: By): Board { const b = boardOf(of); return addBoard({ ...variant(get().project, homeOf(b), b, style, o), by }) }
 /** Monte dans une nouvelle timeline. L'ancienne reste dans le projet. */
 export function build(id: string, o: { subtitles?: boolean; markers?: boolean; open?: boolean; name?: string } = {}, by: By = 'user'): { timeline: string; name: string; seconds: number; shots: number; subtitles: number } { return dispatch('build_board', { board: boardOf(id).id, ...o }, { by }) }
