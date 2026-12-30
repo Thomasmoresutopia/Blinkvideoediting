@@ -165,7 +165,7 @@ export interface AudioProps {
   /** Traitements insérés sur le plan, dans l'ordre. */
   fx?: AudioFx[]
 }
-export type AudioFxType = 'eq' | 'compresseur' | 'porte' | 'desesseur' | 'reverb' | 'echo' | 'saturation' | 'limiteur' | 'telephone' | 'choeur'
+export type AudioFxType = 'eq' | 'compresseur' | 'porte' | 'desesseur' | 'reverb' | 'echo' | 'saturation' | 'limiteur' | 'telephone'
 /** Traitement du son. Les réglages absents prennent la valeur d'origine ; voir src/audio/fx.ts. */
 export interface AudioFx { id: string; type: AudioFxType; on: boolean; params: Record<string, any> }
 
