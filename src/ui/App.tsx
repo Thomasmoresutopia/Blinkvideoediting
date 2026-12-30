@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react'
 import { detectAgents, registerTools, startAgent } from '../agent/session'
 import { call, native, type Job } from '../app/native'
 import { closing, shelter, useSafe, watchBackups } from '../app/backup'
+import { startMissions } from '../app/missions'
+import { startWatch } from '../app/watch'
 import { conform, CUTS, said } from '../app/conform'
 import { attempt, commit, current, dirty, dispatch, finder, get, importPaths, jump, load, open, play, redo, save, seek, set, tlOf, toast, undo, updateMedia, useStore, useUI, type Page } from '../app/store'
 import { newProject } from '../core/commands'
@@ -11,6 +13,7 @@ import type { Media } from '../core/types'
 import { clipEnd, fpsOf, lastFrame as duration } from '../core/util'
 import { silenceReply } from '../voice/speech'
 import { talk, wakeUp } from '../voice/mic'
+import { Boards, FilmSide } from './Film'
 import { Decisions } from './Decisions'
 import { Dialogs } from './Dialogs'
 import { Finder } from './Finder'
@@ -26,7 +29,7 @@ import { Viewer } from './Viewer'
 import { Help, Numbers, Rec } from './Voice'
 
 const PAGES: [Page, string][] = [['montage', 'Montage'], ['etalonnage', 'Étalonnage'], ['effets', 'Effets'], ['composition', 'Composition'], ['son', 'Son'], ['livraison', 'Livraison']]
-const SPACES = [['studio', 'Studio'], ['decisions', 'Décisions']] as const
+const SPACES = [['film', 'Mon film'], ['studio', 'Studio'], ['decisions', 'Décisions']] as const
 let booted = false
 async function boot() {
   if (booted) return; booted = true
@@ -47,7 +50,7 @@ async function boot() {
   native.on.closing(() => void closing(native.closed, native.hold))
   await registerTools(); const b = await call('boot'); set({ boot: b, settings: b.settings, agent: { ...get().agent, id: b.settings.agent } }); call('library.status').then(x => set({ library: x })).catch(() => {}); if (b.open) await attempt(() => open(b.open)); else { const r = await call('project.recover'); if (r && Object.keys(r.project.media).length) { if (r.file) load(r); else { (set as any)({ recover: r }); set({ dialog: 'recover' }) } } }
   const l = await detectAgents(); if (b.settings.agent && l.some(a => a.id === b.settings.agent && a.path)) startAgent(b.settings.agent); else { const f = l.filter(a => a.path); if (f.length === 1) startAgent(f[0].id) } if (!b.mute) void wakeUp()
-  watchBackups()
+  watchBackups(); startWatch(); startMissions()
 }
 let shuttle = 0
 function keys(e: KeyboardEvent) {
@@ -70,5 +73,5 @@ export function App() {
   return <div className={`app ${s.space === 'studio' ? s.page : s.space} ${s.boot?.platform ?? ''}`} onDragEnter={e => { if (e.dataTransfer.types.includes('Files')) setOver(true) }} onDragOver={e => e.preventDefault()} onDrop={async e => { e.preventDefault(); setOver(false); if ((e.target as HTMLElement).closest('.tl-cv')) return; const p = [...e.dataTransfer.files].map(f => native.pathOf(f)).filter(Boolean); const pr = p.find(x => /\.contrechamp$/i.test(x)); const zip = p.find(x => /\.contrechamp\.zip$/i.test(x)), web = p.filter(x => /\.(zip|html?)$/i.test(x)); if (pr) attempt(() => open(pr)); else if (zip) attempt(() => openPack(zip)); else if (web.length) attempt(async () => { for (const f of web) await bring(f); const l = p.filter(x => !web.includes(x)); if (l.length) await importPaths(l) }); else if (p.some(x => CUTS.test(x))) attempt(async () => { const l = p.filter(x => !CUTS.test(x)); if (l.length) await importPaths(l); for (const f of p.filter(x => CUTS.test(x))) toast(said(await conform(f))) }); else if (p.length) attempt(() => importPaths(p)) }}>
     <header className="top"><button type="button" className="proj" onClick={files} aria-haspopup="menu"><b>{s.project.name}</b>{s.project !== s.saved && <i aria-label="Modifications non enregistrées" />}</button>{safe.error && <button type="button" className="unsafe" title={safe.error} onClick={() => attempt(() => save(true))}>Copies de secours arrêtées</button>}<IconBtn icon={Undo2} label={s.past.length ? `Annuler : ${s.past[s.past.length - 1].label}` : 'Annuler'} hint={`${MOD} Z`} disabled={!s.past.length} onClick={() => undo()} /><IconBtn icon={Redo2} label={s.future.length ? `Rétablir : ${s.future[0].label}` : 'Rétablir'} disabled={!s.future.length} onClick={() => redo()} /><span className="grow" />
       <nav className="spaces" aria-label="Espaces">{SPACES.map(([p, l]) => <button type="button" key={p} aria-current={p === s.space ? 'page' : undefined} className={p === s.space ? 'on' : ''} onClick={() => set({ space: p })}>{l}{p === 'decisions' && todo > 0 && <b className="count">{todo}</b>}</button>)}</nav>{s.space === 'studio' && <nav aria-label="Pages">{PAGES.map(([p, l], i) => <button type="button" key={p} aria-current={p === s.page ? 'page' : undefined} className={p === s.page ? 'on' : ''} title={`${l}  (${i + 1})`} onClick={() => set({ page: p, overlay: 'none' })}>{l}</button>)}</nav>}<span className="grow" />{prep.length > 0 && <span className="prep" title={prep.map(j => `${j.label} ${j.message}`).join('\n')}><i style={{ width: `${prep.reduce((a, j) => a + j.progress, 0) / prep.length * 100}%` }} />{prep.length > 1 ? `${prep.length} tâches` : prep[0].label}</span>}<IconBtn icon={Search} label="Rechercher un fichier" hint={`${MOD} F`} on={s.finder.open} onClick={() => s.finder.open ? set({ finder: { open: false, n: s.finder.n } }) : finder()} /><IconBtn icon={Settings2} label="Réglages" onClick={() => set({ dialog: 'settings' })} /></header>
-    <Talk /><Viewer />{s.space === 'decisions' ? <Decisions /> : s.page === 'etalonnage' ? <Scopes /> : <Side />}{s.finder.open && <Finder />}{s.space !== 'studio' ? <Timeline /> : s.page === 'etalonnage' ? <GradeDeck /> : s.page === 'composition' ? <GraphDeck /> : <Timeline />}<Dialogs />{menu.node}<Numbers /><Help /><Rec />{over && <div className="over" onDragLeave={() => setOver(false)}><p>Déposez pour importer</p></div>}{s.toast && <div className={`toast ${s.toast.bad ? 'bad' : ''}`} role={s.toast.bad ? 'alert' : 'status'}>{s.toast.text}</div>}</div>
+    <Talk /><Viewer />{s.space === 'film' ? <FilmSide /> : s.space === 'decisions' ? <Decisions /> : s.page === 'etalonnage' ? <Scopes /> : <Side />}{s.finder.open && <Finder />}{s.space === 'film' ? <Boards /> : s.space !== 'studio' ? <Timeline /> : s.page === 'etalonnage' ? <GradeDeck /> : s.page === 'composition' ? <GraphDeck /> : <Timeline />}<Dialogs />{menu.node}<Numbers /><Help /><Rec />{over && <div className="over" onDragLeave={() => setOver(false)}><p>Déposez pour importer</p></div>}{s.toast && <div className={`toast ${s.toast.bad ? 'bad' : ''}`} role={s.toast.bad ? 'alert' : 'status'}>{s.toast.text}</div>}</div>
 }

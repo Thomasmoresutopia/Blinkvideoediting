@@ -1,4 +1,5 @@
 // Le bus de commandes. L'interface, la voix et l'agent passent tous par ici : ce que l'un sait faire, l'autre aussi.
+import { boardSign, layout as layBoard } from './assemble'
 import { Script, matchScript, conflicts } from './script'
 import { z } from 'zod'
 import { EFFECTS, effectDef } from '../engine/effects'
@@ -57,6 +58,14 @@ const brief = (c: Ctx, x: Clip) => ({ id: x.id, name: x.name, track: ops.getTrac
 const sel = (c: Ctx, ids?: string[]) => { const i = ids?.length ? ids : c.selection; if (!i.length) ops.err('Aucun plan indiqué ni sélectionné.'); i.forEach(x => ops.getClip(c.tl, x)); return i }
 const vis = (c: Ctx, id: string) => { const x = ops.getClip(c.tl, id); if (ops.getTrack(c.tl, x.track).kind === 'video') return x; return ops.linked(c.tl, x).find(o => ops.getTrack(c.tl, o.track).kind === 'video') ?? ops.err(`${x.name} est un plan sonore : cette commande demande un plan image.`) }
 const snd = (c: Ctx, id: string) => { const x = ops.getClip(c.tl, id); return ops.getTrack(c.tl, x.track).kind === 'audio' ? x : ops.linked(c.tl, x).find(o => ops.getTrack(c.tl, o.track).kind === 'audio') }
+// Le conducteur monté : une nouvelle timeline à chaque fois, l'ancienne reste dans le projet.
+cmd('build_board', 'Monter le conducteur', 'Monte un conducteur dans une nouvelle timeline : paroles, respirations, images de coupe. Refait la recherche des répliques au moment de monter. Rien n’est retiré des autres timelines.', { board: z.string(), name: z.string().max(80).optional(), subtitles: z.boolean().default(false), markers: z.boolean().default(false), open: z.boolean().default(true) }, (c, a) => {
+  const b = c.p.film?.boards?.find(b => b.id === a.board || b.name === a.board) ?? ops.err('Conducteur introuvable.'), L = layBoard(c.p, c.tl, b), bad = L.items.filter(i => i.issue); if (bad.length) ops.err(`À corriger dans le conducteur avant de monter : ${bad.slice(0, 5).map(i => `ligne ${b.lines.indexOf(i.line) + 1}, ${i.issue}`).join(' ; ')}.`); if (!L.clips.length) ops.err('Ce conducteur est vide.')
+  const same = Object.values(c.p.timelines).filter(t => t.name === (a.name ?? b.name) || t.name.startsWith((a.name ?? b.name) + ' v')).length, tl = newTimeline((a.name ?? b.name) + (same ? ` v${same + 1}` : ''), c.tl.width, c.tl.height, [...c.tl.fps]); tl.output = c.tl.output; if (c.tl.peak !== undefined) tl.peak = c.tl.peak; tl.tracks[1].role = 'dialogue'; const ctx = { ...c, tl, selection: [], playhead: 0 }, add = COMMANDS.get('add_clips')!, voice = L.clips.filter(x => !x.cover), over = L.clips.filter(x => x.cover)
+  const put = (l: typeof voice, o: any) => { if (!l.length) return; const had = new Set(Object.keys(tl.clips)); add.run(ctx, add.args.parse({ clips: l.map(x => ({ media: x.media, at: x.at, in: x.in, duration: x.duration, ...o })) })); for (const x of Object.values(tl.clips)) if (!had.has(x.id)) x.line = l.find(k => k.at === x.start && k.media === x.media)?.line }
+  put(voice, {}); put(over, { track: 'V2', video_only: true }); smoothCuts(tl); for (const i of L.items) if (i.line.lock) for (const x of Object.values(tl.clips)) if (x.line === i.line.id && x.media === i.media) x.hold = true; if (a.markers) for (const x of voice) { const l = b.lines.find(l => l.id === x.line)!; tl.markers.push({ id: uid('k'), by: c.by === 'agent' ? 'agent' : 'user', t: x.at, dur: x.duration, text: [l.scene, l.why].filter(Boolean).join(', ') || 'Conducteur' }) }
+  let subtitles = 0; if (a.subtitles) { const sub = COMMANDS.get('add_subtitles')!; subtitles = sub.run(ctx, sub.args.parse({})).subtitles } c.p.timelines[tl.id] = tl; if (a.open) { c.p.active = tl.id; c.select = [] } b.timeline = tl.id; b.sign = boardSign(tl); return { timeline: tl.id, name: tl.name, seconds: +toSec(tl, L.frames).toFixed(2), shots: L.clips.length, subtitles }
+})
 const merge = (a: any, b: any) => { for (const [k, v] of Object.entries(b)) { if (v === null) delete a[k]; else if (v !== undefined) a[k] = v } return a }
 
 // ——— Timelines et pistes
@@ -365,6 +374,10 @@ cmd('assemble_script', a => `Prémontage · ${a.name}`, 'Interne.', {
     subtitles = sub.run(ctx, sub.args.parse({})).subtitles
     if (!subtitles) ops.err('Aucun sous-titre lisible pour ces prises.')
   }
+  // Le prémontage validé reste dans les conducteurs du film : il se reprend, se décline et se compare.
+  const lines = takes.map((t, i) => ({ id: uid('li'), quote: a.lines[i].quote, media: t.media, near: t.from, ...(a.lines[i].why ? { why: a.lines[i].why } : {}), by: 'dit' as const })), first = tl.tracks[0].id
+  for (const x of Object.values(tl.clips)) { const i = Object.values(tl.clips).filter(y => y.track === first || !tl.clips[x.id].link).filter(y => y.track === (x.link ? first : x.track)).sort((m, n) => m.start - n.start).findIndex(y => y.start === x.start); if (i >= 0 && lines[i] && x.media === lines[i].media) x.line = lines[i].id }
+  const film = c.p.film ??= {}; film.boards = [...(film.boards ?? []), { id: uid('bd'), name: a.name, at: Date.now(), by: c.by === 'agent' ? 'agent' : 'user', margin: a.margin, ...(a.target ? { target: a.target } : {}), lines, timeline: tl.id, sign: boardSign(tl) }]
   c.p.timelines[tl.id] = tl
   c.p.active = tl.id
   c.select = []
