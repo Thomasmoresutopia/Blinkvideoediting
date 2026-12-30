@@ -2,10 +2,12 @@
 import { z } from 'zod'
 import { conform } from '../app/conform'
 import { call } from '../app/native'
+import { findBeats } from '../app/rhythm'
 import { loadPeaks, player } from '../app/player'
 import { addMedia, commit, dispatch, get, tlOf } from '../app/store'
 import { here, record } from '../voice/record'
 import { spoken } from '../voice/speech'
+import { EVERY, pulses, pulsesOn } from '../core/rhythm'
 import type { Clip, Media, Multicam, Project, Timeline } from '../core/types'
 import { chooseAngles, multicamOf, sceneTime } from '../core/post'
 import { clipEnd, fpsOf, parseTime, tc, toFrame, toSec } from '../core/util'
@@ -63,6 +65,11 @@ async function micPlaces(mc: Multicam, ms: Media[]): Promise<number[]> {
 
 export function postTools({ tool, media, ready, sheet, image, solo, Time }: Kit) {
   tool('import_timeline', 'Reprend un montage fait dans un autre logiciel : EDL, FCPXML (Final Cut, Resolve), XML de Premiere ou OTIO. Retrouve les rushes par chemin, nom, bobine et timecode, et crée une timeline. folder : où chercher les rushes. Les rushes manquants gardent leur place ; relink_media les relie ensuite.', { path: z.string(), folder: z.string().optional(), fps: z.number().optional().describe('Cadence d’une EDL, qui ne la dit pas : 23.976, 24, 25…') }, (a, c) => conform(a.path, { folder: a.folder, fps: a.fps, by: 'agent', turn: c.turn }))
+  tool('find_beats', 'Repère les temps d’une musique : allure, temps, premiers temps de mesure, accents, changements d’allure. À lancer avant de monter sur une musique. Rend les instants en secondes du fichier et, si la musique est posée, en images de la timeline. Ensuite : poser les plans sur ces images, ou cut_on_beats pour caler les coupes d’un montage existant. sure sous 0,3 : pas de pulsation nette, ne force pas les coupes.', { media: z.string(), every: z.enum(EVERY).default('temps').describe('Ce qui est listé'), from: z.number().min(0).default(0).describe('Secondes du fichier'), to: z.number().optional(), limit: z.number().int().min(1).max(400).default(120), again: z.boolean().default(false) }, async (a, c) => {
+    const m = await ready(a.media, c.signal), r = await findBeats(m.id, a.again, c.signal), l = pulses(r, a.every).filter(t => t >= a.from && t <= (a.to ?? Infinity)), tl = tlOf(), on = Object.values(tl.clips).filter(k => k.media === m.id && tl.tracks.find(t => t.id === k.track)?.kind === 'audio').sort((x, y) => x.start - y.start)
+    if (!r.beats.length) return { media: m.id, bpm: 0, sure: 0, note: 'Aucune pulsation trouvée : son trop court, silencieux ou sans attaque.' }
+    return { media: m.id, bpm: r.bpm, meter: r.meter, sure: r.sure, sections: r.sections, every: a.every, count: l.length, times: l.slice(0, a.limit), ...(l.length > a.limit ? { next_from: l[a.limit] } : {}), ...(on.length ? { in_film: on.slice(0, 4).map(k => ({ clip: k.id, frames: pulsesOn(tl, k, r, a.every).slice(0, a.limit) })) } : {}), ...(r.sure < 0.3 ? { note: 'Pulsation peu nette : ces temps sont approximatifs.' } : {}), bars_guess: 'premiers temps de mesure supposés d’après le grave' }
+  })
   tool('sync_sound', 'Synchronise les rushes avec le son enregistré à part (perche, micros-cravates) en comparant ce qu’on entend, sans clap ni timecode. Sans argument : tous les rushes et tous les sons du projet. Ensuite, monter un rush pose directement le bon son, et les plans déjà montés changent de son. Rush muet : manual, avec l’instant du clap dans l’image et dans le son.', { media: z.array(z.string()).optional(), sounds: z.array(z.string()).optional(), manual: z.strictObject({ video_s: z.number(), sound_s: z.number() }).optional().describe('Même instant dans le rush et dans le son, en secondes ; un seul rush et un seul son'), detach: z.boolean().default(false).describe('Revient au son de la caméra') }, async (a, c) => {
     const vs = a.media?.map((i: string) => media(i).id), ss = a.sounds?.map((i: string) => media(i).id); if (a.detach) return dispatch('set_sync', { links: (vs ?? Object.values(P().media).filter(m => m.sync).map(m => m.id)).map((m: string) => ({ media: m, sound: null })) }, { by: 'agent', turn: c.turn })
     if (a.manual) { if (vs?.length !== 1 || ss?.length !== 1) bad('manual demande un rush dans media et un son dans sounds.'); return dispatch('set_sync', { links: [{ media: vs[0], sound: ss[0], offset: a.manual.sound_s - a.manual.video_s, by: 'main' }] }, { by: 'agent', turn: c.turn }) }

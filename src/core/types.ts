@@ -15,6 +15,8 @@ export interface Word { t: number; d: number; w: string }
 export interface Segment { t: number; d: number; text: string; words: Word[] }
 export interface Transcript { language: string; model: string; segments: Segment[] }
 
+/** Pulsation d'une musique, en secondes du fichier. */
+export interface Rhythm { bpm: number; beats: number[]; /** Rangs des premiers temps de mesure, supposés. */ bars: number[]; meter: number; sure: number; sections: { from: number; to: number; bpm: number; level: number }[]; hits: number[] }
 export interface MediaAnalysis {
   /** Changements de plan, en secondes. */
   scenes?: number[]
@@ -44,6 +46,7 @@ export interface Media {
   /** Fichier de lecture fluide, valeurs de code préservées. */
   proxy?: string
   /** PCM 48 kHz stéréo. */
+  /** Voix distinctes entendues dans ce rush, avec leurs passages. */ voices?: import('./find').Voice[]
   pcm?: string
   peaks?: string
   strip?: string
@@ -53,6 +56,7 @@ export interface Media {
   notes?: string
   transcript?: Transcript
   analysis?: MediaAnalysis
+  rhythm?: Rhythm
   /** Heure de tournage du début du fichier, en secondes depuis minuit : timecode de la caméra ou de l'enregistreur. */
   tc?: number
   /** Son enregistré à part : temps dans ce son = temps dans le rush × (1 + drift) + offset. */
@@ -228,6 +232,10 @@ export interface Clip {
   color?: string
   /** Scène à plusieurs caméras dont ce plan montre un angle. */
   cam?: string
+  /** Plan protégé par l'utilisateur : l'agent peut le déplacer avec le montage, jamais le couper, le régler ni le retirer. */
+  hold?: boolean
+  /** Ligne du conducteur dont vient ce plan. */
+  line?: string
 }
 
 export interface Track { id: string; name: string; kind: 'video' | 'audio'; mute?: boolean; solo?: boolean; lock?: boolean; /** dB, ou courbe d'automation en images de timeline. */ gain?: Anim; pan?: Anim; fx?: AudioFx[]; /** Bus de destination ; sans lui, la sortie générale. */ bus?: string; /** Départs vers des bus, en dB. */ sends?: { bus: string; gain: number }[]; duck?: number; /** Ce que porte la piste : décide des pistes séparées à la livraison. */ role?: Role }
@@ -282,6 +290,8 @@ export interface Project {
   /** Références d'étalonnage : un plan tel qu'il était, recalculé à la demande. */
   stills?: Still[]
   brand?: Brand
+  /** Mémoire du film : intention, décisions, propositions, conducteurs. */
+  film?: import('./film').Film
 }
 
 export type Author = 'user' | 'agent' | 'voice'

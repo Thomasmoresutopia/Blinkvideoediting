@@ -2,12 +2,18 @@
 export interface Tex { t: WebGLTexture; w: number; h: number; fbo?: WebGLFramebuffer; fmt: 'f16' | 'u8' | 'f32' | 'u16' }
 
 export class ShaderError extends Error {}
+/** Un programme est encore en fabrication sur la carte graphique : redessiner un peu plus tard. */
+export class NotReady extends Error {}
 const VERT = `#version 300 es
 in vec2 a;out vec2 vUv;void main(){vUv=a*.5+.5;gl_Position=vec4(a,0.,1.);}`
 
 export class GL {
   gl: WebGL2RenderingContext
   private progs = new Map<string, { p: WebGLProgram; u: Map<string, WebGLUniformLocation | null> }>()
+  private soon = new Map<string, { p: WebGLProgram; v: WebGLShader; f: WebGLShader; sync: WebGLSync | null }>()
+  private par: KHR_parallel_shader_compile | null
+  /** Vrai pendant le dessin de la visionneuse : un programme pas encore prêt lève `NotReady` au lieu de figer toute la fenêtre jusqu'à la fin de sa compilation. */
+  patient = false
   private pool = new Map<string, Tex[]>()
   private live = new Set<Tex>()
   private cur!: { p: WebGLProgram; u: Map<string, WebGLUniformLocation | null> }
@@ -25,7 +31,7 @@ export class GL {
     this.gl = gl
     if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) throw new Error('La carte graphique ne gère pas le rendu flottant.')
     gl.getExtension('OES_texture_float_linear')
-    this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE)
+    this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE); this.par = gl.getExtension('KHR_parallel_shader_compile')
     const b = this.tri = gl.createBuffer()!; gl.bindBuffer(gl.ARRAY_BUFFER, b)
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
@@ -35,18 +41,23 @@ export class GL {
   }
   compile(frag: string) {
     const hit = this.progs.get(frag); if (hit) return hit
-    const gl = this.gl, mk = (type: number, src: string) => {
-      const s = gl.createShader(type)!; gl.shaderSource(s, src); gl.compileShader(s)
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) { const log = gl.getShaderInfoLog(s) ?? ''; gl.deleteShader(s); throw new ShaderError(log) }
-      return s
-    }
-    const p = gl.createProgram()!; const v = mk(gl.VERTEX_SHADER, VERT), f = mk(gl.FRAGMENT_SHADER, frag)
-    gl.attachShader(p, v); gl.attachShader(p, f); gl.bindAttribLocation(p, 0, 'a'); gl.linkProgram(p)
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new ShaderError(gl.getProgramInfoLog(p) ?? 'link')
+    const gl = this.gl; let q = this.soon.get(frag)
+    if (!q) {
+      const mk = (type: number, src: string) => { const s = gl.createShader(type)!; gl.shaderSource(s, src); gl.compileShader(s); return s }
+      const p = gl.createProgram()!, v = mk(gl.VERTEX_SHADER, VERT), f = mk(gl.FRAGMENT_SHADER, frag)
+      gl.attachShader(p, v); gl.attachShader(p, f); gl.bindAttribLocation(p, 0, 'a'); gl.linkProgram(p); q = { p, v, f, sync: null }
+      if (this.patient) { q.sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush(); this.soon.set(frag, q); throw new NotReady() }
+    } else if (this.patient && !this.baked(q)) throw new NotReady()
+    // Le résultat n'est demandé qu'ici : la moindre question posée plus tôt attendrait la carte graphique.
+    const { p, v, f } = q; this.soon.delete(frag); if (q.sync) gl.deleteSync(q.sync)
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) { const log = [v, f].map(s => gl.getShaderParameter(s, gl.COMPILE_STATUS) ? '' : gl.getShaderInfoLog(s) ?? '').join('') || (gl.getProgramInfoLog(p) ?? 'link'); for (const s of [v, f]) gl.deleteShader(s); gl.deleteProgram(p); throw new ShaderError(log) }
     gl.deleteShader(v); gl.deleteShader(f)
     const l3 = gl.getUniformLocation(p, 'uLut'); if (l3) { gl.useProgram(p); gl.uniform1i(l3, 14); if (this.cur) gl.useProgram(this.cur.p) } // un sampler3D ne peut pas partager l'unité d'un sampler2D
     const r = { p, u: new Map() }; this.progs.set(frag, r); return r
   }
+  /** Reste-t-il un programme en fabrication ? À demander avant de redessiner : recommencer l'image à chaque essai noierait la carte graphique sous un travail inutile. */
+  get baking() { for (const q of this.soon.values()) if (!this.baked(q)) return true; return false }
+  private baked(q: { p: WebGLProgram; sync: WebGLSync | null }) { const gl = this.gl; if (!q.sync || gl.isContextLost()) return true; return gl.getSyncParameter(q.sync, gl.SYNC_STATUS) === gl.SIGNALED && (!this.par || !!gl.getProgramParameter(q.p, this.par.COMPLETION_STATUS_KHR)) }
   tex(w: number, h: number, fmt: Tex['fmt'] = this.depth): Tex {
     w = Math.max(1, Math.min(this.maxTex, Math.round(w))); h = Math.max(1, Math.min(this.maxTex, Math.round(h)))
     const l = this.pool.get(`${w}x${h}${fmt}`), hit = l?.pop(); if (hit) { this.live.add(hit); return hit }

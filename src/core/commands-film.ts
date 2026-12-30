@@ -20,6 +20,9 @@ export const RAMPS: Record<string, { label: string; doc: string; v: [number, num
 }
 
 export function filmCommands({ cmd, Time, Ids, T, sel, vis, snd, merge, brief, animatable, cloneGrade, title, num }: Kit) {
+  cmd('protect_clips', (a: any) => a.on === false ? 'Lever la protection' : 'Protéger', 'Protège des plans et les sons qui leur sont liés (sélection par défaut) : l’agent peut encore les déplacer avec le montage, mais plus les couper, les régler ni les retirer. À faire quand l’utilisateur dit « garde ce plan tel quel », « ne touche plus à cette réplique ». Lever la protection (on false) revient à l’utilisateur seul.', { clips: z.array(z.string()).optional(), on: z.boolean().default(true) }, (c, a) => {
+    if (c.by === 'agent' && !a.on) ops.err('Seul l’utilisateur peut lever une protection, à la souris ou en disant « déprotège ce plan ».'); const cs = ops.withLinks(c.tl, sel(c, a.clips)); for (const x of cs) if (a.on) x.hold = true; else delete x.hold; return { clips: cs.map(x => x.id), protected: a.on }
+  })
   // ——— Sous-montages
   const plain = (t: Track) => !t.gain && !t.pan && !t.fx?.length && !t.bus && !t.sends?.length && !t.duck
   cmd('create_compound', (a: any) => `Réunir en sous-montage${a.name ? ` « ${a.name} »` : ''}`, 'Réunit des plans (sélection par défaut) en un sous-montage : une timeline à part, posée à leur place comme un seul plan. Il se coupe, se truque, s’étalonne et change de vitesse comme un rush. open_timeline l’ouvre, et tout changement s’y voit aussitôt dans le film. break_compound le défait.', { clips: z.array(z.string()).optional(), name: z.string().max(80).optional() }, (c, a) => {

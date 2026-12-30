@@ -45,11 +45,25 @@ export function unloop(ws: Word[]): Word[] {
 export function fit(ws: Word[], end: number) { for (let i = ws.length - 1, lim = end; i >= 0; i--, lim -= 0.05) { const w = ws[i]; if (w.t + w.d <= lim) continue; const e = Math.min(lim, w.t + w.d); w.t = +Math.min(w.t, lim - 0.05).toFixed(3); w.d = +Math.max(0.04, e - w.t).toFixed(3) } return ws }
 export async function dictate(pcm: Float32Array, size: string, language?: string): Promise<string> {
   let e = 0; for (const v of pcm) e += v * v; if (pcm.length < 4000 || Math.sqrt(e / pcm.length) < 0.0015) return ''
-  const t = await load(size), r = await t(pcm, { language: language || undefined, task: 'transcribe', chunk_length_s: 30, stride_length_s: 4 }), s = String(r.text ?? '').trim(); return junk.test(s) ? '' : s
+  const t = await load(size), l = language || [...await tongue(t, pcm).catch(() => new Map<string, number>())].sort((a, b) => b[1] - a[1])[0]?.[0], r = await t(pcm, { language: l || undefined, task: 'transcribe', chunk_length_s: 30, stride_length_s: 4 }), s = String(r.text ?? '').trim(); return junk.test(s) ? '' : s
+}
+/** Langue parlée, avec sa probabilité. Sans elle, la bibliothèque suppose l'anglais et *traduit* : un entretien français revenait en partie en anglais. */
+export async function tongue(t: any, a: Float32Array): Promise<Map<string, number>> {
+  const { Tensor } = await import('@huggingface/transformers'), G = t.model.generation_config; if (!G?.lang_to_id) return new Map()
+  const { input_features } = await t.processor(a.subarray(0, 480000)), r = await t.model({ input_features, decoder_input_ids: new Tensor('int64', BigInt64Array.from([BigInt(G.decoder_start_token_id)]), [1, 1]) }), L = r.logits.data as Float32Array, e = Object.entries(G.lang_to_id as Record<string, number>).map(([l, i]) => [l.replace(/[<|>]/g, ''), L[i]] as const), top = Math.max(...e.map(v => v[1])), sum = e.reduce((q, v) => q + Math.exp(v[1] - top), 0)
+  return new Map(e.map(([l, v]) => [l, Math.exp(v - top) / sum]))
+}
+/** Suit la langue d'un rush : décide sur les premiers passages parlés, puis revérifie de temps en temps, car un rush peut en contenir deux. */
+export class Tongue {
+  now = ''; private sum = new Map<string, number>(); private heard = 0; private since = 0
+  /** Faut-il écouter la langue de ce passage ? */ get due() { return !this.now || this.heard < 3 && this.sure() < 0.8 || this.since >= 12 }
+  private sure() { return (this.sum.get(this.now) ?? 0) / Math.max(1, this.heard) }
+  hear(p: Map<string, number>) { if (!p.size) return; const [l, v] = [...p].sort((a, b) => b[1] - a[1])[0]; if (this.now && this.since >= 12 && l !== this.now) { if (v < 0.9) { this.since = 0; return } this.sum.clear(); this.heard = 0 } this.since = 0; this.heard++; for (const [k, x] of p) this.sum.set(k, (this.sum.get(k) ?? 0) + x); this.now = [...this.sum].sort((a, b) => b[1] - a[1])[0][0] }
+  tick() { this.since++ }
 }
 /** Transcription longue, découpée sur les silences pour garder des temps de mots fiables. */
 export async function transcribe(f32: string, size: string, language: string | undefined, onP: (f: number, m?: string) => void, signal?: AbortSignal): Promise<Transcript> {
-  const t = await load(size, (f, m) => onP(f * 0.3, m)), fd = fs.openSync(f32, 'r'), N = fs.fstatSync(fd).size / 8, SR = 48000, segs: Transcript['segments'] = []; let pos = 0, lang = language ?? ''
+  const t = await load(size, (f, m) => onP(f * 0.3, m)), fd = fs.openSync(f32, 'r'), N = fs.fstatSync(fd).size / 8, SR = 48000, segs: Transcript['segments'] = []; let pos = 0; const spoken = new Map<string, number>(), ear = new Tongue()
   const read = (a: number, n: number) => { const b = Buffer.alloc(n * 8); fs.readSync(fd, b, 0, b.length, a * 8); return new Float32Array(b.buffer, b.byteOffset, n * 2) }
   try {
     while (pos < N) {
@@ -58,7 +72,7 @@ export async function transcribe(f32: string, size: string, language: string | u
       const m = Math.floor(n / 3), a = new Float32Array(m); let e = 0; for (let i = 0; i < m; i++) { const k = i * 6; a[i] = (x[k] + x[k + 1] + x[k + 2] + x[k + 3] + x[k + 4] + x[k + 5]) / 6; e += a[i] * a[i] }
       const voice = Math.sqrt(e / m) > 0.0012 ? await speech(a).catch(() => null) : null // modèle injoignable : on transcrit sans ce filtre
       if (Math.sqrt(e / m) > 0.0012 && (!voice || voice.reduce((q, v) => q + (v > 0.5 ? 1 : 0), 0) >= 6)) {
-        const r = await t(a, { language: lang || undefined, task: 'transcribe', return_timestamps: 'word' }), ws: Word[] = (r.chunks ?? []).filter((c: any) => c.text.trim() && c.timestamp[0] != null).map((c: any) => ({ w: c.text as string, t: +(pos / SR + c.timestamp[0]).toFixed(3), d: +Math.max(0.04, (c.timestamp[1] ?? c.timestamp[0] + 0.2) - c.timestamp[0]).toFixed(3) }))
+        if (!language && ear.due) ear.hear(await tongue(t, a).catch(() => new Map())); ear.tick(); const lang = language ?? ear.now; spoken.set(lang, (spoken.get(lang) ?? 0) + n); const r = await t(a, { language: lang || undefined, task: 'transcribe', return_timestamps: 'word' }), ws: Word[] = (r.chunks ?? []).filter((c: any) => c.text.trim() && c.timestamp[0] != null).map((c: any) => ({ w: c.text as string, t: +(pos / SR + c.timestamp[0]).toFixed(3), d: +Math.max(0.04, (c.timestamp[1] ?? c.timestamp[0] + 0.2) - c.timestamp[0]).toFixed(3) }))
         fit(ws, (pos + n) / SR)
         for (let i = 1; i < ws.length; i++) if (!/^\s/.test(ws[i].w)) { const a = ws[i - 1], b = ws.splice(i--, 1)[0]; a.w += b.w; a.d = +(b.t + b.d - a.t).toFixed(3) } // « j » + « 'aime » : un seul mot
         if (!junk.test(String(r.text ?? ''))) { let cur: Word[] = []; const flush = () => { if (cur.length && !junk.test(cur.map(w => w.w).join('')) && voiced(cur, voice, pos / SR)) segs.push({ t: cur[0].t, d: +(cur[cur.length - 1].t + cur[cur.length - 1].d - cur[0].t).toFixed(3), text: cur.map(w => w.w).join('').trim(), words: cur }); cur = [] }; for (const w of unloop(ws)) { if (cur.length && w.t - (cur[cur.length - 1].t + cur[cur.length - 1].d) > 1) flush(); cur.push(w); if (/[.!?…]$/.test(w.w.trim())) flush() } flush() }
@@ -66,5 +80,5 @@ export async function transcribe(f32: string, size: string, language: string | u
       pos += n; onP(0.3 + 0.7 * pos / N, `Transcription ${Math.round(pos / N * 100)} %`)
     }
   } finally { fs.closeSync(fd) }
-  return { language: lang || 'auto', model: size, segments: segs }
+  return { language: [...spoken].sort((x, y) => y[1] - x[1])[0]?.[0] || language || 'auto', model: size, segments: segs }
 }

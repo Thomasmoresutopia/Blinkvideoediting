@@ -19,7 +19,10 @@ export const styles = (here: string) => json(here, 'styles.json') as { id: strin
 export interface Guide { id: string; name: string; brand?: string; summary: string; style: string; use: string; kind: string; seconds?: number; size?: string; source?: string; guide?: boolean; files?: string[] }
 export const catalogue = (here: string) => json(here, 'catalogue.json') as { commit: string; guides: Guide[] }
 const RAW = 'https://raw.githubusercontent.com/nexu-io/openmotion'
-async function grab(u: string, max = 60e6) { const r = await net.fetch(u, { signal: AbortSignal.timeout(60000) }); if (!r.ok) throw new Error(`Téléchargement refusé (${r.status}) : ${u.slice(0, 120)}`); const b = Buffer.from(await r.arrayBuffer()); if (b.length > max) throw new Error('Fichier trop lourd.'); return { b, type: r.headers.get('content-type') ?? '' } }
+let gate = () => {}
+/** Refus à opposer avant tout téléchargement, selon les réglages. */
+export const setGate = (f: () => void) => { gate = f }
+async function grab(u: string, max = 60e6) { gate(); const r = await net.fetch(u, { signal: AbortSignal.timeout(60000) }); if (!r.ok) throw new Error(`Téléchargement refusé (${r.status}) : ${u.slice(0, 120)}`); const b = Buffer.from(await r.arrayBuffer()); if (b.length > max) throw new Error('Fichier trop lourd.'); return { b, type: r.headers.get('content-type') ?? '' } }
 /** Guide de mouvement complet, lu dans le dépôt d'OpenMotion. */
 export async function guide(here: string, id: string) { const c = catalogue(here), g = c.guides.find(x => x.id === id); if (!g?.guide) throw new Error('Guide inconnu.'); const t = (await grab(`${RAW}/${c.commit}/library/templates/catalog/${id}/source/motion.md`, 2e6)).b.toString('utf8'); return { ...g, files: undefined, editable: !!g.files, motion: t.replace(/```motion-(demo|board)[\s\S]*?```\n*/g, '').slice(0, 14000) } }
 /** Projet modifiable du catalogue, téléchargé puis importé comme un dossier. */
@@ -64,7 +67,7 @@ async function local(files: Record<string, string>, dir: string, notes: string[]
       const { b, type } = await grab(u), ext = /css/.test(type) ? '.css' : /javascript/.test(type) ? '.js' : path.extname(new URL(u).pathname).slice(0, 6) || '.bin', f = `distant/${crypto.createHash('sha1').update(u).digest('hex').slice(0, 12)}${ext}`; let body: Buffer | string = b
       if (ext === '.css' && deep < 3) { body = b.toString('utf8'); for (const m of new Set([...body.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)|@import\s+['"]([^'"]+)['"]/g)].map(m => m[1] ?? m[2]).filter(x => !x.startsWith('data:')))) { const l = await pull(new URL(m, u).href, deep + 1); if (l) body = body.split(m).join('/' + l) } }
       const t = safe(dir, f); fs.mkdirSync(path.dirname(t), { recursive: true }); fs.writeFileSync(t, body); got.set(u, f); return f
-    } catch { notes.push(`Introuvable en ligne : ${u.slice(0, 140)}`); return undefined }
+    } catch (e: any) { notes.push(`${/local strict/.test(e.message) ? 'Laissé en ligne, le mode local strict est actif' : 'Introuvable en ligne'} : ${u.slice(0, 140)}`); return undefined }
   }
   for (const [f, s] of Object.entries(files)) {
     if (!/\.(html?|css|svg)$/i.test(f)) continue; const urls = new Set<string>(); for (const m of s.matchAll(/<(?:script|img|video|audio|source)\b[^>]*?\ssrc\s*=\s*["'](https?:\/\/[^"']+)["']/gi)) urls.add(m[1]); for (const m of s.matchAll(/<link\b[^>]*>/gi)) if (/stylesheet|icon/i.test(m[0])) { const h = m[0].match(/href\s*=\s*["'](https?:\/\/[^"']+)["']/i); if (h) urls.add(h[1]) } for (const m of s.matchAll(/url\(\s*['"]?(https?:\/\/[^'")]+)['"]?\s*\)|@import\s+['"](https?:\/\/[^'"]+)['"]/g)) urls.add(m[1] ?? m[2])

@@ -1,4 +1,5 @@
 // Le bus de commandes. L'interface, la voix et l'agent passent tous par ici : ce que l'un sait faire, l'autre aussi.
+import { boardSign, layout as layBoard } from './assemble'
 import { Script, matchScript, conflicts } from './script'
 import { z } from 'zod'
 import { EFFECTS, effectDef } from '../engine/effects'
@@ -11,6 +12,7 @@ import { shapeOf, varsOf } from '../comp/types'
 import * as ops from './ops'
 import * as post from './post'
 import { spaceCommands } from './commands-space'
+import { rhythmCommands } from './rhythm'
 import { filmCommands } from './commands-film'
 import { groupOf } from './grades'
 import { creditRows, rollFrames, rollStep } from './credits'
@@ -57,6 +59,14 @@ const brief = (c: Ctx, x: Clip) => ({ id: x.id, name: x.name, track: ops.getTrac
 const sel = (c: Ctx, ids?: string[]) => { const i = ids?.length ? ids : c.selection; if (!i.length) ops.err('Aucun plan indiqué ni sélectionné.'); i.forEach(x => ops.getClip(c.tl, x)); return i }
 const vis = (c: Ctx, id: string) => { const x = ops.getClip(c.tl, id); if (ops.getTrack(c.tl, x.track).kind === 'video') return x; return ops.linked(c.tl, x).find(o => ops.getTrack(c.tl, o.track).kind === 'video') ?? ops.err(`${x.name} est un plan sonore : cette commande demande un plan image.`) }
 const snd = (c: Ctx, id: string) => { const x = ops.getClip(c.tl, id); return ops.getTrack(c.tl, x.track).kind === 'audio' ? x : ops.linked(c.tl, x).find(o => ops.getTrack(c.tl, o.track).kind === 'audio') }
+// Le conducteur monté : une nouvelle timeline à chaque fois, l'ancienne reste dans le projet.
+cmd('build_board', 'Monter le conducteur', 'Monte un conducteur dans une nouvelle timeline : paroles, respirations, images de coupe. Refait la recherche des répliques au moment de monter. Rien n’est retiré des autres timelines.', { board: z.string(), name: z.string().max(80).optional(), subtitles: z.boolean().default(false), markers: z.boolean().default(false), open: z.boolean().default(true) }, (c, a) => {
+  const b = c.p.film?.boards?.find(b => b.id === a.board || b.name === a.board) ?? ops.err('Conducteur introuvable.'), L = layBoard(c.p, c.tl, b), bad = L.items.filter(i => i.issue); if (bad.length) ops.err(`À corriger dans le conducteur avant de monter : ${bad.slice(0, 5).map(i => `ligne ${b.lines.indexOf(i.line) + 1}, ${i.issue}`).join(' ; ')}.`); if (!L.clips.length) ops.err('Ce conducteur est vide.')
+  const same = Object.values(c.p.timelines).filter(t => t.name === (a.name ?? b.name) || t.name.startsWith((a.name ?? b.name) + ' v')).length, tl = newTimeline((a.name ?? b.name) + (same ? ` v${same + 1}` : ''), c.tl.width, c.tl.height, [...c.tl.fps]); tl.output = c.tl.output; if (c.tl.peak !== undefined) tl.peak = c.tl.peak; tl.tracks[1].role = 'dialogue'; const ctx = { ...c, tl, selection: [], playhead: 0 }, add = COMMANDS.get('add_clips')!, voice = L.clips.filter(x => !x.cover), over = L.clips.filter(x => x.cover)
+  const put = (l: typeof voice, o: any) => { if (!l.length) return; const had = new Set(Object.keys(tl.clips)); add.run(ctx, add.args.parse({ clips: l.map(x => ({ media: x.media, at: x.at, in: x.in, duration: x.duration, ...o })) })); for (const x of Object.values(tl.clips)) if (!had.has(x.id)) x.line = l.find(k => k.at === x.start && k.media === x.media)?.line }
+  put(voice, {}); put(over, { track: 'V2', video_only: true }); smoothCuts(tl); for (const i of L.items) if (i.line.lock) for (const x of Object.values(tl.clips)) if (x.line === i.line.id && x.media === i.media) x.hold = true; if (a.markers) for (const x of voice) { const l = b.lines.find(l => l.id === x.line)!; tl.markers.push({ id: uid('k'), by: c.by === 'agent' ? 'agent' : 'user', t: x.at, dur: x.duration, text: [l.scene, l.why].filter(Boolean).join(', ') || 'Conducteur' }) }
+  let subtitles = 0; if (a.subtitles) { const sub = COMMANDS.get('add_subtitles')!; subtitles = sub.run(ctx, sub.args.parse({})).subtitles } c.p.timelines[tl.id] = tl; if (a.open) { c.p.active = tl.id; c.select = [] } b.timeline = tl.id; b.sign = boardSign(tl); return { timeline: tl.id, name: tl.name, seconds: +toSec(tl, L.frames).toFixed(2), shots: L.clips.length, subtitles }
+})
 const merge = (a: any, b: any) => { for (const [k, v] of Object.entries(b)) { if (v === null) delete a[k]; else if (v !== undefined) a[k] = v } return a }
 
 // ——— Timelines et pistes
@@ -79,7 +89,7 @@ cmd('delete_track', 'Supprimer la piste', 'Supprime une piste et ses plans.', { 
 // ——— Montage
 const Add = z.strictObject({ media: z.string(), in: z.number().optional().describe('Début dans la source, en secondes'), out: z.number().optional().describe('Fin dans la source, en secondes'), at: Time.optional().describe('Position ; par défaut à la suite'), track: z.string().optional(), duration: Time.optional().describe('Durée (images fixes)'), name: z.string().optional(), hp: z.number().min(0).max(1000).optional().describe('Coupe-bas du son, Hz'), until: Time.optional().describe('Montage à quatre points : le passage in-out remplit exactement de at à until, en changeant de vitesse'), video_only: z.boolean().optional(), audio_only: z.boolean().optional() })
 cmd('add_clips', a => a.clips.length > 1 ? `Monter ${a.clips.length} plans` : 'Monter un plan', "Pose des plans dans la timeline, dans l'ordre donné, en une seule étape annulable. Sans `at`, chaque plan suit le précédent (bout à bout). mode insert décale la suite, overwrite recouvre. Le son synchrone est posé et lié automatiquement.", { clips: z.array(Add).min(1), mode: z.enum(['overwrite', 'insert']).default('overwrite') }, (c, a) => {
-  const out: any[] = []; let cursor: number | null = null
+  const out: any[] = [], ends = ops.trackEnds(c.tl); let cursor: number | null = null
   // « V2 » demandé alors que seule V1 existe : on ajoute la piste au lieu d'échouer.
   for (const s of a.clips) { const w = /^([VA])([1-9])$/.exec(s.track ?? ''), kind = w?.[1] === 'V' ? 'video' as const : 'audio' as const; if (w) while (!c.tl.tracks.some(t => t.name === s.track || t.id === s.track) && c.tl.tracks.filter(t => t.kind === kind).length < +w[2]) ops.addTrack(c.tl, kind) }
   for (const s of a.clips) {
@@ -89,13 +99,13 @@ cmd('add_clips', a => a.clips.length > 1 ? `Monter ${a.clips.length} plans` : 'M
     if (len < 1) ops.err(`Plan vide : ${m.name} de ${inn} à ${s.out}.`)
     const hasV = m.kind !== 'audio' && !s.audio_only, hasA = (m.hasAudio || !!m.sync && m.kind === 'video') && !s.video_only
     const vt: any = hasV ? s.track && ops.getTrack(c.tl, s.track).kind === 'video' ? ops.getTrack(c.tl, s.track) : c.tl.tracks.find(t => t.kind === 'video' && !t.lock) : undefined
-    const at0: number = s.at !== undefined ? T(c, s.at) : cursor ?? (hasV ? Math.max(0, ...clipsOn(c.tl, vt.id).map(clipEnd)) : s.track ? Math.max(0, ...clipsOn(c.tl, ops.getTrack(c.tl, s.track).id).map(clipEnd)) : 0)
+    const at0: number = s.at !== undefined ? T(c, s.at) : cursor ?? (hasV ? ends.get(vt.id) ?? 0 : s.track ? ends.get(ops.getTrack(c.tl, s.track).id) ?? 0 : 0)
     const set: Clip[] = [], link = hasV && hasA ? uid('l') : undefined
     if (hasV) set.push({ ...ops.mediaClip(m, vt.id, at0, len, inn, s.name), link })
     if (hasA) { const vi = hasV ? c.tl.tracks.filter(t => t.kind === 'video').indexOf(vt) : 0, as = c.tl.tracks.filter(t => t.kind === 'audio'); let atk = s.track && ops.getTrack(c.tl, s.track).kind === 'audio' ? ops.getTrack(c.tl, s.track) : hasV ? as[vi] : undefined; const own = as[vi], bed = own && a.mode === 'insert' && clipsOn(c.tl, own.id).some(x => x.start < at0 && clipEnd(x) > at0 && ops.isBed(c.tl, x)); if (!atk || atk.lock) atk = hasV && own && !own.lock && !bed ? own : ops.freeTrack(c.tl, 'audio', at0, at0 + len); const q = hasV ? post.soundFor(c.p, m, inn, toSec(c.tl, len)) : null; if (q || m.hasAudio) set.push({ ...ops.mediaClip(q?.media ?? m, atk.id, at0, len, q?.in ?? inn, s.name), link, ...(s.hp ? { audio: { hp: s.hp } } : {}) }) }
     if (s.until !== undefined) { const n = T(c, s.until) - at0; if (n < 1) ops.err('until doit venir après at.'); if (m.kind !== 'image') { const v = len / n; if (v < 0.05 || v > 20) ops.err(`Il faudrait une vitesse de ${v.toFixed(2)} : choisissez un passage plus proche de la durée à remplir.`); if (Math.abs(v - 1) > 1e-6) for (const x of set) x.speed = v } for (const x of set) x.dur = n }
     for (const x of set) ops.limitToSource(c.p, c.tl, x)
-    ops.place(c.tl, set, a.mode); cursor = Math.max(...set.map(clipEnd)); out.push(...set.map(x => brief(c, x)))
+    ops.place(c.tl, set, a.mode, ends); cursor = Math.max(...set.map(clipEnd)); out.push(...set.map(x => brief(c, x)))
   }
   c.select = out.map(x => x.id); return { clips: out }
 })
@@ -260,6 +270,7 @@ cmd('apply_look', a => `Appliquer le look ${a.look}`, `Ajoute un look à la suit
 })
 
 filmCommands({ cmd: cmd as any, Time, Ids, T, sel, vis, snd, merge, brief, animatable, cloneGrade, title: () => TitleShape, num })
+rhythmCommands({ cmd: cmd as any, Time, Ids, T, sel, vis, snd, merge, brief, animatable, cloneGrade, title: () => TitleShape, num })
 spaceCommands({ cmd: cmd as any, Time, Ids, T, sel, vis, snd, merge, brief, animatable, cloneGrade, title: () => TitleShape, num }, { checkParams: (c, type, v) => nodeParams(c.p, type, v), topVideo })
 
 // ——— Effets, masques, suivi
@@ -365,6 +376,10 @@ cmd('assemble_script', a => `Prémontage · ${a.name}`, 'Interne.', {
     subtitles = sub.run(ctx, sub.args.parse({})).subtitles
     if (!subtitles) ops.err('Aucun sous-titre lisible pour ces prises.')
   }
+  // Le prémontage validé reste dans les conducteurs du film : il se reprend, se décline et se compare.
+  const lines = takes.map((t, i) => ({ id: uid('li'), quote: a.lines[i].quote, media: t.media, near: t.from, ...(a.lines[i].why ? { why: a.lines[i].why } : {}), by: 'dit' as const })), first = tl.tracks[0].id
+  for (const x of Object.values(tl.clips)) { const i = Object.values(tl.clips).filter(y => y.track === first || !tl.clips[x.id].link).filter(y => y.track === (x.link ? first : x.track)).sort((m, n) => m.start - n.start).findIndex(y => y.start === x.start); if (i >= 0 && lines[i] && x.media === lines[i].media) x.line = lines[i].id }
+  const film = c.p.film ??= {}; film.boards = [...(film.boards ?? []), { id: uid('bd'), name: a.name, at: Date.now(), by: c.by === 'agent' ? 'agent' : 'user', margin: a.margin, ...(a.target ? { target: a.target } : {}), lines, timeline: tl.id, sign: boardSign(tl) }]
   c.p.timelines[tl.id] = tl
   c.p.active = tl.id
   c.select = []

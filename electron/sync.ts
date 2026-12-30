@@ -30,6 +30,11 @@ export function listen(pcm: Int16Array): Sound {
   })
   const sum = new Float64Array(n + 1); for (let i = 0; i < n; i++) { let e = 0; for (const b of bands) e += b[i] * b[i]; sum[i + 1] = sum[i] + e } return { pcm, n, bands, sum }
 }
+/** Tout le son d'un fichier en mono, à la fréquence voulue. */
+export async function decode(file: string, rate: number, signal?: AbortSignal): Promise<Float32Array> {
+  const parts: Buffer[] = []; await new Promise<void>((ok, no) => { const c = spawn(F.ffmpegPath(), ['-hide_banner', '-nostdin', '-loglevel', 'error', '-i', file, '-vn', '-map', '0:a:0', '-af', `aresample=${rate}:async=1:first_pts=0`, '-ac', '1', '-f', 'f32le', 'pipe:1'], { windowsHide: true }), stop = () => c.kill('SIGKILL'); signal?.addEventListener('abort', stop); c.stdout.on('data', d => parts.push(d)); c.on('error', no); c.on('close', x => { signal?.removeEventListener('abort', stop); signal?.aborted ? no(new Error('Annulé')) : x && !parts.length ? no(new Error('Son illisible.')) : ok() }) })
+  const b = Buffer.concat(parts), u = new Uint8Array(b.length & ~3); u.set(b.subarray(0, u.length)); return new Float32Array(u.buffer)
+}
 export async function load(file: string, signal?: AbortSignal): Promise<Sound> {
   const parts: Buffer[] = []; await new Promise<void>((ok, no) => { const c = spawn(F.ffmpegPath(), ['-hide_banner', '-nostdin', '-loglevel', 'error', '-i', file, '-vn', '-map', '0:a:0', '-af', 'aresample=8000:async=1:first_pts=0', '-ac', '1', '-f', 's16le', 'pipe:1'], { windowsHide: true }), stop = () => c.kill('SIGKILL'); signal?.addEventListener('abort', stop); c.stdout.on('data', d => parts.push(d)); c.on('error', no); c.on('close', x => { signal?.removeEventListener('abort', stop); signal?.aborted ? no(new Error('Annulé')) : x && !parts.length ? no(new Error('Son illisible.')) : ok() }) })
   const b = Buffer.concat(parts), u = new Uint8Array(b.length & ~1); u.set(b.subarray(0, u.length)); return listen(new Int16Array(u.buffer))

@@ -230,12 +230,15 @@ export function closeGaps(tl: Timeline, track: string): number {
   for (const [a, b] of holes.reverse()) closeGap(tl, a, b)
   return holes.length
 }
+/** Fin de chaque piste. Tenue à jour pendant une longue pose, elle évite de relire tout le montage à chaque plan. */
+export const trackEnds = (tl: Timeline) => { const m = new Map<string, number>(); for (const c of Object.values(tl.clips)) m.set(c.track, Math.max(m.get(c.track) ?? 0, clipEnd(c))); return m }
 /** Pose un plan déjà construit. */
-export function place(tl: Timeline, cs: Clip[], mode: 'overwrite' | 'insert') {
+export function place(tl: Timeline, cs: Clip[], mode: 'overwrite' | 'insert', ends?: Map<string, number>) {
   for (const c of cs) unlocked(tl, c.track)
   const start = Math.min(...cs.map(c => c.start)), d = Math.max(...cs.map(clipEnd)) - start
   if (mode === 'insert') openGap(tl, start, d, {}, new Set(cs.map(c => c.track)))
-  for (const c of cs) { carve(tl, c.track, c.start, clipEnd(c), cs.map(x => x.id)); tl.clips[c.id] = c }
+  for (const c of cs) { if (mode === 'insert' || !ends || c.start < (ends.get(c.track) ?? 0)) carve(tl, c.track, c.start, clipEnd(c), cs.map(x => x.id)); tl.clips[c.id] = c; ends?.set(c.track, Math.max(ends.get(c.track) ?? 0, clipEnd(c))) }
+  if (mode === 'insert' && ends) { ends.clear(); for (const [k, v] of trackEnds(tl)) ends.set(k, v) }
 }
 export function moveClips(tl: Timeline, ids: string[], delta: number, trackDelta = 0, mode: 'overwrite' | 'insert' = 'overwrite') {
   let cs = withLinks(tl, ids); const main = new Set(ids), own = new Set(cs.map(c => c.id)), bs = blocksOf(tl, cs)
