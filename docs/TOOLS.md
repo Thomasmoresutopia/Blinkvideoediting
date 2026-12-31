@@ -44,6 +44,8 @@ La demande 3.0 nommait vingt-trois outils. Certains sont regroupés, parce qu'un
 | `story_board` | Conducteurs nommés : créer, corriger, couvrir, relier au montage, monter |
 | `mission` | Travail long en étapes, repris après une coupure, avec limites de durée, d'essais et de dépense |
 | `understand_rushes`, `annotate_shot`, `explore_film` | Lire les rushes, les annoter, parcourir le graphe du film |
+| `get_project_context` | Tout ce que l'application sait du film, une ligne par rush ; `query` les range selon une demande |
+| `settings` avec `reading` | Lire les rushes tout seul en arrière-plan, ou non |
 | `protect_clips` | Verrouiller des plans ; seul l'utilisateur les déverrouille |
 | `find_beats`, `cut_on_beats` | Temps d'une musique, et coupes calées dessus |
 | `place_object`, `check_anchor` | Poser un objet dans un plan filmé, mesurer s'il glisse |

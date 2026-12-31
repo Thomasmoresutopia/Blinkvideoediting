@@ -17,6 +17,8 @@ const turn = await S(() => window.cc.get().turns.at(-1).items.map(i => i.text ??
 ok('le passage monté est connu', (await T('get_project_context', { query: 'registre' })).known[0].includes('déjà monté'))
 // Réglage : dit par l'agent, montré dans les Réglages.
 ok('réglage lu', (await T('settings')).reading === 'oui'); ok('coupé par l’agent', (await T('settings', { reading: 'non' })).reading === 'non'); await S(() => window.cc.set({ dialog: 'settings' })); await w.waitForSelector('text=Lire les rushes en arrière-plan'); if (process.env.SHOT) await w.screenshot({ path: process.env.SHOT + '/reglage.png' }); await S(() => window.cc.set({ dialog: null }))
+// La lecture demandée rend directement ce qu'elle a compris.
+const U = await T('understand_rushes', { media: [M[1].id], content: true, again: true, transcribe: true }); ok('understand_rushes rend le rush résumé', U.known?.length === 1 && /passages?/.test(U.known[0]) && !U.read[0].error, U); const F = await T('search_shots', { query: 'un bateau', look: false }); ok('recherche par description', F.results.length > 0, F)
 // Projet neuf, mêmes fichiers : rien n'est recalculé. La lecture coupée ne démarre pas ; rallumée, elle reprend.
 await T('project', { action: 'new', name: 'Lecture 2' }); await T('import_media', { paths: [E, ...films] }); await wait(4000); ok('coupée, elle ne lit rien', await S(() => !Object.keys(window.cc.get().project.film?.cards ?? {}).length)); t = Date.now(); await T('settings', { reading: 'oui' }); await done(40000); console.log('     relu en', ((Date.now() - t) / 1000).toFixed(1), 's'); ok('relire les mêmes rushes est presque immédiat', Date.now() - t < 25000)
 // Un rush illisible n'est pas retenté en boucle, et le dit.

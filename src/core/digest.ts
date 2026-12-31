@@ -75,7 +75,7 @@ function again(p: Project): Repeat[] {
   const at = new Map<string, { m: string; s: Segment; w: Set<string> }[]>(), g: { w: Set<string>; text: string; takes: { media: string; from: number; to: number }[] }[] = []
   for (const m of Object.values(p.media)) for (const s of m.transcript?.segments ?? []) { const w = new Set(wordsAt(s)); if (w.size < 4) continue; const x = { m: m.id, s, w }, keys = rarest(w); const tried = new Set<object>(); let home: typeof g[number] | undefined
     for (const k of keys) for (const y of at.get(k) ?? []) { if (tried.has(y)) continue; tried.add(y); let c = 0; for (const q of w) if (y.w.has(q)) c++; if (c / (w.size + y.w.size - c) >= 0.6) { home = g.find(z => z.w === y.w || z.takes.some(t => t.media === y.m && t.from === y.s.t)); if (!home) g.push(home = { w: y.w, text: y.s.text.trim(), takes: [{ media: y.m, from: y.s.t, to: y.s.t + y.s.d }] }); break } if (home) break }
-    if (home) home.takes.push({ media: m.id, from: s.t, to: s.t + s.d }); for (const k of keys) { const l = at.get(k) ?? []; if (l.length < 40) { l.push(x); at.set(k, l) } } }
+    if (home) home.takes.push({ media: m.id, from: s.t, to: s.t + s.d }); for (const k of keys) { const l = at.get(k) ?? []; if (l.length < 12) { l.push(x); at.set(k, l) } } }
   return g.sort((a, b) => b.takes.length - a.takes.length).slice(0, 12).map(({ text, takes }) => ({ text: cut(text, 110), takes: takes.map(t => ({ media: t.media, from: n1(t.from), to: n1(t.to) })) }))
 }
 /** Le montage ouvert, en deux lignes. */

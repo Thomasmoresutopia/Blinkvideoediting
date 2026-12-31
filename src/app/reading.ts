@@ -40,7 +40,7 @@ async function go() {
   try {
     while (readingOn()) {
       const can = await call<Can>('reading.can').catch(() => null); if (!can) break; if (!can.room) { tell({ now: undefined, left: 0, why: 'Lecture des rushes en pause : le disque est presque plein.' }); return }
-      const l = todo(can); if (!l.length) break; if (taken()) { tell({ now: undefined, left: l.length }); plan(1500); return }
+      const l = todo(can); if (!l.length) { if (can.battery && todo({ ...can, battery: false }).length) { tell({ now: undefined, left: 0, why: 'La suite de la lecture (paroles, contenu) attend le secteur.' }); plan(60000); return } break } if (taken()) { tell({ now: undefined, left: l.length }); plan(1500); return }
       const { m, step } = l[0], c = stop = new AbortController(), id = get().project.id; tell({ now: { media: m.id, step }, left: l.length, why: undefined }); did = true
       try { await one(get().project.media[m.id] ?? m, step, c.signal) } catch { if (!c.signal.aborted) failed.add(id + m.id + step) } finally { stop = undefined }
       if (!c.signal.aborted && todo(can).some(x => x.m.id === m.id && x.step === step)) failed.add(id + m.id + step)

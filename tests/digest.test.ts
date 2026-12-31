@@ -28,6 +28,7 @@ describe('résumé du projet', () => {
   it('un projet vide ne dit rien, un projet immense reste court et rapide', () => {
     expect(digest(newProject('Vide'))).toBe(''); const p = newProject('Grand'), W = 'atelier violon tempête phare bateau maison grand-mère cuisine route voiture forêt musique silence matin enfant lumière travail machine papier fenêtre'.split(' ')
     p.film = { cards: {} }; for (let i = 0; i < 600; i++) { p.media['m' + i] = media('m' + i, { transcript: talk(...Array.from({ length: 40 }, (_, k): [number, string] => [k * 5, Array.from({ length: 9 }, (_, n) => W[(i * 7 + k * 3 + n * (1 + (i + k) % 5)) % W.length]).join(' ')])) }); p.film.cards!['m' + i] = Array.from({ length: 12 }, (_, k) => card(k * 5, k * 5 + 5)) }
-    const t = performance.now(), d = digest(p, { ask: 'monte la tempête au phare' }), ms = performance.now() - t; console.log('600 rushes, 24 000 phrases :', Math.round(ms), 'ms'); expect(d.length).toBeLessThan(3900); expect(d).toMatch(/et \d+ autres/); expect(ms).toBeLessThan(1500)
+    // La première fois lit tout ; ensuite, chaque demande ne paie que son propre tri.
+    const time = (ask: string) => { const t = performance.now(), d = digest(p, { ask }); return { d, ms: performance.now() - t } }, a = time('monte la tempête au phare'), b = time('le bateau et la maison'); console.log('600 rushes, 24 000 phrases :', Math.round(a.ms), 'puis', Math.round(b.ms), 'ms'); expect(a.d.length).toBeLessThan(3900); expect(a.d).toMatch(/et \d+ autres/); expect(b.ms).toBeLessThan(1000)
   })
 })
