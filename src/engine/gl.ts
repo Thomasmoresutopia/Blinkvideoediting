@@ -83,7 +83,8 @@ export class GL {
   drop(t: Tex) { this.gl.deleteTexture(t.t); if (t.fbo) this.gl.deleteFramebuffer(t.fbo) }
   /** Un autre moteur vient de dessiner dans ce contexte : on oublie ce qu'on croyait posé, et on repose le triangle plein écran. */
   forget() { const gl = this.gl; this.bound = []; gl.bindVertexArray(null); gl.bindBuffer(gl.ARRAY_BUFFER, this.tri); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); for (let i = 0; i < 16; i++) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, null) } }
-  use(frag: string) { this.cur = this.compile(frag); this.gl.useProgram(this.cur.p); this.unit = 0; return this }
+  private last = ''
+  use(frag: string) { if (this.clocks) { let l = this.label.get(frag); if (!l) { let h = 0; for (let i = 0; i < frag.length; i++) h = (h * 31 + frag.charCodeAt(i)) | 0; this.label.set(frag, l = (frag.match(/\/\/#(\w+)/)?.[1] ?? '') + '#' + (h >>> 0).toString(36) + ' ' + [...frag.matchAll(/uniform \w+ (u\w+)/g)].slice(0, 4).map(m => m[1]).join(',')) } this.last = l } this.cur = this.compile(frag); this.gl.useProgram(this.cur.p); this.unit = 0; return this }
   loc(n: string) { let l = this.cur.u.get(n); if (l === undefined) { l = this.gl.getUniformLocation(this.cur.p, n); this.cur.u.set(n, l) } return l }
   f(n: string, ...v: number[]) { const l = this.loc(n), gl = this.gl; if (l) v.length === 1 ? gl.uniform1f(l, v[0]) : v.length === 2 ? gl.uniform2f(l, v[0], v[1]) : v.length === 3 ? gl.uniform3f(l, v[0], v[1], v[2]) : gl.uniform4f(l, v[0], v[1], v[2], v[3]); return this }
   i(n: string, v: number) { const l = this.loc(n); if (l) this.gl.uniform1i(l, v); return this }
@@ -94,11 +95,17 @@ export class GL {
     const l = this.loc(n); if (!l) return this
     const gl = this.gl; gl.activeTexture(gl.TEXTURE0 + this.unit); const x = t && 't' in (t as any) ? (t as Tex).t : t as WebGLTexture; gl.bindTexture(target, x); if (target === gl.TEXTURE_2D) this.bound[this.unit] = x; gl.uniform1i(l, this.unit++); return this
   }
+  /** Banc de mesure : temps réel de chaque passe sur la carte graphique, quand elle sait le dire. */
+  private clocks?: { ext: any; wait: { q: WebGLQuery; k: string }[]; sum: Map<string, { n: number; ms: number }> }
+  time(on: boolean) { const ext = on && this.gl.getExtension('EXT_disjoint_timer_query_webgl2'); this.clocks = ext ? { ext, wait: [], sum: new Map() } : undefined; return !!ext }
+  times() { const c = this.clocks, gl = this.gl; if (!c) return []; while (c.wait.length && gl.getQueryParameter(c.wait[0].q, gl.QUERY_RESULT_AVAILABLE)) { const { q, k } = c.wait.shift()!, s = c.sum.get(k) ?? { n: 0, ms: 0 }; s.n++; s.ms += gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6; c.sum.set(k, s); gl.deleteQuery(q) } return [...c.sum].map(([k, s]) => ({ passe: k, n: s.n, ms: +(s.ms / s.n).toFixed(2) })).sort((a, b) => b.n * b.ms - a.n * a.ms) }
+  private label = new Map<string, string>()
   draw(to: Tex | null, w?: number, h?: number) {
     // Une texture recyclée peut être restée sur une unité que le programme déclare sans s'en servir. WebGL refuserait alors le dessin et la passe garderait une image périmée.
     if (to) for (let u = 0; u < this.bound.length; u++) if (this.bound[u] === to.t) { this.none ??= this.scratch(); this.gl.activeTexture(this.gl.TEXTURE0 + u); this.gl.bindTexture(this.gl.TEXTURE_2D, this.none); this.bound[u] = this.none }
     const gl = this.gl; gl.bindFramebuffer(gl.FRAMEBUFFER, to?.fbo ?? null); gl.viewport(0, 0, to?.w ?? w ?? gl.drawingBufferWidth, to?.h ?? h ?? gl.drawingBufferHeight)
-    gl.drawArrays(gl.TRIANGLES, 0, 3); return to!
+    const c = this.clocks; if (!c) { gl.drawArrays(gl.TRIANGLES, 0, 3); return to! }
+    const q = gl.createQuery()!; gl.beginQuery(c.ext.TIME_ELAPSED_EXT, q); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.endQuery(c.ext.TIME_ELAPSED_EXT); c.wait.push({ q, k: `${this.last} ${to?.w ?? 0}x${to?.h ?? 0} ${to?.fmt ?? 'ecran'}` }); return to!
   }
   clear(t: Tex, c: [number, number, number, number] = [0, 0, 0, 0]) { const gl = this.gl; gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo!); gl.viewport(0, 0, t.w, t.h); gl.clearColor(...c); gl.clear(gl.COLOR_BUFFER_BIT); return t }
 }
