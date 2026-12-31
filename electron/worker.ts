@@ -5,6 +5,7 @@ import * as Shots from './shots'
 import * as S from './speech'
 import * as Beats from './beats'
 import * as Sync from './sync'
+import * as E from './embed'
 import * as V from './vision'
 import { prepared } from './warp'
 import { modelsFetch } from './fetch-models'
@@ -17,7 +18,7 @@ const fns: Record<string, (a: any, p: (f: number, m?: string) => void, s: AbortS
   init: async a => { models = a.models; F.configure(a.ffmpeg, a.cache); V.setModelDir(a.models); S.setSpeechDir(a.models + '/whisper') },
   geminiCuts: (a, p, s) => boundaries(a.media,s),
   geminiParts: (a, p, s) => prepareParts(a.items,a.size,s),
-  see: (a, p, s) => Shots.see(a.media, a.cuts, { vectors: a.vectors, models: a.models }, p, s),
+  see: (a, p, s) => { F.setChip(a.chip); return Shots.see(a.media, a.cuts, { vectors: a.vectors, models: a.models, quiet: a.quiet }, p, s) },
   voices: (a, p, s) => Shots.voices(a.media, a.speech, p, s),
   rank: a => Shots.rank(a),
   segment: (a, p, s) => V.segment(a.media, a.range, a.clicks, a.out, p, s),
@@ -27,7 +28,7 @@ const fns: Record<string, (a: any, p: (f: number, m?: string) => void, s: AbortS
   remove: (a, p, s) => V.removeObject(a.media, a.matte, a.range, a.grow, a.out, p, s),
   interpolate: (a, p, s) => V.interpolate(a.media, a.range, a.factor, a.out, p, s),
   upscale: (a, p, s) => V.upscale(a.media, a.range, a.factor, a.out, p, s),
-  transcribe: (a, p, s) => S.transcribe(a.pcm, a.size, a.language, p, s),
+  transcribe: (a, p, s) => S.transcribe(a.pcm, a.size, a.language, p, s, { quiet: a.quiet, mono: a.mono }),
   dictate: a => S.dictate(new Float32Array(a.pcm.buffer ?? a.pcm, a.pcm.byteOffset ?? 0, (a.pcm.byteLength ?? 0) / 4), a.size, a.language),
   warm: async (a, p) => { await S.load(a.size, p) },
   /** Compare des sons deux à deux ; chacun n'est lu qu'une fois. */
@@ -37,6 +38,8 @@ const fns: Record<string, (a: any, p: (f: number, m?: string) => void, s: AbortS
   },
   /** Temps d'une musique. */
   beats: async (a: { path: string }, p, s) => { p(0.05, 'Écoute'); const x = await Sync.decode(a.path, Beats.RATE, s); p(0.4, 'Recherche des temps'); if (s.aborted) throw new Error('Annulé'); return Beats.beats(x) },
+  /** Rend la mémoire des gros modèles après une lecture de fond, si personne d'autre ne s'en sert. */
+  rest: async () => { if (live.size > 1) return; await E.rest(0); await S.free() },
   warp: a => prepared(a.path, a.filter, a.warp),
   backend: async () => V.backend(),
 }

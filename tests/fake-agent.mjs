@@ -15,6 +15,11 @@ const steps = {
     await T('add_clips',{clips:[{media:hit.media,in:hit.from+2,out:hit.from+4}]})
     await say('Départ monté.')
   },
+  // Rien n'est relu : le résumé joint à la demande suffit pour poser le bon passage.
+  async 'Pose la phrase où elle parle du registre'(ctx) {
+    const known = ctx.split('ce que l’application sait du projet')[1] ?? '', l = known.split('\n').find(x => /registre/i.test(x)), id = l?.split(' ')[0], hit = l && [...l.matchAll(/\[([\d.]+)-([\d.]+)\][^«]*« ([^»]*)»/g)].find(m => /registre/i.test(m[3])); if (!hit) throw Error('Résumé du projet absent du contexte')
+    if (known.split('\n').findIndex(x => /registre/i.test(x)) > 4) throw Error('Le rush utile ne passe pas devant'); await T('add_clips', { clips: [{ media: id, in: +hit[1], out: +hit[2] }] }); await say('Phrase posée.')
+  },
   async narration() { await say('Première phrase. '); await wait(1600); await say('La suite arrive. Fin du texte.') },
   async 'Analyse cette vidéo'() {
     const tools = await mcp.listTools()

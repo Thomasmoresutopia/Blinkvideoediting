@@ -23,16 +23,19 @@ export const decoding = (codec: string | undefined, pix: string, w: number, h: n
 
 const live = new Set<ChildProcess>()
 export const killAll = () => { for (const c of live) c.kill('SIGKILL') }
-export interface RunOpts { onProgress?: (sec: number) => void; onStdout?: (b: Buffer) => void; signal?: AbortSignal; input?: Buffer; /** Priorité basse (0 à 19) : la préparation de fond ne doit pas gêner le montage. */ nice?: number }
+export interface RunOpts { onProgress?: (sec: number) => void; onStdout?: (b: Buffer) => void; signal?: AbortSignal; input?: Buffer; /** Sorties de plus : la n-ième est lue sur pipe:3+n. */ pipes?: ((s: import('node:stream').Readable) => void)[]; /** Priorité basse (0 à 19) : la préparation de fond ne doit pas gêner le montage. */ nice?: number }
 /** Lance FFmpeg et renvoie sa sortie d'erreur ; rejette avec un message court et lisible. */
 const slow = new Set<ChildProcess>(), UNIX = process.platform !== 'win32'; let held = false
+const calmed: (() => void)[] = []
+/** Attend la fin d'une lecture ou d'un export avant de poursuivre un calcul de fond. */
+export const calm = (signal?: AbortSignal) => !held || signal?.aborted ? Promise.resolve() : new Promise<void>(ok => { calmed.push(ok); signal?.addEventListener('abort', () => ok(), { once: true }) })
 /** Suspend les copies de fond pendant un export : toute la machine va au film. Windows ne sait pas suspendre un programme, la priorité basse y suffit. */
-export function hold(on: boolean) { if (on === held) return; held = on; if (UNIX) for (const c of slow) c.kill(on ? 'SIGSTOP' : 'SIGCONT') }
+export function hold(on: boolean) { if (on === held) return; held = on; if (!on) for (const f of calmed.splice(0)) f(); if (UNIX) for (const c of slow) c.kill(on ? 'SIGSTOP' : 'SIGCONT') }
 export function run(args: string[], o: RunOpts = {}): Promise<string> {
   return new Promise((ok, no) => {
-    const c = spawn(FF, ['-hide_banner', '-nostdin', ...(o.onProgress ? ['-progress', 'pipe:2', '-nostats'] : []), ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); live.add(c); if ((o.nice ?? 0) >= 12) { slow.add(c); c.on('close', () => slow.delete(c)); if (held && UNIX) c.kill('SIGSTOP') } if (o.nice && c.pid) try { os.setPriority(c.pid, o.nice) } catch { /* déjà terminé, ou interdit */ }
+    const c = spawn(FF, ['-hide_banner', '-nostdin', ...(o.onProgress ? ['-progress', 'pipe:2', '-nostats'] : []), ...args], { stdio: ['ignore', 'pipe', 'pipe', ...(o.pipes ?? []).map(() => 'pipe' as const)], windowsHide: true }) as ChildProcess; live.add(c); if ((o.nice ?? 0) >= 12) { slow.add(c); c.on('close', () => slow.delete(c)); if (held && UNIX) c.kill('SIGSTOP') } if (o.nice && c.pid) try { os.setPriority(c.pid, o.nice) } catch { /* déjà terminé, ou interdit */ }
     let err = ''; const stop = () => c.kill('SIGKILL'); o.signal?.addEventListener('abort', stop, { once: true })
-    c.stdout!.on('data', d => o.onStdout?.(d))
+    if (o.onStdout || !o.pipes) c.stdout!.on('data', d => o.onStdout?.(d)); o.pipes?.forEach((f, i) => f(c.stdio[3 + i] as import('node:stream').Readable))
     c.stderr!.on('data', d => { const s = d.toString(); err = (err + s).slice(-400000); if (o.onProgress) for (const m of s.matchAll(/out_time_us=(\d+)/g)) o.onProgress(+m[1] / 1e6) })
     c.on('error', e => { live.delete(c); no(e) })
     c.on('close', code => { live.delete(c); o.signal?.removeEventListener('abort', stop); if (o.signal?.aborted) no(new Error('Annulé')); else if (code) no(new Error('FFmpeg : ' + (err.split('\n').filter(l => l.trim() && !/^(frame|out_time|bitrate|speed|progress|total_size|dup|drop|fps|stream)/.test(l)).slice(-3).join(' ') || `code ${code}`))); else ok(err) })
@@ -118,6 +121,11 @@ export const rat = (f: number) => { for (const [a, b] of [[24000, 1001], [30000,
 export const still = (m: Media) => BROWSER_IMG.test(m.path) && m.width <= 8192 && m.height <= 8192 ? Promise.resolve(m.path) : once(cached(m.path, 'still', '.png'), t => run(['-y', '-i', m.path, '-frames:v', '1', '-vf', `scale='min(8192,iw)':-2`, t]))
 /** PCM flottant 48 kHz stéréo entrelacé, sans en-tête. */
 export const pcm = (file: string, filter?: string) => once(cached(file, 'pcm' + (filter ?? ''), '.f32'), t => run(['-y', ...(file.endsWith('.f32') ? ['-f', 'f32le', '-ar', '48000', '-ac', '2'] : []), '-i', file, '-vn', '-map', '0:a:0', '-af', [filter, 'aresample=48000:async=1:first_pts=0'].filter(Boolean).join(','), '-ac', '2', '-ar', '48000', '-f', 'f32le', t]))
+/** Voix d'un rush : mono à 16 kHz, douze fois plus légère que le son complet. C'est ce qu'écoutent la transcription et la séparation des voix. La moyenne de six valeurs est voulue : le filtre plus raide de FFmpeg, essayé, fait mal entendre quelques mots de plus. */
+export const voiceTrack = (file: string, signal?: AbortSignal, nice?: number) => once(cached(file, 'voix1', '.f32'), async t => {
+  const fd = fs.openSync(t, 'w'); let rest: Buffer = Buffer.alloc(0)
+  try { await run(['-i', file, '-vn', '-map', '0:a:0', '-af', 'aresample=48000:async=1:first_pts=0', '-ac', '2', '-ar', '48000', '-f', 'f32le', 'pipe:1'], { signal, nice, onStdout: c => { const b = rest.length ? Buffer.concat([rest, c]) : c, n = Math.floor(b.length / 24), x = new Float32Array(Uint8Array.from(b.subarray(0, n * 24)).buffer), o = new Float32Array(n); for (let i = 0, q = 0; i < n; i++, q += 6) o[i] = (x[q] + x[q + 1] + x[q + 2] + x[q + 3] + x[q + 4] + x[q + 5]) / 6; rest = Buffer.from(b.subarray(n * 24)); fs.writeSync(fd, Buffer.from(o.buffer)) } }) } finally { fs.closeSync(fd) }
+})
 /** Mixage d'un sous-montage, gardé sous sa clé, avec ses crêtes à côté. */
 export const nestFile = (key: string) => path.join(CACHE, `montage-${key.replace(/\W/g, '')}.f32`)
 /** Crêtes par centième de seconde, lues au fil du décodage : le son complet n'est écrit sur le disque que pour les rushes montés. */
@@ -164,14 +172,17 @@ export const stripPage = (m: Media, page: number) => once(cached(m.path, `page${
 export const room = () => { try { const s = fs.statfsSync(CACHE); return s.bavail * s.bsize } catch { return Infinity } }
 export const stripCount = (d: number) => Math.max(1, Math.min(120, Math.ceil(d)))
 
+/** Changements de plan lus dans le journal du filtre « scene ». */
+export const SCENES = "scale=320:-2,select='gt(scene,0.28)',metadata=print"
+export const scenesOf = (log: string) => { const ts = [...log.matchAll(/pts_time:([\d.]+)/g)].map(x => +x[1]); return ts.filter((t, i) => !i || t - ts[i - 1] > 0.15) }
+/** Silences et sonie d'un rush. */
+export async function levels(m: Media, signal?: AbortSignal, nice?: number): Promise<Pick<MediaAnalysis, 'silences' | 'loudness'>> {
+  const e = await run(['-i', m.path, '-vn', '-af', 'silencedetect=noise=-36dB:d=0.3,ebur128=peak=true:framelog=quiet', '-f', 'null', '-'], { signal, nice }), st = [...e.matchAll(/silence_start: (-?[\d.]+)/g)].map(x => Math.max(0, +x[1])), en = [...e.matchAll(/silence_end: ([\d.]+)/g)].map(x => +x[1]), s = e.slice(e.lastIndexOf('Summary'))
+  return { silences: st.map((t, i) => ({ t, d: (en[i] ?? m.duration) - t })), loudness: { integrated: +(s.match(/I:\s+(-?[\d.]+)/)?.[1] ?? -70), range: +(s.match(/LRA:\s+([\d.]+)/)?.[1] ?? 0), peak: +(s.match(/Peak:\s+(-?[\d.]+)/)?.[1] ?? -70) } }
+}
 export async function analyze(m: Media, src: string, onP?: (f: number) => void, signal?: AbortSignal): Promise<MediaAnalysis> {
-  const a: MediaAnalysis = {}, jobs: Promise<any>[] = []
-  if (m.kind === 'video') jobs.push(run(['-i', src, '-an', '-vf', `scale=320:-2,select='gt(scene,0.28)',metadata=print`, '-f', 'null', '-'], { signal, onProgress: s => onP?.(Math.min(0.99, s / (m.duration || 1))) }).then(e => { const ts = [...e.matchAll(/pts_time:([\d.]+)/g)].map(x => +x[1]); a.scenes = ts.filter((t, i) => !i || t - ts[i - 1] > 0.15) }))
-  if (m.hasAudio) jobs.push(run(['-i', m.path, '-vn', '-af', 'silencedetect=noise=-36dB:d=0.3,ebur128=peak=true:framelog=quiet', '-f', 'null', '-'], { signal }).then(e => {
-    const st = [...e.matchAll(/silence_start: (-?[\d.]+)/g)].map(x => Math.max(0, +x[1])), en = [...e.matchAll(/silence_end: ([\d.]+)/g)].map(x => +x[1]); a.silences = st.map((t, i) => ({ t, d: (en[i] ?? m.duration) - t }))
-    const s = e.slice(e.lastIndexOf('Summary')); a.loudness = { integrated: +(s.match(/I:\s+(-?[\d.]+)/)?.[1] ?? -70), range: +(s.match(/LRA:\s+([\d.]+)/)?.[1] ?? 0), peak: +(s.match(/Peak:\s+(-?[\d.]+)/)?.[1] ?? -70) }
-  }))
-  await Promise.all(jobs); return a
+  const a: MediaAnalysis = {}
+  await Promise.all([m.kind === 'video' && run(['-i', src, '-an', '-vf', SCENES, '-f', 'null', '-'], { signal, onProgress: s => onP?.(Math.min(0.99, s / (m.duration || 1))) }).then(e => { a.scenes = scenesOf(e) }), m.hasAudio && levels(m, signal).then(x => { Object.assign(a, x) })]); return a
 }
 export async function loudnessOf(file: string) { const e = await run(['-i', file, '-af', 'ebur128=peak=true:framelog=quiet', '-f', 'null', '-']), s = e.slice(e.lastIndexOf('Summary')); return { integrated: +(s.match(/I:\s+(-?[\d.]+)/)?.[1] ?? -70), range: +(s.match(/LRA:\s+([\d.]+)/)?.[1] ?? 0), peak: +(s.match(/Peak:\s+(-?[\d.]+)/)?.[1] ?? -70) } }
 

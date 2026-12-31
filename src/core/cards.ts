@@ -9,6 +9,7 @@ export interface Card {
   size?: Known<Size>; move?: Known<Move>; faces?: Known<number>; look?: Known<'gauche' | 'droite' | 'camera'>; light?: Known<'jour' | 'nuit' | 'sombre' | 'clair'>
   /** Netteté 0-1, exposition moyenne 0-1, tenue (1 = stable), quantité de mouvement 0-1. */
   sharp?: number; luma?: number; steady?: number; motion?: number; warm?: number; clipped?: number
+  /** Lieux, sujets et actions reconnus dans les images : des suppositions. Vide : cherché, rien de sûr. */ seen?: import('./labels').Label[]
   silent?: boolean; speech?: number; /** Description écrite par un modèle ou par l'utilisateur. */ text?: Known; tags?: string[]
   /** Heure de lecture et version du calcul : une fiche ancienne se refait. */ v: number
 }

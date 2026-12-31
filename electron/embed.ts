@@ -1,5 +1,8 @@
 // Vecteurs d'image, de son et de texte, calculés sur la machine. Une phrase et une image qui se ressemblent ont des vecteurs proches.
+import crypto from 'node:crypto'
+import fs from 'node:fs/promises'
 import os from 'node:os'
+import path from 'node:path'
 import { soundWord, tuneWords } from '../src/core/sounds'
 import { normal } from '../src/core/vectors'
 
@@ -36,6 +39,14 @@ export async function images(px: Uint8Array): Promise<Float32Array[]> {
 const memo = new Map<string, Float32Array>(), keep = (k: string, v: Float32Array) => { memo.set(k, v); if (memo.size > 200) memo.delete(memo.keys().next().value!); return v }
 /** Une phrase, dans la langue de l'utilisateur, vers l'espace des images. */
 export async function sentence(s: string) { s = s.trim().toLowerCase(); const k = 'i:' + s, m = memo.get(k); if (m) return m; const { tok, model } = await reader(), q = tok(s, { padding: 'max_length', max_length: 64, truncation: true }); return keep(k, normal((await model({ input_ids: q.input_ids })).pooler_output.data)) }
+
+let kept: { key: string; v: Promise<Float32Array[]> } | undefined
+/** Une liste fixe de phrases, calculée une fois puis gardée à côté du modèle : la relire est immédiat. */
+export function phrases(list: string[]): Promise<Float32Array[]> {
+  const key = crypto.createHash('sha1').update(SIG.rev + list.join('|')).digest('hex').slice(0, 12); if (kept?.key === key) return kept.v
+  const v = (async () => { const f = path.join(dir, `phrases-${key}.bin`), b = await fs.readFile(f).catch(() => null), cut = (b: Buffer) => { const a = new Float32Array(Uint8Array.from(b).buffer), d = a.length / list.length; return list.map((_, i) => a.subarray(i * d, (i + 1) * d)) }; if (b && b.length && b.length % (list.length * 4) === 0) return cut(b); const out: Float32Array[] = []; for (const s of list) out.push(await sentence(s)); const o = Buffer.concat(out.map(x => Buffer.from(x.buffer, x.byteOffset, x.byteLength))), t = `${f}.${process.pid}.part`; await fs.writeFile(t, o).then(() => fs.rename(t, f)).catch(() => {}); return out })()
+  kept = { key, v }; v.catch(() => { kept = undefined }); return v
+}
 
 const reading = () => part('sense', async (t, from) => ({ t, tok: await t.AutoTokenizer.from_pretrained(E5.repo, { revision: E5.rev, progress_callback }), model: await from(t.AutoModel, E5, 'int8') }))
 /** Le sens de phrases, dans n'importe quelle langue : « il parle d'argent » et « le loyer tombe lundi » se retrouvent proches. */

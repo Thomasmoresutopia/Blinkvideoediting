@@ -102,6 +102,8 @@ function push(before: Project, after: Project, e: { label: string; by: Author; t
 }
 /** Ajoute une ressource (matte, suivi, média) : conservée même si l'on annule des gestes de montage. */
 export function resource(f: (p: Project) => void) { const n = produce(get().project, d => { f(d as Project) }) as Project, s = get(), l = s.past[s.past.length - 1]; if (n === s.project) return; /* Le geste en cours garde son étape quand une vignette arrive au milieu. */ set({ project: n, ...(l?.after === s.project ? { past: [...s.past.slice(0, -1), { ...l, after: n }] } : {}) }) }
+/** Ce que la machine lit toute seule n'est pas une modification de l'utilisateur : un projet enregistré le reste. */
+export function unmarked(f: () => void) { const s = get(), clean = s.saved === s.project; f(); if (clean) set({ saved: get().project }) }
 export const addMedia = (m: Media) => addMedias([m])
 export function addMedias(ms: Media[]) { resource(p => { for (const m of ms) p.media[m.id] = { ...m, ...pendingUpd.get(m.id) } }); for (const m of ms) pendingUpd.delete(m.id) }
 /** Nouvelles de la préparation (vignettes, ondes, copies fluides), groupées : cent fichiers prêts ne font pas cent rafraîchissements, ni un projet « modifié ». */
