@@ -1,5 +1,5 @@
 // Tout ce qui passe par FFmpeg : analyse des fichiers, médias optimisés, son, mesures.
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -9,6 +9,9 @@ import { lift, settings, type Chip } from './accel'
 
 let FF = 'ffmpeg', CACHE = '.cache'
 export const configure = (ffmpeg: string, cache: string) => { FF = ffmpeg; CACHE = cache; fs.mkdirSync(cache, { recursive: true }) }
+let straight: Promise<string> | undefined
+/** Ramène les couleurs déjà multipliées par la transparence à leur vraie valeur. Depuis FFmpeg 8, le filtre ne fait rien tant que l'image ne se dit pas multipliée. */
+export const unpremultiply = () => straight ??= new Promise<string>(ok => execFile(ffmpegPath(), ['-hide_banner', '-h', 'filter=setparams'], { windowsHide: true }, (_e, o) => ok(`format=gbrap,${/alpha_mode/.test(o ?? '') ? 'setparams=alpha_mode=premultiplied,' : ''}unpremultiply=inplace=1,format=rgba`)))
 export const ffmpegPath = () => FF
 export const cacheDir = () => CACHE
 let CHIP: Chip = { reads: [], label: 'processeur' }, seek: Promise<unknown> | (() => Promise<Chip>) | undefined
