@@ -10,7 +10,7 @@ import { spoken } from '../voice/speech'
 import { EVERY, pulses, pulsesOn } from '../core/rhythm'
 import type { Clip, Media, Multicam, Project, Timeline } from '../core/types'
 import { chooseAngles, multicamOf, sceneTime } from '../core/post'
-import { clipEnd, fpsOf, parseTime, tc, toFrame, toSec } from '../core/util'
+import { clipEnd, fpsOf, lane, parseTime, rankAt, tc, toFrame, toSec } from '../core/util'
 import type { Tool } from './tools'
 
 type Img = Awaited<ReturnType<typeof player.grab>>
@@ -48,7 +48,7 @@ export async function syncAngles(ms: Media[], sound?: Media): Promise<{ angles: 
   const angles = ms.filter(m => place.has(m.id)).map(m => { const q = place.get(m.id)!; return { media: m.id, label: bare(m), at: +q.at.toFixed(5), ...(Math.abs(q.drift) > 1e-7 ? { drift: q.drift } : {}) } }); return { angles, sound: sound && { media: sound.id, at: 0 }, alone: ms.filter(m => !place.has(m.id)).map(m => m.name), by }
 }
 /** Plans montrés par les caméras à une image du film. */
-export function anglesAt(f: number): { mc: Multicam; t: number; clip: Clip } | null { const tl = tlOf(), v = new Set(tl.tracks.filter(t => t.kind === 'video').map(t => t.id)), c = Object.values(tl.clips).find(c => c.cam && v.has(c.track) && c.start <= f && clipEnd(c) > f), mc = c && P().multicams?.[c.cam!]; return mc ? { mc, t: sceneTime(mc, c) + toSec(tl, f - c.start), clip: c } : null }
+export function anglesAt(f: number): { mc: Multicam; t: number; clip: Clip } | null { const tl = tlOf(); if (!P().multicams) return null; const c = tl.tracks.filter(t => t.kind === 'video').map(t => { const cs = lane(tl, t.id); return cs[rankAt(cs, f)] }).find(x => x?.cam && clipEnd(x) > f), mc = c && P().multicams?.[c.cam!]; return mc ? { mc, t: sceneTime(mc, c) + toSec(tl, f - c.start), clip: c } : null }
 /** Choisit la caméra de celui qui parle, d'après le niveau de chaque micro. */
 export async function autoAngles(o: { clip?: string; mics?: Record<string, string>; wide?: number; min?: number; by?: 'agent' | 'voice'; turn?: string }): Promise<{ plans: number; coupes: { at: string; camera: string }[] }> {
   const tl = tlOf(), v = new Set(tl.tracks.filter(t => t.kind === 'video').map(t => t.id)), c = (o.clip ? tl.clips[o.clip] : anglesAt(get().playhead)?.clip) ?? Object.values(tl.clips).filter(c => c.cam && v.has(c.track)).sort((a, b) => a.start - b.start)[0] ?? bad('Il n’y a pas de scène à plusieurs caméras dans le montage.'), mc = multicamOf(P(), c), run = Object.values(tl.clips).filter(x => x.cam === c.cam && v.has(x.track)).sort((a, b) => a.start - b.start), rate = 10

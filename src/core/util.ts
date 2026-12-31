@@ -1,5 +1,5 @@
 import { isDraft, original } from 'immer'
-import type { Anim, Clip, Ease, Key, Project, Timeline, Track, Transcript, Media, Word } from './types'
+import type { Anim, Clip, Ease, Grade, Key, Project, Timeline, Track, Transcript, Media, Word } from './types'
 
 let n = 0
 export const uid = (p: string) => p + (Date.now().toString(36).slice(-4) + (n++).toString(36) + Math.random().toString(36).slice(2, 5))
@@ -46,7 +46,13 @@ export const fpsOf = (tl: Pick<Timeline, 'fps'>) => tl.fps[0] / tl.fps[1]
 export const toSec = (tl: Timeline, f: number) => f * tl.fps[1] / tl.fps[0]
 export const toFrame = (tl: Timeline, s: number) => Math.round(s * tl.fps[0] / tl.fps[1])
 export const clipEnd = (c: Clip) => c.start + c.dur
-export const duration = (tl: Timeline) => Object.values(tl.clips).reduce((m, c) => Math.max(m, clipEnd(c)), 0)
+const STATE = Symbol.for('immer-state')
+/** Contenu actuel d'un brouillon, sans ses enveloppes : parcourir trois mille plans à travers elles coûte cent fois plus que de les lire. Réservé à la lecture : un objet pris ici ne se modifie pas, et ne suit pas les changements faits ensuite. */
+export const bare = <T extends object>(x: T): T => { const s = (x as any)[STATE]; return s?.base_ ? s.copy_ ?? s.base_ : x }
+/** Plans qui répondent à une condition, modifiables. Seuls ceux-là sont ouverts en écriture. */
+export function pick(tl: Pick<Timeline, 'clips'>, ok: (c: Clip) => unknown): Clip[] { const r = bare(tl.clips); return Object.values(r).filter(ok).map(c => tl.clips[c.id]) }
+const some = (tl: Timeline, ok: (c: Clip) => unknown): Clip | undefined => { const r = bare(tl.clips); for (const i in r) if (ok(r[i])) return tl.clips[i] }
+export const duration = (tl: Timeline) => Object.values(bare(tl.clips)).reduce((m, c) => Math.max(m, clipEnd(c)), 0)
 /** Temps de source parcouru par une vitesse variable, en images de montage : `c[f]` au début de l'image f. Une courbe se remplace, elle ne se modifie jamais sur place : le calcul est gardé avec elle. */
 const ramps = new WeakMap<object, { c: Float64Array; first: number; last: number }>()
 function rampOf(c: Clip) {
@@ -76,19 +82,21 @@ export function srcTime(tl: Timeline, c: Clip, f: number) {
 }
 export const srcSpan = (tl: Timeline, c: Clip) => toSec(tl, c.dur) * Math.abs(speedOf(c))
 export const tracksOf = (tl: Timeline, k?: Track['kind']) => k ? tl.tracks.filter(t => t.kind === k) : tl.tracks
-export const clipsOn = (tl: Timeline, track: string) => Object.values(tl.clips).filter(c => c.track === track).sort((a, b) => a.start - b.start)
+export const clipsOn = (tl: Timeline, track: string) => Object.values(bare(tl.clips)).filter(c => c.track === track).sort((a, b) => a.start - b.start).map(c => tl.clips[c.id])
 /** Plans d'une piste, dans l'ordre. Le calcul est gardé tant que la timeline ne change pas : réservé à la lecture d'un état validé, jamais à un brouillon en cours de modification. */
-const laneCache = new WeakMap<object, { byTrack: Map<string, Clip[]>; end: number; groups: Map<string, Clip[]>; shots?: Clip[]; numbers?: Map<string, number> }>()
+const laneCache = new WeakMap<object, { byTrack: Map<string, Clip[]>; end: number; groups: Map<string, Clip[]>; nests: Set<string>; media: Set<string>; grades: Set<Grade>; shots?: Clip[]; numbers?: Map<string, number> }>()
 function lanes(tl: Timeline) {
   let l = laneCache.get(tl.clips); if (l) return l
-  l = { byTrack: new Map(), end: 0, groups: new Map() }
+  l = { byTrack: new Map(), end: 0, groups: new Map(), nests: new Set(), media: new Set(), grades: new Set() }
   const push = (m: Map<string, Clip[]>, k: string, c: Clip) => { const a = m.get(k); if (a) a.push(c); else m.set(k, [c]) }
-  for (const c of Object.values(tl.clips)) { push(l.byTrack, c.track, c); if (c.link) push(l.groups, c.link, c); if (clipEnd(c) > l.end) l.end = clipEnd(c) }
+  for (const c of Object.values(tl.clips)) { push(l.byTrack, c.track, c); if (c.link) push(l.groups, c.link, c); if (clipEnd(c) > l.end) l.end = clipEnd(c); if (c.nest) l.nests.add(c.nest); if (c.media) l.media.add(c.media); if (c.grade) l.grades.add(c.grade) }
   for (const a of l.byTrack.values()) a.sort((x, y) => x.start - y.start)
   laneCache.set(tl.clips, l); return l
 }
 const NONE: Clip[] = []
 export const lane = (tl: Timeline, track: string): Clip[] => lanes(tl).byTrack.get(track) ?? NONE
+/** Sous-montages, médias et étalonnages posés dans une timeline, chacun une fois. État validé seulement, comme `lane`. */
+export const nestsOf = (tl: Timeline) => lanes(tl).nests, mediaOf = (tl: Timeline) => lanes(tl).media, gradesOf = (tl: Timeline) => lanes(tl).grades
 export const lastFrame = (tl: Timeline) => lanes(tl).end
 /** Plans liés entre eux, le plan lui-même compris. */
 export const group = (tl: Timeline, c: Clip): Clip[] => c.link ? lanes(tl).groups.get(c.link) ?? [c] : [c]
@@ -100,8 +108,9 @@ export const active = (p: Project) => p.timelines[p.active]
 /** Plans du film dans l'ordre où ils se numérotent : « plan 12 » désigne le même pour la voix, l'agent et la timeline. */
 export function shots(tl: Timeline): Clip[] { const c = lanes(tl); return c.shots ??= tl.tracks.filter(t => t.kind === 'video').flatMap((t, i) => (c.byTrack.get(t.id) ?? NONE).filter(x => x.kind === 'media' || x.kind === 'nest').map(x => [x, i] as const)).sort((a, b) => a[0].start - b[0].start || a[1] - b[1]).map(x => x[0]) }
 export const shotNo = (tl: Timeline, id: string): number => { const c = lanes(tl); c.numbers ??= new Map(shots(tl).map((x, i) => [x.id, i + 1])); return c.numbers.get(id) ?? 0 }
-export const prevClip = (tl: Timeline, c: Clip) => Object.values(tl.clips).find(o => o.track === c.track && o.id !== c.id && clipEnd(o) === c.start)
-export const nextClip = (tl: Timeline, c: Clip) => Object.values(tl.clips).find(o => o.track === c.track && o.id !== c.id && o.start === clipEnd(c))
+const nearby = (tl: Timeline, c: Clip, ok: (o: Clip, t: Clip) => boolean) => { const t = bare(c); return some(tl, o => o.track === t.track && o.id !== t.id && ok(o, t)) }
+export const prevClip = (tl: Timeline, c: Clip) => nearby(tl, c, (o, t) => clipEnd(o) === t.start)
+export const nextClip = (tl: Timeline, c: Clip) => nearby(tl, c, (o, t) => o.start === clipEnd(t))
 
 export function tc(tl: Pick<Timeline, 'fps'>, f: number) {
   const r = Math.round(fpsOf(tl)), a = Math.max(0, Math.round(f)), p = (x: number) => String(x).padStart(2, '0')

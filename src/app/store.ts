@@ -108,7 +108,7 @@ let useT: any; useStore.subscribe((s, o) => { if (tlOf(s).clips !== tlOf(o).clip
 const RT = ['path', 'proxy', 'pcm', 'peaks', 'strip', 'status', 'error', 'transcript', 'analysis', 'duration', 'rendered', 'remarks', 'hasAudio', 'hasAlpha', 'size', 'tc', 'codec', 'width', 'height', 'fps'] as const
 function carry(target: Project, dropped: Record<string, any>): Project {
   const cur = get().project; return produce(target, d => {
-    for (const [i, m] of Object.entries(cur.media)) { if (d.media[i]) { for (const k of RT) (d.media[i] as any)[k] = (m as any)[k]; const c = d.media[i].comp; if (c) d.media[i].duration = c.duration } else if (!(i in dropped)) d.media[i] = m }
+    for (const [i, m] of Object.entries(cur.media)) { if (target.media[i] === m && !m.comp) continue; /* intact : y toucher ferait redessiner tous ses plans */ if (d.media[i]) { for (const k of RT) (d.media[i] as any)[k] = (m as any)[k]; const c = d.media[i].comp; if (c) d.media[i].duration = c.duration } else if (!(i in dropped)) d.media[i] = m }
     for (const k of ['mattes', 'trackers'] as const) for (const [i, m] of Object.entries(cur[k])) if (!d[k][i]) (d[k] as any)[i] = m
     // La mémoire du film n'est pas un geste de montage : annuler une coupe n'efface pas une décision.
     if (cur.film !== d.film) d.film = cur.film

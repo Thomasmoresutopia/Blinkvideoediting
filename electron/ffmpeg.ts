@@ -104,19 +104,42 @@ export const pcm = (file: string, filter?: string) => once(cached(file, 'pcm' + 
 /** Mixage d'un sous-montage, gardé sous sa clé, avec ses crêtes à côté. */
 export const nestFile = (key: string) => path.join(CACHE, `montage-${key.replace(/\W/g, '')}.f32`)
 /** Crêtes par centième de seconde, lues au fil du décodage : le son complet n'est écrit sur le disque que pour les rushes montés. */
-export async function peaks(file: string): Promise<string> {
-  return once(cached(file, 'ondes', '.pk'), async t => {
-    let o = new Uint8Array(1 << 16), k = 0, mx = 0, n = 0, rest = Buffer.alloc(0)
-    const put = () => { if (k === o.length) { const b = new Uint8Array(k * 2); b.set(o); o = b } o[k++] = Math.min(255, Math.round(Math.sqrt(mx / 32768) * 255)); mx = 0; n = 0 }
-    await run(['-i', file, '-vn', '-map', '0:a:0', '-af', 'aresample=48000:async=1:first_pts=0', '-ac', '2', '-ar', '48000', '-f', 's16le', 'pipe:1'], { nice: 5, onStdout: c => {
+export async function peaks(file: string, duration = 0): Promise<string> {
+  /** Crêtes d'un passage, à partir de la seconde `from`. Il commence une seconde plus tôt, jetée ensuite : le premier bloc d'un son compressé se décode sans son voisin. */
+  const part = async (from = 0, len = 0) => {
+    let o = new Uint8Array(len ? len * 100 + 256 : 1 << 16), k = 0, mx = 0, n = 0, rest = Buffer.alloc(0)
+    const put = () => { if (k === o.length) { const b = new Uint8Array(k * 2); b.set(o); o = b } o[k++] = Math.min(255, Math.round(Math.sqrt(mx / 32768) * 255)); mx = 0; n = 0 }, lead = from ? 1 : 0
+    await run([...(from ? ['-ss', String(from - lead)] : []), ...(len ? ['-t', String(len + lead)] : []), '-i', file, '-vn', '-map', '0:a:0', '-af', 'aresample=48000:async=1:first_pts=0', '-ac', '2', '-ar', '48000', '-f', 's16le', 'pipe:1'], { nice: 5, onStdout: c => {
       const b = rest.length ? Buffer.concat([rest, c]) : c, l = b.length - b.length % 4, a = b.byteOffset % 2 ? new Int16Array(Uint8Array.from(b.subarray(0, l)).buffer) : new Int16Array(b.buffer, b.byteOffset, l / 2)
       for (let i = 0; i < a.length; i += 2) { const x = a[i] < 0 ? -a[i] : a[i], y = a[i + 1] < 0 ? -a[i + 1] : a[i + 1]; if (x > mx) mx = x; if (y > mx) mx = y; if (++n === 480) put() } rest = l < b.length ? Buffer.from(b.subarray(l)) : Buffer.alloc(0)
-    } }); fs.writeFileSync(t, o.subarray(0, k))
+    } }); return o.subarray(lead * 100, k)
+  }
+  return once(cached(file, 'ondes', '.pk'), async t => {
+    // Un long son se lit en plusieurs passages à la fois, dans les formats où l'on se place à l'échantillon près.
+    const n = /\.(mp4|mov|m4v|m4a|wav|mxf)$/i.test(file) ? Math.min(os.cpus().length, 8, Math.floor(duration / 300)) : 1
+    if (n > 1) { const step = Math.ceil(duration / n), ps = await Promise.all(Array.from({ length: n }, (_, i) => part(i * step, i < n - 1 ? step : 0))); if (ps.every((p, i) => i === n - 1 ? p.length > 0 : p.length === step * 100)) { fs.writeFileSync(t, Buffer.concat(ps)); return } }
+    fs.writeFileSync(t, await part())
   })
 }
-export async function strip(m: Media, src: string): Promise<string> {
-  const n = Math.max(1, Math.min(120, Math.ceil(m.duration))), h = 80
-  return once(cached(m.path, 'strip5', '.jpg'), t => run(['-y', ...(m.kind === 'video' ? ['-skip_frame', m.duration > 150 ? 'nokey' : 'noref'] : []), '-i', src, '-frames:v', '1', '-vf', `${m.kind === 'image' ? '' : `fps=${n}/${Math.max(0.04, m.duration).toFixed(3)}:round=down,tpad=stop=-1:stop_mode=clone,`}${m.hasAlpha && src !== m.path ? `split[a][b];[a]crop=iw:ih/2:0:0,scale=-2:${h},format=gbrp[c];[b]crop=iw:ih/2:0:ih/2,scale=-2:${h},format=gbrp[d];[c][d]blend=all_expr='A+(255-B)*0.27',` : `scale=-2:${h},`}tile=${n}x1`, '-q:v', '4', t], { nice: 5 }))
+/** Formats où chaque image se décode seule : on va droit à celles qu'on montre, sans lire les autres. */
+const INTRA = /^(prores|dnxhd|mjpeg|ffv1|cfhd|v210|rawvideo|huffyuv|utvideo|qtrle|png|jpeg2000|hap|cinepak|magicyuv)/
+/** Bande de vignettes d'un rush. Les images clés suffisent quand elles sont assez serrées, et se lisent dix fois plus vite. Sinon la bande rapide est rendue tout de suite, `rough` le dit, et `strip(…, true)` donnera la bande exacte. */
+export async function strip(m: Media, src: string, exact = false): Promise<{ file: string; rough: boolean }> {
+  const n = stripCount(m.duration), h = 80, d = Math.max(0.04, m.duration), exactly = cached(m.path, 'strip5', '.jpg'), quick = cached(m.path, 'strip5r', '.jpg')
+  if (fs.existsSync(exactly)) return { file: exactly, rough: false }
+  const size = m.hasAlpha && src !== m.path ? `split[a][b];[a]crop=iw:ih/2:0:0,scale=-2:${h},format=gbrp[c];[b]crop=iw:ih/2:0:ih/2,scale=-2:${h},format=gbrp[d];[c][d]blend=all_expr='A+(255-B)*0.27',` : `scale=-2:${h},`
+  const make = (out: string, how: string[], see = '') => run(['-y', ...how, '-i', src, '-an', '-frames:v', '1', '-vf', `${see}${m.kind === 'image' ? '' : `fps=${n}/${d.toFixed(3)}:round=down,tpad=stop=-1:stop_mode=clone,`}${size}tile=${n}x1`, '-q:v', '4', out], { nice: 5 })
+  if (m.kind === 'image') return { file: await once(exactly, t => make(t, [])), rough: false }
+  if (INTRA.test(m.codec ?? '') && src === m.path && n > 1 && !m.hasAlpha) try { return { file: await once(exactly, t => run(['-y', ...Array.from({ length: n }, (_, i) => ['-threads', '1', '-ss', Math.max(0, Math.min(d - 1.5 / (m.fps || 25), i * d / n)).toFixed(3), '-an', '-i', src]).flat(), '-filter_complex', `${Array.from({ length: n }, (_, i) => `[${i}:v:0]trim=end_frame=1,scale=-2:${h},setsar=1[v${i}]`).join(';')};${Array.from({ length: n }, (_, i) => `[v${i}]`).join('')}hstack=inputs=${n}[o]`, '-map', '[o]', '-frames:v', '1', '-q:v', '4', t], { nice: 5 })), rough: false } } catch { /* fichier sans index : lecture suivie */ }
+  if (exact) return { file: await once(exactly, t => make(t, ['-skip_frame', src === m.path ? 'noref' : 'nokey'])), rough: false }
+  if (!fs.existsSync(quick)) {
+    const tmp = quick.replace('.jpg', `.${process.pid}.part.jpg`)
+    try {
+      const e = await make(tmp, ['-skip_frame', 'nokey', '-discard:v', 'nokey'], 'showinfo,'), at = [...e.matchAll(/ pts_time:\s*([\d.]+)/g)].map(x => +x[1]), gap = at.reduce((g, t, i) => Math.max(g, (at[i + 1] ?? d) - t), at[0] ?? Infinity)
+      const good = m.duration > 150 || at.length > 1 && gap <= 1.25 * d / n; fs.renameSync(tmp, good ? exactly : quick); if (good) return { file: exactly, rough: false }
+    } catch { fs.rmSync(tmp, { force: true }); return { file: await once(exactly, t => make(t, ['-skip_frame', 'noref'])), rough: false } }
+  }
+  return { file: quick, rough: true }
 }
 /** Une minute de rush, une vignette par seconde. */
 export const stripPage = (m: Media, page: number) => once(cached(m.path, `page${page}`, '.jpg'), t => run(['-y', '-skip_frame', 'noref', '-ss', String(page * 60), '-t', '60', '-i', m.proxy ?? m.path, '-frames:v', '1', '-vf', `fps=1:round=down,tpad=stop=-1:stop_mode=clone,${m.hasAlpha ? 'format=rgb24,' : ''}scale=-2:64,tile=60x1`, '-q:v', '4', t], { nice: 10 }))

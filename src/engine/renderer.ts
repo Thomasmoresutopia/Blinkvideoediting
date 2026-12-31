@@ -16,7 +16,7 @@ import { drawCredits, drawTitle } from './title'
 import { exprGlsl, nodeDef } from './nodes'
 import { GraphRun, Memo, nodeSource, usesBelow, zoomOf, type Ctx } from './graph'
 
-export interface Frame { tex: WebGLTexture; w: number; h: number; stacked?: boolean; premul?: boolean; /** Image voisine, en attendant la bonne : rien de ce qu'elle donne n'est gardé en mémoire. */ stand?: boolean }
+export interface Frame { tex: WebGLTexture; /** Image laissée en trois plans, luminance dans `tex` : zéro et étendue de la luminance, puis coefficients rouge et bleu. */ yuv?: { cb: WebGLTexture; cr: WebGLTexture; k: [number, number, number, number] }; w: number; h: number; stacked?: boolean; premul?: boolean; /** Image voisine, en attendant la bonne : rien de ce qu'elle donne n'est gardé en mémoire. */ stand?: boolean }
 export interface Need { key: string; kind: 'media' | 'matte'; id: string; t: number }
 export interface RenderOpts { scale?: number; /** Rend les plans bruts, sans étalonnage. */ noGrade?: boolean; noFx?: boolean; /** Lumière de scène telle quelle, sans mise en image ni étalonnage ni effets : ce que voient les premiers effets. */ raw?: boolean; /** Montre la sortie d'un nœud de composition au lieu du montage. */ node?: { clip: string; id: string }; /** Autre point de vue sur la scène 3D de ce nœud. */ eye?: Cam; /** Relève les couleurs qui arrivent à un nœud d'étalonnage, en points du plan. */ tap?: { clip: string; node: string; pts: number[][]; out: number[][] }; only?: string; hide?: string[]; skipSubtitles?: boolean }
 export type LutLoader = (path: string) => Lut | undefined
@@ -370,10 +370,12 @@ export class Renderer {
     const rot = (m.rotation ?? 0) % 180 !== 0, sh = fr.h / (fr.stacked ? 2 : 1), rw = rot ? sh : fr.w, rh = rot ? fr.w : sh, sc = Math.min(1, Math.max(0.05, width / rw)), q = (v: number) => Math.max(2, Math.round(v * sc / 2) * 2)
     return { rw, rh, w: q(rw), h: q(rh) }
   }
+  /** Réduction plus rapide et moins fine : seulement pendant une lecture que la machine ne suit pas. */
+  coarse = false
   /** Image d'un fichier → lumière linéaire, réduite à la taille utile. */
   decode(m: Media, fr: Frame, width: number): Tex {
-    const g = this.gl, sp = SPACES[m.space], { rw, rh, w, h } = this.decoded(m, fr, width), out = g.tex(w, h), one = rw / w < 1.01 && rh / h < 1.01, taps = (r: number) => one ? 1 : Math.min(6, Math.ceil(Math.max(1, r) * 1.5))
-    return g.use(fix(SH.DECODE, { uSpace: sp.id, uStack: !!fr.stacked, uPremul: !!fr.premul, uRot: m.rotation ?? 0, uNx: taps(rw / w), uNy: taps(rh / h) })).s('uTex', fr.tex).m('uM', gamutMatrix(sp.gamut, 'ap1')).f('uRatio', rw / w, rh / h).f('uSrc', rw, rh).draw(out)
+    const g = this.gl, sp = SPACES[m.space], { rw, rh, w, h } = this.decoded(m, fr, width), out = g.tex(w, h), one = rw / w < 1.01 && rh / h < 1.01, taps = (r: number) => one ? 1 : Math.min(this.coarse ? 2 : 6, Math.ceil(Math.max(1, r) * 1.5))
+    return g.use(fix(SH.DECODE, { uSpace: sp.id, uStack: !!fr.stacked, uPremul: !!fr.premul, uYuv: !!fr.yuv, uRot: m.rotation ?? 0, uNx: taps(rw / w), uNy: taps(rh / h) })).s('uTex', fr.tex).s('uCb', fr.yuv?.cb ?? null).s('uCr', fr.yuv?.cr ?? null).f('uK', ...(fr.yuv?.k ?? [0, 1, 0, 0])).m('uM', gamutMatrix(sp.gamut, 'ap1')).f('uRatio', rw / w, rh / h).f('uSrc', rw, rh).draw(out)
   }
   /** Lumière de scène → image d'affichage. */
   display(src: Tex, scene: 1 | 2, peak = 1, white = scene === 1 ? 16 : 4.93): Tex { const g = this.gl; return g.use(SH.DRT).s('uTex', src).i('uMode', scene).f('uPeak', peak).f('uWhite', white).draw(g.tex(src.w, src.h)) }

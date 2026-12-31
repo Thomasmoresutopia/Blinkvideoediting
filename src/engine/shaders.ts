@@ -19,11 +19,13 @@ float gn(vec2 p,float s){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
 `
 /** Source → linéaire AP1 prémultiplié, avec réduction filtrée en lumière linéaire. */
 export const DECODE = HEAD + `
-uniform sampler2D uTex;uniform int uSpace;uniform mat3 uM;uniform vec2 uRatio;uniform bool uStack;uniform bool uPremul;uniform int uRot,uNx,uNy;uniform vec2 uSrc;
+uniform sampler2D uTex,uCb,uCr;uniform int uSpace;uniform mat3 uM;uniform vec2 uRatio;uniform bool uStack;uniform bool uPremul;uniform bool uYuv;uniform vec4 uK;uniform int uRot,uNx,uNy;uniform vec2 uSrc;
+// Image en trois plans : luminance pleine, couleur à demi. uK : zéro et étendue de la luminance, puis coefficients rouge et bleu ; l'étendue de la couleur s'en déduit.
+vec4 px4(vec2 p){if(!uYuv)return texture(uTex,p);float c=uK.x>0.?255./224.:1.,y=(texture(uTex,p).r-uK.x)*uK.y,u=(texture(uCb,p).r-128./255.)*c,v=(texture(uCr,p).r-128./255.)*c,r=y+2.*(1.-uK.z)*v,b=y+2.*(1.-uK.w)*u;return vec4(clamp(vec3(r,(y-uK.z*r-uK.w*b)/(1.-uK.z-uK.w),b),0.,1.),1.);}
 vec4 one(vec2 uv){
   vec2 q=uRot==90?vec2(uv.y,1.-uv.x):uRot==180?1.-uv:uRot==270?vec2(1.-uv.y,uv.x):uv; float a=1.; vec4 v;
-  if(uStack){float hp=.5/uSrc.y; v=texture(uTex,vec2(q.x,clamp(q.y*.5,hp,.5-hp))); a=texture(uTex,vec2(q.x,clamp(.5+q.y*.5,.5+hp,1.-hp))).g;}
-  else {v=texture(uTex,q); a=v.a; if(uPremul&&a>0.)v.rgb/=a;}
+  if(uStack){float hp=.5/uSrc.y; v=px4(vec2(q.x,clamp(q.y*.5,hp,.5-hp))); a=px4(vec2(q.x,clamp(.5+q.y*.5,.5+hp,1.-hp))).g;}
+  else {v=px4(q); a=v.a; if(uPremul&&a>0.)v.rgb/=a;}
   return vec4(uM*decodeRGB(uSpace,v.rgb)*a,a);}
 void main(){
   vec2 r=max(uRatio,1.); if(uNx==1&&uNy==1){o=one(vUv);return;}

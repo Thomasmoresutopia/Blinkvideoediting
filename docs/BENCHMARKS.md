@@ -18,6 +18,31 @@ Même machine que [BENCHMARK_BASELINE.md](BENCHMARK_BASELINE.md) : Intel Xeon à
 
 La mémoire de la 3.0 dans `bench/3.0.0.json` (1 598 Mo) est relevée après des lectures d'images que la première version du script ne faisait pas. La ligne du tableau vient du script d'origine, joué sur les deux versions.
 
+## Vitesse ressentie, 3.0.0 et 3.1.0
+
+Du geste à l'image dessinée, dans la vraie application, sur la même machine sans carte graphique et le même jour : `xvfb-run -a node tests/bench/perf.mjs <dossier de rushes>`. Résultats bruts : [bench/perf-3.0.json](bench/perf-3.0.json) et [bench/perf-3.1.json](bench/perf-3.1.json).
+
+| Mesure | 3.0.0 | 3.1.0 | Ce qui explique l'écart |
+| --- | --- | --- | --- |
+| Survoler un plan, 3 000 plans à l’écran | 149,6 ms | 36,7 ms | La timeline ne redessine que les plans concernés |
+| Choisir un plan, 3 000 plans à l’écran | 85,8 ms | 33,2 ms | Idem |
+| Couper, 3 000 plans | 94,8 ms | 44,1 ms | Idem, et la coupe ne lit plus tout le montage à travers ses enveloppes de modification |
+| Annuler, 3 000 plans | 96,2 ms | 44,6 ms | Les rushes inchangés ne sont plus recréés |
+| Tourner un réglage, 3 000 plans | 95,9 ms | 43,9 ms | Idem |
+| Déplacer la tête, 3 000 plans | 52 ms | 51,6 ms | Inchangé |
+| Survoler un plan, timeline zoomée | 64,5 ms | 16,6 ms | Une image d’écran, le minimum |
+| Lire un film | 2,5 images/s | 16,9 images/s | Images envoyées en trois plans, réduction plus légère quand la machine peine |
+| Lire un film étalonné | 6 images/s | 17,8 images/s | Idem |
+| Avancer d’une image | 190,1 ms | 95,3 ms | Image rapide pendant le geste, image pleine dès qu’il s’arrête |
+| Lire une scène 3D | 1,3 images/s | 11,8 images/s | Une seule prise pendant la lecture, sans flou ni ombre douce |
+| Avancer d’une image en 3D | 695,9 ms | 144,8 ms | Idem |
+| Vignettes et ondes de 6 fichiers, dont un film de 92 minutes | 42426 ms | 18588 ms | Images clés seules, ondes lues en plusieurs passages |
+| Vignettes et ondes de deux heures de rushes, 121 fichiers d'une minute en H.264 | 54,9 s | 16,3 s | Idem, avec plus de fichiers à la fois |
+
+Sans carte graphique, la finesse baisse pendant la lecture (jusqu'à 35 %) dans les deux versions. À l'arrêt, l'image est toujours pleine. D'une série à l'autre, ces chiffres varient d'environ 20 %.
+
+Ce qui ne change pas : l'image exportée et son moteur. L'export lui-même n'est pas plus rapide. L'aperçu d'un fichier décodé par le processeur est désormais converti par nos soins et non par le navigateur : l'écart moyen mesuré sur trois films est inférieur à 0,15 sur 255.
+
 ## Lire un long entretien
 
 Entretien de synthèse de trente minutes et huit plans de coupe, calcul sur le processeur seul.

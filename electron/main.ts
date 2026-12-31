@@ -121,8 +121,8 @@ function pieces(f: string, q: Request, type: string): Response {
 // ——— Médias
 const known = new Map<string, Media>(); const upd = (m: Media, x: Partial<Media>) => { Object.assign(m, x); known.set(m.id, m); for (const f of [m.path, m.proxy, m.pcm, m.peaks, m.strip]) allow(f); send('media', m.id, x) }
 // ——— Préparation des rushes. D'abord ce qui sert à choisir (vignettes, ondes), pour tous ; puis, pour les seuls plans montés, le son complet et la copie fluide. Un long métrage a des dizaines d'heures de rushes : tout convertir prendrait des jours et des centaines de gigaoctets.
-type Need = 'apercu' | 'son' | 'copie'
-const todo: Record<Need, Set<string>> = { apercu: new Set(), son: new Set(), copie: new Set() }, live: Record<Need, number> = { apercu: 0, son: 0, copie: 0 }, WIDTH: Record<Need, number> = { apercu: Math.max(2, Math.ceil(os.cpus().length / 3)), son: 2, copie: 1 }, tried = new Map<string, number>()
+type Need = 'apercu' | 'son' | 'copie' | 'fin'
+const todo: Record<Need, Set<string>> = { apercu: new Set(), son: new Set(), copie: new Set(), fin: new Set() }, live: Record<Need, number> = { apercu: 0, son: 0, copie: 0, fin: 0 }, WIDTH: Record<Need, number> = { apercu: Math.max(2, Math.ceil(os.cpus().length / 2)), son: 2, copie: 1, fin: 1 }, tried = new Map<string, number>()
 let used: string[] = [], batch: { n: number; of: number; p?: (f: number, m?: string) => void; end: () => void } | null = null
 const flowing = (m: Media) => m.kind !== 'video' || !!m.proxy && m.proxy !== m.path
 /** Ce qui manque encore à un média. */
@@ -136,7 +136,9 @@ function next(k: Need): Media | undefined {
   const cost = (m: Media) => (k === 'copie' && !m.proxy ? 0 : 2) + (on.has(m.id) ? 0 : 1); cs.sort((a, b) => cost(a) - cost(b) || a.duration - b.duration); todo[k].delete(cs[0].id); return cs[0]
 }
 async function make(k: Need, m: Media) {
-  if (k === 'apercu') { if (m.kind !== 'audio' && !m.strip) upd(m, { strip: await F.strip(m, m.kind === 'image' ? m.proxy ?? m.path : m.path) }); if (m.hasAudio && !m.peaks) upd(m, { peaks: await F.peaks(m.path) }); return }
+  // Vignettes et ondes ensemble : elles lisent le même fichier, déjà en mémoire.
+  if (k === 'apercu') { const r = await Promise.allSettled([m.kind !== 'audio' && !m.strip ? F.strip(m, m.kind === 'image' ? m.proxy ?? m.path : m.path).then(x => { upd(m, { strip: x.file }); if (x.rough) todo.fin.add(m.id) }) : null, m.hasAudio && !m.peaks ? F.peaks(m.path, m.duration).then(peaks => upd(m, { peaks })) : null]); for (const x of r) if (x.status === 'rejected') throw x.reason; return }
+  if (k === 'fin') { upd(m, { strip: (await F.strip(m, flowing(m) && !m.hasAlpha ? m.proxy! : m.path, true)).file }); return }
   const size = k === 'son' ? m.duration * 384e3 : m.duration * 1.6e6; if (F.room() - size < 2e9) throw new Error(`Plus assez de place sur le disque pour préparer ${m.name}. Libérez de l’espace, ou videz le cache dans les Réglages.`)
   await job(`Préparation de ${m.name}`, async (pr, s) => k === 'son' ? upd(m, { pcm: await F.pcm(m.path) }) : upd(m, { proxy: await F.proxy(m, f => pr(f, 'Copie fluide'), s), status: 'ready' })).promise
 }
@@ -158,10 +160,10 @@ function geminiBackground(signal: AbortSignal) {
   }
 }
 function pump() {
-  for (const k of ['apercu', 'son', 'copie'] as const) while (!(exporting && k === 'copie') && live[k] < WIDTH[k] && (k !== 'copie' || !live.apercu && !todo.apercu.size || [...todo.copie].some(i => !known.get(i)?.proxy))) {
+  for (const k of ['apercu', 'son', 'copie', 'fin'] as const) while (!(exporting && (k === 'copie' || k === 'fin')) && live[k] < WIDTH[k] && (k !== 'fin' || !live.apercu && !todo.apercu.size && !live.copie && !todo.copie.size) && (k !== 'copie' || !live.apercu && !todo.apercu.size || [...todo.copie].some(i => !known.get(i)?.proxy))) {
     const m = next(k); if (!m) break; live[k]++
     if (k === 'apercu') { if (!batch) { batch = { n: 0, of: 0, end: () => {} }; const b = batch; job('Lecture des rushes', p => new Promise<void>(ok => { b.p = p; b.end = ok })) } batch.of = Math.max(batch.of, batch.n + todo.apercu.size + live.apercu) }
-    make(k, m).catch(e => { const n = (tried.get(m.id + k) ?? 0) + 1; tried.set(m.id + k, n); if (e.message !== 'Annulé') upd(m, m.proxy || m.kind === 'audio' ? { error: e.message } : { status: 'error', error: e.message }); if (k !== 'apercu' && /place sur le disque/.test(e.message)) { todo[k].clear(); send('notice', e.message) } }).finally(() => {
+    make(k, m).catch(e => { const n = (tried.get(m.id + k) ?? 0) + 1; tried.set(m.id + k, n); if (e.message !== 'Annulé' && k !== 'fin') upd(m, m.proxy || m.kind === 'audio' ? { error: e.message } : { status: 'error', error: e.message }); if (k !== 'apercu' && /place sur le disque/.test(e.message)) { todo[k].clear(); send('notice', e.message) } }).finally(() => {
       live[k]--; if (k === 'apercu' && batch) { batch.n++; batch.p?.(batch.n / batch.of, `${batch.n} sur ${batch.of}`); if (!live.apercu && !todo.apercu.size) { batch.end(); batch = null } } pump()
     })
   }
@@ -183,7 +185,7 @@ function film(id: string, name: string, spec: CompSpec, key: string) {
     const ctl = new AbortController(), stop = () => ctl.abort(); s.addEventListener('abort', stop); filming.set(id, ctl)
     try {
       const r = await Comps.render(spec, key, (f, m) => p(f * 0.85, m), ctl.signal), m = await F.describe(r.path, id); m.hasAlpha = r.alpha; m.space = 'rec709'
-      m.proxy = await F.proxy(m, f => p(0.85 + f * 0.12, 'Copie fluide'), ctl.signal); m.strip = await F.strip(m, m.proxy); if (m.hasAudio) { m.peaks = await F.peaks(m.path); m.pcm = await F.pcm(m.path) } if (ctl.signal.aborted) throw new Error('Annulé')
+      m.proxy = await F.proxy(m, f => p(0.85 + f * 0.12, 'Copie fluide'), ctl.signal); m.strip = (await F.strip(m, m.proxy, true)).file; if (m.hasAudio) { m.peaks = await F.peaks(m.path); m.pcm = await F.pcm(m.path) } if (ctl.signal.aborted) throw new Error('Annulé')
       upd(known.get(id) ?? m, { path: m.path, duration: m.duration, hasAudio: m.hasAudio, hasAlpha: m.hasAlpha, audioCodec: m.audioCodec, bitDepth: m.bitDepth, colorTags: m.colorTags, size: m.size, proxy: m.proxy, strip: m.strip, peaks: m.peaks, pcm: m.pcm, status: 'ready', error: undefined, rendered: key, remarks: [...r.report.errors, ...r.report.blocked.map(u => `Adresse en ligne refusée : ${u}`)] }); return r.report
     } finally { s.removeEventListener('abort', stop); if (filming.get(id) === ctl) filming.delete(id) }
   }).promise

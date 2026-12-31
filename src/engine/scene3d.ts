@@ -57,6 +57,7 @@ export interface Shot {
   /** Les mêmes objets à chaque instant de l'obturation, du début à la fin. */ at: Item[][]
   tex: Tex[]; w: number; h: number; samples: number; view: 'image' | 'profondeur'; near: number; far: number; fog: number; fogColor: number[]; ambient: number; back?: Tex
   /** Autre point de vue, pour travailler autour de la scène. */ eye?: Cam
+  /** Une seule prise, sans flou ni ombre douce : lecture que la machine ne suit pas. */ quick?: boolean
   /** Plan auquel appartient la scène. */ clip?: string
   linear: (hex: string) => number[]
 }
@@ -196,7 +197,7 @@ export class Scene3D {
     const camKey = cams.at(-1)?.key, camOf = (at: Item[]) => s.eye ?? at.find(i => i.key === camKey)?.cam, c0 = camOf(mid) ?? auto(); this.last = { clip: s.clip, cam: c0, items: mid, boxes }
 
     const rig = lights.map(i => this.lamp(i, cast, scene, s, bare)), reach = len(sub(all.getCenter(new THREE.Vector3()).toArray() as V3, at4(c0.m))) + all.getSize(new THREE.Vector3()).length(), far = Math.max(1000, reach * 4), near = Math.max(0.005, Math.min(0.05, reach / 200))
-    const depth = s.view === 'profondeur', moving = s.at.length > 1, soft = !depth && rig.some(l => l.soft > 0), dof = !depth && c0.fstop > 0 && !s.eye, N = depth ? 1 : moving || soft || dof ? Math.max(2, s.samples) : this.g.depth === 'f32' ? Math.min(s.samples, 16) : 1, ms = depth || N > 1 ? 0 : 4 /* sans mélanger les deux : un bord posé sur celui de l'image doit rester plein */
+    const depth = s.view === 'profondeur', quick = !!s.quick && !depth, moving = !quick && s.at.length > 1, soft = !depth && !quick && rig.some(l => l.soft > 0), dof = !depth && !quick && c0.fstop > 0 && !s.eye, N = depth ? 1 : moving || soft || dof ? Math.max(2, s.samples) : this.g.depth === 'f32' ? Math.min(s.samples, 16) : 1, ms = depth || N > 1 || quick ? 0 : 4 /* sans mélanger les deux : un bord posé sur celui de l'image doit rester plein */
     // Un objectif qui déforme montre un peu plus large que l'image idéale : on rend avec une marge, puis on courbe.
     const k1 = s.eye || depth ? 0 : c0.k1 ?? 0, over = k1 ? Math.max(1, ...[[1, 1], [1, 0], [0, 1]].map(([x, y]) => { const q = unbend(k1, asp, x, y); return Math.max(q[0], q[1]) })) : 1, W = Math.round(s.w * over / 2) * 2, H = Math.round(s.h * over / 2) * 2
     const rt = this.target(W, H, depth, ms), cam = new THREE.PerspectiveCamera(); cam.matrixAutoUpdate = false; if (depth) this.depths(lives, s)
@@ -230,7 +231,7 @@ export class Scene3D {
   private face(lives: Live[], at: Item[], c: Cam, s: Shot) { let by: Map<string, Item> | undefined; for (const l of lives) if (l.item.p.face) { by ??= new Map(at.map(i => [i.key, i])); const i = by.get(l.key) ?? l.item, M = this.pose(i, s, l), sc = [0, 4, 8].map(k => Math.hypot(M[k], M[k + 1], M[k + 2])) as V3, m = mul4([...c.m.slice(0, 12), 0, 0, 0, 1], scale4(sc)); m[12] = M[12]; m[13] = M[13]; m[14] = M[14]; l.obj!.matrix.fromArray(m); l.obj!.matrixWorldNeedsUpdate = true } }
 
   private lamp(i: Item, cast: THREE.Box3, scene: THREE.Scene, s: Shot, bare: boolean) {
-    const p = i.p, kind = String(p.kind), col = s.linear(String(p.color)), soft = p.shadow ? +p.soft : 0, big = this.g.depth === 'f32' ? 4096 : 2048, ball = cast.getBoundingSphere(new THREE.Sphere()), R = Math.max(0.05, ball.radius * 1.05)
+    const p = i.p, kind = String(p.kind), col = s.linear(String(p.color)), soft = p.shadow ? +p.soft : 0, big = this.g.depth === 'f32' ? 4096 : s.quick ? 1024 : 2048, ball = cast.getBoundingSphere(new THREE.Sphere()), R = Math.max(0.05, ball.radius * 1.05)
     const L = kind === 'soleil' ? new THREE.DirectionalLight() : kind === 'lampe' ? new THREE.PointLight() : kind === 'ciel' ? new THREE.HemisphereLight() : new THREE.SpotLight(); L.color.setRGB(col[0], col[1], col[2]); L.intensity = +p.power * Math.PI; scene.add(L); if ('target' in L) scene.add(L.target)
     const shade = !!p.shadow && kind !== 'ciel'; L.castShadow = shade
     if (L instanceof THREE.HemisphereLight) { const c = s.linear(String(p.ground ?? '#404040')); L.groundColor.setRGB(c[0], c[1], c[2]) }
