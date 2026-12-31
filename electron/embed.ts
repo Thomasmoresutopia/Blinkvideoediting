@@ -1,13 +1,13 @@
 // Vecteurs d'image, de son et de texte, calculés sur la machine. Une phrase et une image qui se ressemblent ont des vecteurs proches.
 import os from 'node:os'
-import { soundWord } from '../src/core/sounds'
+import { soundWord, tuneWords } from '../src/core/sounds'
 import { normal } from '../src/core/vectors'
 
 type P = (f: number, m?: string) => void
-const SIG = { repo: 'onnx-community/siglip2-base-patch32-256-ONNX', rev: '7efccb86b5b6601bfe9e14326e1c11b40b68d44c' }, CLAP = { repo: 'Xenova/larger_clap_general', rev: 'd78c3994912c441f0151a5cc44d86f6b7bf4c861' }, MT = { repo: 'Xenova/opus-mt-fr-en', rev: '6b166a182780e118c997879d0ad5be4b53671644' }
-export const SIZE = 256, RATE = 48000, MB = { image: 670, sound: 315 }
+const SIG = { repo: 'onnx-community/siglip2-base-patch32-256-ONNX', rev: '7efccb86b5b6601bfe9e14326e1c11b40b68d44c' }, CLAP = { repo: 'Xenova/larger_clap_general', rev: 'd78c3994912c441f0151a5cc44d86f6b7bf4c861' }, E5 = { repo: 'Xenova/multilingual-e5-small', rev: '761b726dd34fb83930e26aab4e9ac3899aa1fa78' }, MT = { repo: 'Xenova/opus-mt-fr-en', rev: '6b166a182780e118c997879d0ad5be4b53671644' }
+export const SIZE = 256, RATE = 48000, MB = { image: 860, sound: 315, sense: 135 }
 /** Change quand un modèle change : l'analyse est alors refaite. */
-export const VERSION = { image: SIG.rev.slice(0, 8), sound: CLAP.rev.slice(0, 8), speech: '1' }
+export const VERSION = { image: SIG.rev.slice(0, 8), sound: CLAP.rev.slice(0, 8), speech: '1', sense: E5.rev.slice(0, 8) }
 let dir = ''; export const setDir = (d: string) => { dir = d }
 let T: Promise<any> | undefined; const lib = () => T ??= import('@huggingface/transformers').then(t => { t.env.cacheDir = dir; t.env.allowLocalModels = false; return t })
 const live = new Map<string, Promise<any>>(), used = new Map<string, number>(), got = new Map<string, number>()
@@ -26,7 +26,7 @@ function part(k: string, make: (t: any, from: (cls: any, m: { repo: string; rev:
 export async function rest(idle = 300e3) { for (const [k, at] of used) if (Date.now() - at > idle && live.has(k)) { const p = live.get(k)!; live.delete(k); used.delete(k); const m = await p.catch(() => null); await m?.model?.dispose?.().catch(() => {}) } }
 
 const rows = (d: Float32Array, n: number) => { const w = d.length / n; return Array.from({ length: n }, (_, i) => normal(d.subarray(i * w, (i + 1) * w))) }
-const vision = () => part('vision', async (t, from) => ({ t, model: await from(t.SiglipVisionModel, SIG, 'fp16', 'fp16') }))
+const vision = () => part('vision', async (t, from) => ({ t, /* Sur le processeur, la version pleine calcule un tiers plus vite que la compacte, pour les mêmes vecteurs. */ model: await from(t.SiglipVisionModel, SIG, 'fp32', 'fp16').catch(() => from(t.SiglipVisionModel, SIG, 'fp16')) }))
 const reader = () => part('text', async (t, from) => ({ tok: await t.AutoTokenizer.from_pretrained(SIG.repo, { revision: SIG.rev, progress_callback }), model: await from(t.SiglipTextModel, SIG, 'q4f16') }))
 /** Images RVB 256×256 posées bout à bout. */
 export async function images(px: Uint8Array): Promise<Float32Array[]> {
@@ -37,15 +37,24 @@ const memo = new Map<string, Float32Array>(), keep = (k: string, v: Float32Array
 /** Une phrase, dans la langue de l'utilisateur, vers l'espace des images. */
 export async function sentence(s: string) { s = s.trim().toLowerCase(); const k = 'i:' + s, m = memo.get(k); if (m) return m; const { tok, model } = await reader(), q = tok(s, { padding: 'max_length', max_length: 64, truncation: true }); return keep(k, normal((await model({ input_ids: q.input_ids })).pooler_output.data)) }
 
+const reading = () => part('sense', async (t, from) => ({ t, tok: await t.AutoTokenizer.from_pretrained(E5.repo, { revision: E5.rev, progress_callback }), model: await from(t.AutoModel, E5, 'int8') }))
+/** Le sens de phrases, dans n'importe quelle langue : « il parle d'argent » et « le loyer tombe lundi » se retrouvent proches. */
+export async function meaning(list: string[], ask = false): Promise<Float32Array[]> {
+  const { tok, model } = await reading(), q = tok(list.map(s => (ask ? 'query: ' : 'passage: ') + s), { padding: true, truncation: true, max_length: 128 }), h = (await model(q)).last_hidden_state, m = q.attention_mask.data as BigInt64Array, [n, w, d] = h.dims as number[]
+  return list.map((_, i) => { const v = new Float32Array(d); for (let k = 0; k < w; k++) if (m[i * w + k]) { const o = (i * w + k) * d; for (let j = 0; j < d; j++) v[j] += h.data[o + j] } return normal(v) }).slice(0, n)
+}
+export async function asked(s: string) { const k = 'p:' + s, m = memo.get(k); return m ?? keep(k, (await meaning([s], true))[0]) }
+
 const ears = () => part('ears', async (t, from) => ({ fx: await t.AutoProcessor.from_pretrained(CLAP.repo, { revision: CLAP.rev, progress_callback }), model: await from(t.ClapAudioModelWithProjection, CLAP, 'q8', 'fp16') }))
 const words = () => part('words', async (t, from) => ({ tok: await t.AutoTokenizer.from_pretrained(CLAP.repo, { revision: CLAP.rev, progress_callback }), model: await from(t.ClapTextModelWithProjection, CLAP, 'q8') }))
 const mt = () => part('mt', async t => ({ model: await t.pipeline('translation', MT.repo, { revision: MT.rev, dtype: 'q8', device: 'cpu', progress_callback, session_options: { logSeverityLevel: 3 } }) }))
 /** Dix secondes de son mono à 48 kHz. */
 export async function sound(a: Float32Array) { const { fx, model } = await ears(); return normal((await model(await fx(a))).audio_embeds.data) }
 /** Le modèle de son ne lit que l'anglais : la demande est d'abord traduite, sur la machine. */
-export async function noise(s: string, english = false) {
-  s = s.trim().toLowerCase(); const k = `s:${english}:${s}`, m = memo.get(k); if (m) return m; const en = english ? s : soundWord(s) ?? String((await (await mt()).model(s, { max_new_tokens: 60 }))[0]?.translation_text ?? s).toLowerCase().replace(/[.\s]+$/, '')
-  const { tok, model } = await words(), v = async (x: string) => normal((await model(tok(x, { padding: true, truncation: true }))).text_embeds.data), a = await v(`the sound of ${en}`), b = await v(en); return keep(k, normal(a.map((x, i) => x + b[i])))
+export async function noise(s: string, english = false, music = false) {
+  s = s.trim().toLowerCase(); const k = `s:${english}:${music}:${s}`, m = memo.get(k); if (m) return m; const en = english ? s : (music ? tuneWords(s) : soundWord(s)) ?? String((await (await mt()).model(s, { max_new_tokens: 60 }))[0]?.translation_text ?? s).toLowerCase().replace(/[.\s]+$/, '')
+  const { tok, model } = await words(), v = async (x: string) => normal((await model(tok(x, { padding: true, truncation: true }))).text_embeds.data); if (music) { const m = en.replace(/\b(?:music|song|track|a|an|the)\b/g, ' ').replace(/\s+/g, ' ').trim() || 'instrumental', l = [await v(`${m} music`), await v(`a ${m} track`), await v(`this is a song that is ${m}`)]; return keep(k, normal(l[0].map((x, i) => x + l[1][i] + l[2][i]))) }
+  const a = await v(`the sound of ${en}`), b = await v(en); return keep(k, normal(a.map((x, i) => x + b[i])))
 }
 export const warm = { image: async () => { await sentence('mer') }, sound: async () => { await noise('pluie') } }
-export const fetchAll = { image: async () => { await vision(); await reader() }, sound: async () => { await ears(); await words(); await mt() }, speech: async () => {} }
+export const fetchAll = { image: async () => { await vision(); await reader() }, sound: async () => { await ears(); await words(); await mt() }, speech: async () => {}, sense: async () => { await reading() } }

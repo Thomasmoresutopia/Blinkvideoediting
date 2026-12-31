@@ -4,10 +4,10 @@ export const KINDS: FileKind[] = ['video', 'audio', 'image']
 export type Where = 'name' | 'image' | 'sound' | 'speech'
 export type Sort = 'pertinence' | 'recent' | 'name' | 'duration' | 'size'
 export interface Filters { kind?: FileKind[]; /** Secondes. */ min_duration?: number; max_duration?: number; /** Petit côté, en pixels. */ min_height?: number; shape?: 'horizontal' | 'vertical' | 'carre'; /** Millisecondes. */ after?: number; before?: number; folder?: string }
-export interface Query extends Filters { q: string; where?: Where[]; sort?: Sort; limit?: number; /** Cherche ce qui ressemble à cette image. */ like?: { path: string; t?: number } }
-export interface Moment { t: number; to: number; score: number; text?: string }
-export interface Hit { id: number; path: string; name: string; dir: string; kind: FileKind; size: number; mtime: number; date: number; duration: number; width: number; height: number; fps: number; /** Disque débranché, ou fichier resté dans le nuage. */ away?: boolean; score: number; moments?: Moment[] }
-export interface Found { where: Where; hits: Hit[]; total: number; ms: number; /** Orthographe retenue quand rien ne correspondait mot pour mot. */ corrected?: string; /** Pourquoi cette recherche n'est pas possible. */ missing?: 'model' | 'empty' }
+export interface Query extends Filters { q: string; where?: Where[]; sort?: Sort; limit?: number; /** Cherche ce qui ressemble à cette image. */ like?: { path: string; t?: number }; /** Paroles : cherche aussi par le sens. */ sense?: boolean }
+export interface Moment { t: number; to: number; score: number; text?: string; /** Trouvé par le sens, pas par les mots. */ sense?: boolean }
+export interface Hit { id: number; path: string; name: string; dir: string; kind: FileKind; size: number; mtime: number; date: number; duration: number; width: number; height: number; fps: number; /** Disque débranché, ou fichier resté dans le nuage. */ away?: boolean; /** Musiques : allure mesurée. */ bpm?: number; score: number; moments?: Moment[] }
+export interface Found { where: Where; hits: Hit[]; total: number; ms: number; /** Orthographe retenue quand rien ne correspondait mot pour mot. */ corrected?: string; /** Filtres lus dans la demande. */ said?: string[]; /** Pourquoi cette recherche n'est pas possible. */ missing?: 'model' | 'empty' }
 export interface Status {
   roots: { path: string; auto: boolean; files: number; away?: boolean }[]; files: number; counts: Record<FileKind, number>; scanning: boolean; bytes: number
   content: { image: Part; sound: Part; speech: Part }; paused: '' | 'user' | 'busy' | 'battery'; working?: string; download?: { label: string; progress: number }; error?: string

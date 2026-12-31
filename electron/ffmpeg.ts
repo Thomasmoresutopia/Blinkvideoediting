@@ -97,12 +97,14 @@ export function clock(p: Probe): number | undefined {
 export const direct = (m: Media, p: Probe) => !!p.video && p.video.codec === 'h264' && p.video.pix === 'yuv420p' && !p.video.rotation && !p.video.vfr && !p.video.interlaced && m.height <= 1200 && matrixOf(m.colorTags, m.height) === 'bt709' && /\.(mp4|mov|m4v)$/i.test(m.path)
 
 const scaleArgs = (m: Media, pix: string) => `in_color_matrix=${matrixOf(m.colorTags, m.height)}:in_range=${inRange(m.colorTags, pix)}`
+/** Petit écran et peu de cœurs : une copie de travail en 720p se lit deux fois plus vite, sans différence visible dans la visionneuse. L'export part toujours des rushes. */
+let light = false; export const setLight = (on: boolean) => { light = on }
 export async function proxy(m: Media, onP: (f: number) => void, signal?: AbortSignal): Promise<string> {
-  const p = await probe(m.path), v = p.video!, k = Math.min(1, 1920 / m.width, 1088 / m.height), w = Math.round(m.width * k / 2) * 2, h = Math.round(m.height * k / 2) * 2
+  const p = await probe(m.path), v = p.video!, k = Math.min(1, ...(light ? [Math.max(1280 / m.width, 720 / m.height), 1920 / m.width, 1088 / m.height] : [1920 / m.width, 1088 / m.height])), w = Math.round(m.width * k / 2) * 2, h = Math.round(m.height * k / 2) * 2
   const sc = `scale=${w}:${h}:flags=bicubic+accurate_rnd+full_chroma_int:${/^(rgb|bgr|gbr|argb|abgr|pal|gray)/.test(v.pix) ? '' : scaleArgs(m, v.pix) + ':'}out_color_matrix=bt709:out_range=tv,setsar=1`
   const base = `${v.interlaced ? 'bwdif=mode=send_frame,' : ''}fps=${rat(m.fps)}:start_time=0`
   const vf = (m.hasAlpha ?? v.alpha) ? `[0:v:0]${base},format=${v.bits > 8 ? 'gbrap16le' : 'gbrap'},split[a][b];[b]alphaextract,scale=${w}:${h},format=yuv420p[al];[a]${sc.replace(scaleArgs(m, v.pix) + ':', '')},format=yuv420p[c];[c][al]vstack[o]` : `[0:v:0]${base},${sc},format=yuv420p[o]`
-  return once(cached(m.path, 'proxy4', '.mp4'), async t => {
+  return once(cached(m.path, light && k < Math.min(1, 1920 / m.width, 1088 / m.height) ? 'proxy4l' : 'proxy4', '.mp4'), async t => {
     const e = (await chip()).enc, tail = ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv', '-movflags', '+faststart', t], o: RunOpts = { onProgress: s => onP(Math.min(1, s / m.duration)), signal, nice: 12 }
     // La puce vidéo d'abord : le processeur reste libre pour le montage. Au moindre refus, la voie habituelle.
     if (e?.h264) try { const dec = decoding(v.codec, v.pix, v.width, v.height); return await run(['-y', ...e.pre, ...(e.pre.length ? dec.filter((_, i) => !(dec[i] === '-init_hw_device' || dec[i - 1] === '-init_hw_device')) : dec), '-i', m.path, '-filter_complex', vf.replace(/\[o\]$/, `,${lift(e, 'h264')}[o]`), '-map', '[o]', '-an', ...settings(e, 'h264', 0, true), ...tail], o) } catch (x) { if (signal?.aborted) throw x; fs.rmSync(t, { force: true }) }

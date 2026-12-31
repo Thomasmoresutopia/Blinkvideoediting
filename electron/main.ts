@@ -3,7 +3,7 @@ import { mediaIn } from '../src/core/nest'
 import { claudeAdapter, claudeReady } from './adapter'
 import * as Seq from './sequence'
 import { processGemini, understand, type Part, type Slice } from './gemini'
-import { app, BrowserWindow, dialog, ipcMain, net, powerSaveBlocker, protocol, safeStorage, session, shell, powerMonitor, utilityProcess, type UtilityProcess } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, net, powerSaveBlocker, protocol, safeStorage, screen, session, shell, powerMonitor, utilityProcess, type UtilityProcess } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -424,7 +424,7 @@ async function createWindow() {
 }
 app.on('second-instance', (_, argv) => { win?.show(); win?.focus(); const f = argv.find(a => /\.contrechamp$/i.test(a)); if (f) send('open', f) }); app.on('open-file', (e, f) => { e.preventDefault(); win ? send('open', f) : openArg = f })
 app.whenReady().then(async () => {
-  loadSettings(); let ff = process.env.CONTRECHAMP_FFMPEG; if (!ff) { const n = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'; ff = [path.join(process.resourcesPath, n), path.join(HERE, `../build/ffmpeg/${process.platform}-${process.arch}`, n), unpack(path.join(HERE, '../node_modules/ffmpeg-static', n))].find(f => fs.existsSync(f)) ?? 'ffmpeg' } F.configure(ff, D('cache')); F.setChip(() => Accel.find(app.getPath('userData'))); setTimeout(() => void F.chip(), 6000)
+  loadSettings(); F.setLight(process.env.CONTRECHAMP_LEGER ? process.env.CONTRECHAMP_LEGER === '1' : os.cpus().length <= 4 && screen.getAllDisplays().every(d => d.size.width * d.scaleFactor <= 1600)); let ff = process.env.CONTRECHAMP_FFMPEG; if (!ff) { const n = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'; ff = [path.join(process.resourcesPath, n), path.join(HERE, `../build/ffmpeg/${process.platform}-${process.arch}`, n), unpack(path.join(HERE, '../node_modules/ffmpeg-static', n))].find(f => fs.existsSync(f)) ?? 'ffmpeg' } F.configure(ff, D('cache')); F.setChip(() => Accel.find(app.getPath('userData'))); setTimeout(() => void F.chip(), 6000)
   protocol.handle('cut', serve); Comps.setup(HERE, inProject, pieces); const okPerm = (p: string) => ['media', 'clipboard-sanitized-write', 'fullscreen'].includes(p); session.defaultSession.setPermissionRequestHandler((w, p, cb) => cb(w === win?.webContents && okPerm(p))); session.defaultSession.setPermissionCheckHandler((_, p) => okPerm(p))
   mcp = new Mcp(callTool, () => GUIDE); await mcp.start(process.env.CONTRECHAMP_PORT ? +process.env.CONTRECHAMP_PORT : undefined); if (process.env.CONTRECHAMP_TOKEN_FILE) fs.writeFileSync(process.env.CONTRECHAMP_TOKEN_FILE, JSON.stringify({ url: mcp.url(), token: mcp.token }), { mode: 0o600 }); await createWindow(); if (settings.library.on) library().catch(() => {}); for (const [e, b] of [['on-battery', true], ['on-ac', false]] as const) powerMonitor.on(e as any, () => { if (lib) post('battery', b).catch(() => {}) }); app.on('activate', () => { if (!win) createWindow() })
 })
