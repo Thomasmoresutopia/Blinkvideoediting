@@ -86,6 +86,7 @@ let gate: Gate = () => {}; export const useGate = (g: Gate) => { gate = g }
 /** Plusieurs commandes en une étape : tout passe, ou rien. */
 export function commit(cmds: [string, any][], o: { by?: Author; turn?: string; key?: string; label?: string; select?: boolean; prop?: string; order?: string; /** État déjà calculé par une simulation, à installer tel quel. */ result?: { before: Project; after: Project }; /** Rejoue le geste depuis cet état : un glisser reste une seule étape. */ from?: Project } = {}): any[] {
   if (o.order && dropped.has(o.order) || o.turn && dropped.has(o.turn)) throw new Error('Annulé')
+  if (!o.by || o.by === 'user') busyHands()
   const s = get(), by = o.by ?? 'user', order = o.order ?? amb, out: any[] = []; let select: string[] | undefined, label = o.label
   const last = s.past[s.past.length - 1], cont = !!(o.key && last?.key === o.key && last.order === order && last.after === s.project && (o.from ? last.before === o.from : Date.now() - last.at < 1500)), base = o.from ? o.from.media === s.project.media && o.from.mattes === s.project.mattes ? o.from : carry(o.from, {}) : s.project
   if (o.result) { if (by === 'agent') guard(o.result.before, o.result.after); push(o.result.before, o.result.after, { label: label ?? '', by, turn: o.turn, prop: o.prop, order }); const t = active(o.result.after); set(x => ({ selection: x.selection.filter(i => t.clips[i]) })); return out }
@@ -129,8 +130,10 @@ export const turnEntries = (id: string) => { const p = get().past; let first = -
 export const undoTurn = (id: string) => { const d = turnEntries(id).depth; return d ? undo(d) : false }
 export function redoTurn(id: string) { const f = get().future; let n = 0; f.forEach((e, i) => { if (e.turn === id) n = i + 1 }); return n ? redo(n) : false }
 
-export const seek = (f: number, o: { stop?: boolean } = {}) => { const d = duration(tlOf()); set({ playhead: Math.round(clamp(f, 0, Math.max(0, d))), ...(o.stop ? { playing: false } : {}) }); seeks.forEach(x => x()) }
+export const seek = (f: number, o: { stop?: boolean } = {}) => { busyHands(); const d = duration(tlOf()); set({ playhead: Math.round(clamp(f, 0, Math.max(0, d))), ...(o.stop ? { playing: false } : {}) }); seeks.forEach(x => x()) }
 export const seeks = new Set<() => void>()
+/** Prévient le reste de l'application qu'une main travaille : les tâches de fond lui laissent la place. */
+let told = 0; export const busyHands = () => { const t = Date.now(); if (t - told > 500) { told = t; void call('gesture').catch(() => {}) } }
 export const play = (on = !get().playing) => { const s = get(), d = duration(tlOf(s)); if (on && !d) return; if (on && s.playhead >= d - 1) set({ playhead: 0 }); set({ playing: on }) }
 export const cutPoints = (tl = tlOf()) => [...new Set(Object.values(tl.clips).filter(c => tl.tracks.find(t => t.id === c.track)?.kind === 'video' || !c.link).flatMap(c => [c.start, clipEnd(c)]))].sort((a, b) => a - b)
 export const jump = (dir: 1 | -1) => { const s = get(), c = cutPoints(), t = dir > 0 ? c.find(x => x > s.playhead) : c.filter(x => x < s.playhead).pop(); if (t !== undefined) seek(t) }

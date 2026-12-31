@@ -3,7 +3,8 @@ import type { CompReport, CompSound } from '../src/comp/types'
 
 interface Conf { vars: Record<string, any>; brand?: any; duration: number; overlay: boolean }
 declare const window: any
-if (window.top === window) boot(window.__cutConf ?? { vars: {}, duration: 0, overlay: false })
+// La page est filmée dans un cadre, au-dessus d'une bande de repères ; ses propres cadres à elle n'ont pas d'horloge.
+if (window.parent === window.top && window.frameElement?.id === '__cadre') { window.parent = window; boot(window.__cutConf ?? { vars: {}, duration: 0, overlay: false }) }
 
 function boot(C: Conf) {
   const errors: string[] = [], say = (s: string) => { if (errors.length < 30 && !errors.includes(s)) errors.push(s.slice(0, 400)) }

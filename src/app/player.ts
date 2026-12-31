@@ -12,12 +12,12 @@ import { modelOf, needModels } from './models3d'
 import { call, url } from './native'
 import { current, get, seeks, set, toast, useStore, shown } from './store'
 
-interface Iter { gen: AsyncGenerator<VideoSample, void, unknown>; pos: number; used: number; busy: boolean }
+interface Iter { gen: AsyncGenerator<VideoSample, void, unknown>; pos: number; used: number; busy: boolean; at: number }
 /** Un fichier vidéo décodé vers des textures, avec quelques lecteurs pour les usages simultanés du même rush. */
 class Stream {
   private sink?: Promise<{ sink: VideoSampleSink; t0: number; last: number }>; private its: Iter[] = []; private wants = new Set<number>(); private pins = new Map<number, number>(); private wait = new Map<number, ((ok: boolean) => void)[]>(); private running = 0; private input?: Input; private n = 0; used = 0
   constructor(readonly path: string, private fps: number, private put: (i: number, s: VideoSample) => void | Promise<void>, private has: (i: number) => boolean) {}
-  private open() { return this.sink ??= (async () => { this.input = new Input({ source: new UrlSource(url(this.path)), formats: ALL_FORMATS }); const t = await this.input.getPrimaryVideoTrack(); if (!t) throw new Error('Pas d’image'); const t0 = await t.getFirstTimestamp(), end = await t.computeDuration(); return { sink: new VideoSampleSink(t), t0, last: Math.max(0, Math.round((end - t0) * this.fps) - 1) } })() }
+  private open() { return this.sink ??= (async () => { this.input = new Input({ source: new UrlSource(url(this.path), { maxCacheSize: 12 << 20 }), formats: ALL_FORMATS }); const t = await this.input.getPrimaryVideoTrack(); if (!t) throw new Error('Pas d’image'); const t0 = await t.getFirstTimestamp(), end = await t.computeDuration(); return { sink: new VideoSampleSink(t), t0, last: Math.max(0, Math.round((end - t0) * this.fps) - 1) } })() }
   /** `pin` : demande qu'un déplacement de la tête de lecture ne doit pas annuler (regard de l'agent, mesure). */
   want(i: number, pin = false): Promise<boolean> { if (this.has(i)) return Promise.resolve(true); if (pin) this.pins.set(i, (this.pins.get(i) ?? 0) + 1); return new Promise(ok0 => { const ok = (r: boolean) => { if (pin) { const n = this.pins.get(i)! - 1; n ? this.pins.set(i, n) : this.pins.delete(i) } ok0(r) }; this.wait.set(i, [...(this.wait.get(i) ?? []), ok]); this.wants.add(i); this.pump() }) }
   /** Oublie les images demandées dont on n'a plus besoin. */
@@ -30,8 +30,8 @@ class Stream {
       while (this.wants.size) {
         const free = this.its.filter(x => !x.busy), ws = [...this.wants].sort((a, b) => a - b); let i = -1, it: Iter | undefined
         for (const w of ws) { const c = free.filter(x => x.pos <= w && w - x.pos < Math.max(12, this.fps)).sort((a, b) => b.pos - a.pos)[0]; if (c) { i = w; it = c; break } }
-        if (!it) { if (this.its.some(x => x.busy && ws.some(w => w >= x.pos && w - x.pos < this.fps))) break; i = ws[0]; if (this.its.length >= 3) { const v = free.sort((a, b) => a.used - b.used)[0]; if (!v) break; this.its.splice(this.its.indexOf(v), 1); v.gen.return().catch(() => {}) } const k = Math.min(i, S.last); it = { gen: S.sink.samples(S.t0 + (k + 0.25) / this.fps), pos: k, used: 0, busy: false }; this.its.push(it) }
-        it.busy = true; it.used = ++this.n
+        if (!it) { if (this.its.some(x => x.busy && ws.some(w => w >= x.pos && w - x.pos < this.fps))) break; i = ws[0]; if (this.its.length >= 3) { const v = free.sort((a, b) => a.used - b.used)[0]; if (!v) break; this.its.splice(this.its.indexOf(v), 1); v.gen.return().catch(() => {}) } const k = Math.min(i, S.last); it = { gen: S.sink.samples(S.t0 + (k + 0.25) / this.fps), pos: k, used: 0, busy: false, at: 0 }; this.its.push(it) }
+        it.busy = true; it.used = ++this.n; it.at = performance.now()
         try {
           const r = await it.gen.next(); if (r.done || !r.value) { for (const w of this.wants) if (w >= it.pos) { this.wants.delete(w); this.done(w, false) } this.its.splice(this.its.indexOf(it), 1); continue }
           const s = r.value, k = Math.round((s.timestamp - S.t0) * this.fps); it.pos = k + 1
@@ -43,6 +43,8 @@ class Stream {
     } catch (e) { this.sink = undefined; for (const w of this.wants) this.done(w, false); this.wants.clear() } finally { this.running-- }
   }
   alias: (w: number, k: number) => void = () => {}
+  /** Un lecteur garde un décodeur et une dizaine d'images : on ferme ceux qui ne servent plus. */
+  rest(ms: number) { const t = performance.now(); this.its = this.its.filter(x => { if (x.busy || t - x.at < ms) return true; x.gen.return().catch(() => {}); return false }) }
   close() { for (const x of this.its) x.gen.return().catch(() => {}); this.its = []; this.pins.clear(); this.keep(() => false); this.input?.dispose(); this.sink = undefined }
 }
 interface Slot { tex: WebGLTexture; yuv?: Frame['yuv']; w: number; h: number; stacked?: boolean; bytes: number; used: number }
@@ -79,6 +81,7 @@ export class Player {
   private lost = false
   /** Aucune carte graphique : le processeur calcule chaque pixel. */ private slow = false
   private engine() { const R = new Renderer(this.canvas); { const gl = R.gl.gl, x = gl.getExtension('WEBGL_debug_renderer_info'); this.slow = /swiftshader|llvmpipe|softpipe|basic render/i.test(String(gl.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : gl.RENDERER))); if (this.slow) this.ease = 0.5 } R.loadLut = p => LUTS.get(p) ?? undefined; R.loadModel = modelOf; return R }
+  /** Rend de temps en temps la mémoire des lecteurs au repos. */ private sweep = setInterval(() => { for (const x of this.streams.values()) x.rest(6000) }, 3000)
   private revive() { for (const x of this.streams.values()) x.close(); this.streams.clear(); this.cache.clear(); this.images.clear(); this.spare.clear(); this.bytes = 0; this.held = undefined; this.last = null; this.R = this.engine(); this.lost = false; this.drawing = false; this.again = false; this.draw() }
   /** Finesse de l'image pendant la lecture. Elle baisse quand la machine ne suit pas, et remonte quand il reste de la marge ; à l'arrêt, l'image est toujours pleine. */
   ease = 1; private floor = 0; private pace = { f: 0, n: 0, late: 0, t: 0 }
@@ -87,8 +90,11 @@ export class Player {
 
   // ——— Images
   private source(p: Project, n: Need): { path: string; fps: number; yuv?: boolean; stacked?: boolean; image?: boolean } | undefined { if (n.kind === 'matte') { const m = p.mattes[n.id]; return m && { path: m.path, fps: m.fps } } const m = p.media[n.id]; return m?.proxy ? { path: m.proxy, fps: m.fps || 25, stacked: !!m.hasAlpha && m.kind === 'video', image: m.kind === 'image', yuv: true } : undefined }
+  /** Mémoire gardée pour les images décodées. Une puce graphique intégrée la prend sur celle du PC : 300 Mo pour une machine de 8 Go. */
+  private get budget() { return Math.min(9e8, Math.max(2e8, (get().boot?.ram ?? 16e9) * 0.04)) }
+  /** Images que la lecture demande d'avance : elles ne sont jamais chassées. */ private ahead = 0
   private room() {
-    while (this.bytes > 7e8 && this.cache.size > 24) { let k = '', u = Infinity; for (const [i, s] of this.cache) if (s.used < u) { u = s.used; k = i } const s = this.cache.get(k)!; this.bytes -= s.bytes; this.cache.delete(k); if (![...this.cache.values()].some(x => x.tex === s.tex)) this.release(s) }
+    while (this.bytes > this.budget && this.cache.size > Math.max(24, this.ahead * 1.25)) { let k = '', u = Infinity; for (const [i, s] of this.cache) if (s.used < u) { u = s.used; k = i } const s = this.cache.get(k)!; this.bytes -= s.bytes; this.cache.delete(k); if (![...this.cache.values()].some(x => x.tex === s.tex)) this.release(s) }
   }
   private store(key: string, s: Omit<Slot, 'used'>) { if (this.cache.has(key)) return this.release(s as Slot); this.room(); this.cache.set(key, { ...s, used: ++this.tick }); this.bytes += s.bytes }
   /** Plans de textures laissés par des images oubliées : les remplir coûte moins que d'en créer. */
@@ -126,11 +132,20 @@ export class Player {
   private held?: Tex
   /** Valeur exacte, en lumière linéaire, du pixel affiché en (u, v). */
   probe(u: number, v: number): Float32Array | null { const t = this.held; if (!t) return null; const gl = this.R.gl.gl, o = new Float32Array(4); gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo!); gl.readPixels(Math.min(t.w - 1, Math.max(0, Math.floor(u * t.w))), Math.min(t.h - 1, Math.max(0, Math.floor(v * t.h))), 1, 1, gl.RGBA, gl.FLOAT, o); return o }
-  private scaleFor(tl: Timeline) { const q = this.size.w / tl.width * (get().playing ? this.ease : 1); return Math.min(1, Math.max(0.1, q)) }
+  /** Temps que met la carte graphique à calculer une image pleine, en ms. */ private cost = 0; private timing = false; private timed = 0
+  /** Mesure sans attendre : la carte prévient quand elle a fini. */
+  private clock() {
+    if (this.slow || this.timing || this.lost || performance.now() - this.timed < 400) return; this.timed = performance.now(); const gl = this.R.gl.gl, s = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), t0 = performance.now(); if (!s) return; gl.flush(); this.timing = true
+    const see = () => { if (this.lost || gl !== this.R.gl.gl) { this.timing = false; return } if (gl.getSyncParameter(s, gl.SYNC_STATUS) !== gl.SIGNALED && performance.now() - t0 < 2000) { setTimeout(see, 4); return } gl.deleteSync(s); this.timing = false; const d = performance.now() - t0; this.cost = this.cost ? this.cost * 0.5 + d * 0.5 : d }; setTimeout(see, 0)
+  }
+  /** Pendant un geste, la carte peine : une image plus légère suit la main, l'image pleine vient quand elle s'arrête. */
+  private get heavy() { return this.slow || this.cost > 14 }
+  private swift = false
+  private scaleFor(tl: Timeline) { const q = this.size.w / tl.width * (get().playing ? this.ease : this.swift && this.cost > 14 ? Math.max(0.4, Math.sqrt(12 / this.cost)) : 1); return Math.min(1, Math.max(0.1, q)) }
   /** Dessine l'image f. `near` accepte un remplaçant proche ; `hold` garde l'image précédente à l'écran plutôt qu'un trou noir quand un plan n'a encore rien de décodé. */
   private paint(p: Project, f: number, near: boolean, hold = false, quick = false) {
     const g = this.R.gl; if (this.baking = g.baking) return false; g.patient = true
-    this.R.coarse = quick || get().playing && this.ease < 1; try { return this.compose(p, f, near, hold) } catch (e) { if (!(e instanceof NotReady)) throw e; this.baking = true; g.endFrame(); return false } finally { g.patient = false; this.R.coarse = false }
+    this.R.coarse = quick || get().playing && this.ease < 1; this.swift = quick; try { const done = this.compose(p, f, near, hold); if (done && !quick && !get().playing) this.clock(); return done } catch (e) { if (!(e instanceof NotReady)) throw e; this.baking = true; g.endFrame(); return false } finally { g.patient = false; this.R.coarse = false; this.swift = false }
   }
   /** Un effet se prépare encore sur la carte graphique : l'image précédente reste, la fenêtre continue de répondre. */
   private baking = false
@@ -148,15 +163,15 @@ export class Player {
   private fine = false; private finer: any
   draw() { if (get().playing || this.lost) return; if (this.drawing) { this.again = true; return } this.drawing = true; requestAnimationFrame(async () => {
     try { const s = get(), p = shown(s), tl = active(p), f = Math.min(s.playhead, Math.max(0, duration(tl) - 1)), ns = this.R.needs(p, tl, f, this.seen(p, f)), q = this.other(p, f)
-      if (!this.frames(p, ns).full) this.paint(p, f, true, true, this.slow)
+      if (!this.frames(p, ns).full) this.paint(p, f, true, true, this.heavy)
       for (const x of this.streams.values()) x.keep(() => false)
       const w = this.ask(p, ns); if (q) { await needLuts(q.p); await this.ask(q.p, this.R.needs(q.p, active(q.p), q.f)) }; await w
-      const quick = this.slow && !this.fine; this.fine = false; clearTimeout(this.finer); if (quick) this.finer = setTimeout(() => { this.fine = true; this.draw() }, 140) // sans carte graphique, une image rapide suit le geste, l'image pleine vient quand il s'arrête
+      const quick = this.heavy && !this.fine; this.fine = false; clearTimeout(this.finer); if (quick) this.finer = setTimeout(() => { this.fine = true; this.draw() }, 140) // sans carte graphique, ou avec une petite, une image rapide suit le geste, l'image pleine vient quand il s'arrête
       while (!get().playing && !this.paint(p, f, true, false, quick) && this.baking && !this.lost && !this.again) await new Promise(r => setTimeout(r, 4))
     } catch (e: any) { if (this.lost || this.R.gl.gl.isContextLost()) return; console.error('rendu', e); toast(`Rendu : ${String(e.message).slice(0, 160)}`, true) } finally { this.drawing = false; if (this.again) { this.again = false; this.draw() } }
   }) }
   private start() {
-    const s = get(); this.dropped = 0; this.pace = { f: 0, n: 0, late: 0, t: 0 }; let lastF = -1; this.audio.start(s.playhead); cancelAnimationFrame(this.raf)
+    const s = get(); this.dropped = 0; this.pace = { f: 0, n: 0, late: 0, t: 0 }; if (this.cost > 30) this.ease = Math.min(this.ease, Math.max(0.35, Math.sqrt(26 / this.cost))); let lastF = -1; this.audio.start(s.playhead); cancelAnimationFrame(this.raf)
     const loop = () => {
       const s = get(); if (!s.playing) return; this.raf = requestAnimationFrame(loop)
       const p = shown(s), tl = active(p), end = s.loop && s.inOut ? s.inOut[1] : duration(tl); let f = this.audio.frame(tl)
@@ -165,7 +180,7 @@ export class Player {
       const look: Need[] = [], ahead = Math.round(fpsOf(tl) * 0.5); for (let k = 0; k <= ahead; k++) if (f + k < end) look.push(...this.R.needs(p, tl, f + k, this.seen(p, f + k)))
       // Coupes à venir : aller chercher un autre rush prend du temps, on s'y prend quelques secondes d'avance.
       for (const t of tl.tracks) if (t.kind === 'video' && !t.mute) { const cs = lane(tl, t.id); for (let i = rankAt(cs, f + ahead) + 1, n = 0; cs[i] && n < 3 && cs[i].start < Math.min(end, f + fpsOf(tl) * 4); i++, n++) if (cs[i].media) for (let k = 0; k < 4; k++) look.push(...this.R.needs(p, tl, cs[i].start + k)) }
-      const keys = new Map<string, Set<number>>(); for (const n of look) { const q = this.source(p, n); if (q && !q.image) { let z = keys.get(q.path); if (!z) keys.set(q.path, z = new Set()); z.add(this.idx(n, q.fps)) } } for (const [k, x] of this.streams) x.keep(i => !!keys.get(k)?.has(i)); this.ask(p, look)
+      const keys = new Map<string, Set<number>>(); for (const n of look) { const q = this.source(p, n); if (q && !q.image) { let z = keys.get(q.path); if (!z) keys.set(q.path, z = new Set()); z.add(this.idx(n, q.fps)) } } this.ahead = 0; for (const z of keys.values()) this.ahead += z.size; for (const [k, x] of this.streams) x.keep(i => !!keys.get(k)?.has(i)); this.ask(p, look)
       try { if (this.paint(p, f, false) || (this.pending++ > 6 && this.paint(p, f, true, this.pending < 45))) { if (lastF >= 0 && f > lastF) { if (f > lastF + 1) this.dropped += f - lastF - 1; this.adapt(f - lastF, tl) } lastF = f; this.pending = 0; set({ playhead: f }) } } catch (e: any) { set({ playing: false }); if (!this.lost && !this.R.gl.gl.isContextLost()) toast(`Rendu : ${e.message}`, true) }
     }; this.raf = requestAnimationFrame(loop)
   }
