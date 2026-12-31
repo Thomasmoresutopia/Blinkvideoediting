@@ -2,7 +2,9 @@
 import { createFalClient } from '@fal-ai/client'
 import fs from 'node:fs'
 import path from 'node:path'
-import { fill, PROVIDERS, readSchema, viaOf, type CloudModel, type Custom, type Kind, type Via } from '../src/core/catalog'
+import { accountOf, fill, PROVIDERS, readSchema, viaOf, type CloudModel, type Custom, type Kind, type Via } from '../src/core/catalog'
+import { apiRoot, dig, fillBody, findResults, isLocal, type Provider, type Recipe } from '../src/core/providers'
+export { isLocal }
 
 const MIME: Record<string, string> = { '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.webp': 'image/webp' }, mime = (f: string) => MIME[path.extname(f).toLowerCase()] ?? 'application/octet-stream'
 const EXT: Record<string, string> = { 'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/webm': '.webm', 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'audio/mpeg': '.mp3', 'audio/mp3': '.mp3', 'audio/wav': '.wav', 'audio/x-wav': '.wav', 'audio/wave': '.wav', 'audio/flac': '.flac', 'audio/ogg': '.ogg' }
@@ -19,8 +21,8 @@ function said(b: any): string {
   const d = b?.detail ?? b?.error ?? b?.message ?? b?.title; if (Array.isArray(d)) return d.map((x: any) => x.msg ? `${x.loc?.slice(-1) ?? ''} : ${x.msg}` : String(x)).join(' ; ')
   if (d && typeof d === 'object') return [d.message ?? d.status, d.data?.prompt_suggestion && `Essayez plutôt : ${d.data.prompt_suggestion}`].filter(Boolean).join('. '); return d ? String(d) : ''
 }
-function refused(v: Via, status: number, body: any): Error {
-  const n = PROVIDERS[v].label, t = said(body).slice(0, 400)
+function refused(v: Via | { label: string }, status: number, body: any): Error {
+  const n = typeof v === 'string' ? PROVIDERS[v].label : v.label, t = said(body).slice(0, 400)
   if (status === 402 || status !== 429 && /balance|exhausted|quota_exceeded|insufficient credit/i.test(JSON.stringify(body ?? ''))) return new Error(`Crédit ${n} épuisé.`)
   if (status === 401 || /API key not valid|API_KEY_INVALID/i.test(JSON.stringify(body ?? ''))) return new Error(/permission/i.test(t) ? `La clé ${n} n’a pas ce droit : ${t}` : `Clé ${n} refusée. Vérifiez-la dans les réglages.`)
   if (status === 429) return new Error(`${n} limite le nombre de demandes pour l’instant, ou votre quota est atteint.${t ? ` ${t}` : ''}`)
@@ -64,20 +66,74 @@ async function viaReplicate(key: string, m: CloudModel, body: any, tick: (n: num
   catch (e) { if (signal.aborted) await ask('replicate', key, `${REPL}/predictions/${encodeURIComponent(p.id)}/cancel`, { method: 'POST' }).catch(() => {}); throw e } return links(p.output)
 }
 
+// ——— Fournisseurs ajoutés par l'utilisateur
+/** La clé ne part que vers l'adresse du fournisseur, y compris après une redirection. */
+async function reach(p: Provider, key: string, url: string, o: { body?: any; form?: FormData; signal?: AbortSignal; local?: boolean } = {}): Promise<Response> {
+  let at = new URL(url), method = o.body || o.form ? 'POST' : 'GET'; const home = new URL(p.url).origin
+  for (let hop = 0; hop < 5; hop++) {
+    if (o.local && !isLocal(at.href)) throw new Error('Le mode local strict est actif, et ce serveur renvoie vers une adresse en ligne.')
+    if (!/^https?:$/.test(at.protocol)) throw new Error('Adresse de résultat inattendue.')
+    const mine = at.origin === home, headers: Record<string, string> = { ...(mine && key ? p.header ? { [p.header]: key } : { authorization: `Bearer ${key}` } : {}), ...(method === 'POST' && o.body ? { 'content-type': 'application/json' } : {}) }
+    const q = await fetch(at, { method, headers, body: method === 'POST' ? o.form ?? JSON.stringify(o.body) : undefined, signal: o.signal, redirect: 'manual' }).catch(e => { throw new Error(o.signal?.aborted ? 'Annulé' : `${p.label} est injoignable à l’adresse ${at.origin}. (${e.cause?.code ?? e.message})`) })
+    if (q.status >= 300 && q.status < 400 && q.headers.get('location')) { if (method === 'POST' && !mine) throw new Error(`${p.label} redirige la demande ailleurs : vérifiez son adresse.`); at = new URL(q.headers.get('location')!, at); if (q.status < 307) method = 'GET'; continue }
+    if (!q.ok) throw refused(p, q.status, await q.json().catch(() => null)); return q
+  }
+  throw new Error(`${p.label} redirige sans fin.`)
+}
+const join = (p: Provider, path: string) => /^https?:\/\//.test(path) ? path : p.url + '/' + path.replace(/^\/+/, '')
+const DONE = /^(succeeded|success|completed|complete|done|finished|ready)$/i, LOST = /^(failed|failure|error|canceled|cancelled|expired)$/i
+const media = async (q: Response) => /^(audio|video|image)\/|octet-stream/.test(q.headers.get('content-type') ?? '')
+const bytes = async (q: Response): Promise<Bit> => ({ data: Buffer.from(await q.arrayBuffer()), type: q.headers.get('content-type')?.split(';')[0] ?? '' })
+/** Résultat écrit dans la réponse : adresse, données en clair ou base64. */
+const bit = (s: string, p: Provider, out: CloudModel['out']): Bit => { const d = s.match(/^data:([^;,]+);base64,(.*)$/s); if (d) return { type: d[1], data: Buffer.from(d[2], 'base64') }; return /^(https?:\/\/|\/)/.test(s) && s.length < 4000 ? { url: new URL(s, p.url + '/').href } : { data: Buffer.from(s, 'base64'), type: { video: 'video/mp4', image: 'image/png', audio: 'audio/mpeg' }[out] } }
+async function viaOwn(key: string, m: CloudModel, a: any, files: { images?: string[] }, tick: (n: number, t: string) => void, signal: AbortSignal, local: boolean): Promise<Bit[]> {
+  const { provider: p, model } = m.own!, root = apiRoot(p.url), go = (url: string, o: { body?: any; form?: FormData } = {}) => reach(p, key, url, { ...o, signal, local }), uri = (f: string) => `data:${mime(f)};base64,${fs.readFileSync(f).toString('base64')}`, pics = files.images ?? []
+  tick(2, 'envoi')
+  if (model.recipe) return custom_(p, model.recipe, m, fillBody(model.recipe.body, { prompt: a.prompt, model: model.name, seconds: a.seconds, image: pics[0] && uri(pics[0]), image_end: pics[1] && uri(pics[1]) }), go, tick, signal)
+  if (model.kind === 'voice') { const q = await go(`${root}/audio/speech`, { body: { model: model.name, input: a.prompt, voice: a.voice || 'alloy' } }); return [await bytes(q)] }
+  if (model.kind === 'image') {
+    let q: Response; if (pics.length) { const form = new FormData(); form.append('model', model.name); form.append('prompt', a.prompt); for (const f of pics) form.append(pics.length > 1 ? 'image[]' : 'image', new File([await fs.openAsBlob(f)], path.basename(f), { type: mime(f) })); q = await go(`${root}/images/edits`, { form }) } else q = await go(`${root}/images/generations`, { body: { model: model.name, prompt: a.prompt } })
+    const r: any = await q.json(); return (r.data ?? []).map((d: any) => d.b64_json ? bit(`data:image/png;base64,${d.b64_json}`, p, 'image') : d.url && bit(d.url, p, 'image')).filter(Boolean)
+  }
+  const router = /(^|\.)openrouter\.ai$/.test(new URL(p.url).hostname), frame = (f: string, i: number) => ({ type: 'image_url', image_url: { url: uri(f) }, frame_type: i ? 'last_frame' : 'first_frame' })
+  const job: any = await (await go(`${root}/videos`, { body: router ? { model: model.name, prompt: a.prompt, duration: a.seconds, aspect_ratio: a.aspect, ...(pics.length ? { frame_images: pics.map(frame) } : {}) } : { model: model.name, prompt: a.prompt, seconds: String(a.seconds) } })).json(); if (!job.id) throw new Error(`${p.label} n’a pas lancé la génération.`)
+  const at = `${root}/videos/${encodeURIComponent(job.id)}`, end: any = await follow(async () => { const r: any = await (await go(at)).json(); if (LOST.test(r.status)) throw final(said(r) || `${p.label} a échoué.`); return DONE.test(r.status) ? r : null }, signal, n => tick(n * 2, 'calcul'))
+  return [{ url: end.unsigned_urls?.[0] ?? `${at}/content` }]
+}
+async function custom_(p: Provider, r: Recipe, m: CloudModel, body: any, go: (url: string, o?: { body?: any }) => Promise<Response>, tick: (n: number, t: string) => void, signal: AbortSignal): Promise<Bit[]> {
+  const q = await go(join(p, r.path), { body }); if (await media(q)) return [await bytes(q)]
+  let res: any = await q.json().catch(() => { throw new Error(`${p.label} n’a répondu ni un fichier, ni du JSON.`) })
+  const read = (x: any): string[] => { if (!r.result) return findResults(x); const v = dig(x, r.result); return (Array.isArray(v) ? v : [v]).filter(y => typeof y === 'string' && y) }
+  if (r.poll) {
+    const id = dig(res, r.id || 'id'); if (id === undefined || id === null) throw new Error(`Numéro du travail introuvable dans la réponse de ${p.label} (champ ${r.id || 'id'}).`); const at = (s: string) => join(p, s.replace('{id}', encodeURIComponent(String(id))))
+    res = await follow(async () => { const w = await go(at(r.poll!)); if (await media(w)) return { bit: await bytes(w) }; const x: any = await w.json(), s = String(dig(x, r.status || 'status') ?? ''); if (LOST.test(s)) throw final(said(x) || `${p.label} a échoué.`); return DONE.test(s) || !s && read(x).length ? x : null }, signal, n => tick(n * 2, 'calcul'))
+    if (res.bit) return [res.bit]; if (r.file) return [{ url: at(r.file) }]
+  }
+  const l = read(res); if (!l.length) throw new Error(`Résultat introuvable dans la réponse de ${p.label}. Indiquez « Où lire le résultat ». Réponse reçue : ${JSON.stringify(res).slice(0, 300)}`)
+  return l.map(s => bit(s, p, m.out))
+}
+/** Les modèles que liste un fournisseur, sans rien dépenser. */
+export async function listModels(p: Provider, key: string, local: boolean): Promise<string[]> { const r: any = await (await reach(p, key, `${apiRoot(p.url)}/models`, { signal: AbortSignal.timeout(15000), local })).json().catch(() => null); return (r?.data ?? r?.models ?? []).map((x: any) => x.id ?? x.name).filter((x: any) => typeof x === 'string') }
+
 /** Lance un modèle en ligne. `files` : chemins locaux envoyés avant l'appel ; seuls ces fichiers quittent la machine. */
-export async function generate(key: string, m: CloudModel, a0: any, files: { video?: string; mask?: string; audio?: string; images?: string[] }, dir: string, onP: Progress, signal: AbortSignal): Promise<string[]> {
-  const via = viaOf(m), a = fill(m, a0); if (!key) throw new Error(`Aucune clé ${PROVIDERS[via].label} enregistrée. Ajoutez-la dans Réglages, Comptes de génération.`)
+export async function generate(key: string, m: CloudModel, a0: any, files: { video?: string; mask?: string; audio?: string; images?: string[] }, dir: string, onP: Progress, signal: AbortSignal, local = false): Promise<string[]> {
+  const via = viaOf(m), a = fill(m, a0), tick = (n: number, t: string) => onP(Math.min(0.9, 0.12 + 0.78 * (1 - Math.exp(-n / 60))), `${m.label} : ${t}`); if (via === 'own') return save(await viaOwn(key, m, a, files, tick, signal, local), m, dir, onP, async url => { const q = await reach(m.own!.provider, key, url, { signal, local }); return { data: Buffer.from(await q.arrayBuffer()), type: q.headers.get('content-type')?.split(';')[0] ?? '' } })
+  if (!key) throw new Error(`Aucune clé ${accountOf(m).label} enregistrée. Ajoutez-la dans Réglages, Comptes de génération.`)
   const fal = createFalClient({ credentials: key, fetch: net }), up = async (f?: string): Promise<any> => {
     if (!f) return undefined; if (via === 'google') return { data: fs.readFileSync(f).toString('base64'), mimeType: mime(f) }; const file = new File([await fs.openAsBlob(f)], path.basename(f), { type: mime(f) })
     if (via === 'replicate') { const form = new FormData(); form.append('content', file, path.basename(f)); return ((await (await ask('replicate', key, `${REPL}/files`, { form, signal })).json()) as any).urls.get } return fal.storage.upload(file)
   }
   onP(0.03, 'Envoi'); const [video, mask, audio] = await Promise.all([up(files.video), up(files.mask), up(files.audio)]), images = files.images?.length ? await Promise.all(files.images.map(up)) : undefined
   if (signal.aborted) throw new Error('Annulé')
-  const body = m.build({ ...a, video, mask, audio, images }), tick = (n: number, t: string) => onP(Math.min(0.9, 0.12 + 0.78 * (1 - Math.exp(-n / 60))), `${m.label} : ${t}`)
-  const list = via === 'google' ? await viaGoogle(key, m, body, tick, signal) : via === 'eleven' ? await viaEleven(key, m, body, a, tick, signal) : via === 'replicate' ? await viaReplicate(key, m, body, tick, signal) : await viaFal(key, m, body, tick, signal); if (!list.length) throw new Error('Le modèle n’a rien renvoyé.')
+  const body = m.build({ ...a, video, mask, audio, images })
+  const list = via === 'google' ? await viaGoogle(key, m, body, tick, signal) : via === 'eleven' ? await viaEleven(key, m, body, a, tick, signal) : via === 'replicate' ? await viaReplicate(key, m, body, tick, signal) : await viaFal(key, m, body, tick, signal); return save(list, m, dir, onP, url => fetched(url, via, key, signal))
+}
+/** Écrit les fichiers rendus. */
+async function save(list: Bit[], m: CloudModel, dir: string, onP: Progress, get: (url: string) => Promise<{ data: Buffer; type: string }>): Promise<string[]> {
+  if (!list.length || list.some(x => 'data' in x && !x.data.length)) throw new Error('Le modèle n’a rien renvoyé.')
   onP(0.92, 'Téléchargement du résultat'); fs.mkdirSync(dir, { recursive: true }); const out: string[] = []
   for (const u of m.out === 'image' ? list : list.slice(0, 1)) {
-    const x = 'data' in u ? u : await fetched(u.url, via, key, signal), ext = ('url' in u && path.extname(new URL(u.url).pathname).match(/^\.\w{2,4}$/)?.[0]) || EXT[x.type] || { video: '.mp4', image: '.png', audio: '.mp3' }[m.out], f = path.join(dir, `${m.label.replace(/[^\w]+/g, '-').toLowerCase()}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}${ext}`); fs.writeFileSync(f, x.data); out.push(f)
+    const x = 'data' in u ? u : await get(u.url), ext = ('url' in u && path.extname(new URL(u.url).pathname).match(/^\.\w{2,4}$/)?.[0]) || EXT[x.type] || { video: '.mp4', image: '.png', audio: '.mp3' }[m.out], f = path.join(dir, `${m.label.replace(/[^\w]+/g, '-').toLowerCase()}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}${ext}`); fs.writeFileSync(f, x.data); out.push(f)
   }
   return out
 }

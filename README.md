@@ -23,6 +23,7 @@ Dites « annule » pour défaire le dernier changement, ou « annule la dernièr
 - **Prix.** Il s’affiche avant l’envoi et suit la durée et la définition. Rien ne part sans votre accord. Le budget par projet et le mode local strict s’appliquent. Les prix sont indicatifs : votre fournisseur fait foi.
 - **Images de départ et de fin.** Selon le modèle, partez de l’image que montre la tête de lecture ou d’une image des médias.
 - **Autre modèle.** Collez l’adresse de sa page chez fal.ai ou Replicate. Contrechamp lit sa fiche et remplit texte, images, durée, définition et format.
+- **N’importe quel autre fournisseur.** Réglages → Autres fournisseurs : un nom, l’adresse de l’API, la clé, puis les modèles. Les services au format d’OpenAI (images, voix, vidéos, modèles de langage) fonctionnent avec leur adresse. Pour les autres, **Requête sur mesure** reprend l’exemple de leur documentation : chemin, corps JSON, et suivi si le travail est long. Un serveur sur votre ordinateur ou votre réseau convient aussi. La clé ne part que vers l’adresse donnée.
 - **À la voix ou par écrit.** « Crée une ambiance de forêt la nuit de dix secondes et pose-la ici. » L’agent propose, vous acceptez le prix.
 
 Essai après compilation, sans réseau ni dépense : `node tests/create.mjs`.

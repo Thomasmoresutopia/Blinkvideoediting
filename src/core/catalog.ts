@@ -1,5 +1,6 @@
 // Modèles génératifs en ligne, avec les clés de l'utilisateur. Prix publics relevés le 23/12/2026 (fal.ai) et le 31/12/2026 (Google, ElevenLabs, sons et musiques), indicatifs.
 export type Via = 'fal' | 'google' | 'eleven' | 'replicate'
+import { ownModels, type OwnModel, type Provider } from './providers'
 /** Comptes que l'utilisateur peut brancher. `key` : nom de la clé dans les réglages ; celle de Google sert aussi à l'analyse des rushes. */
 export const PROVIDERS: Record<Via, { label: string; key: string; doc: string; url: string }> = {
   fal: { label: 'fal.ai', key: 'fal', doc: 'Kling, Veo, Seedance, Nano Banana, ElevenLabs et des centaines d’autres, avec un seul compte. Vidéo, image, son, musique, voix.', url: 'https://fal.ai/dashboard/keys' },
@@ -10,7 +11,8 @@ export const PROVIDERS: Record<Via, { label: string; key: string; doc: string; u
 export type Kind = 'video' | 'image' | 'sound' | 'music' | 'voice'
 export const KINDS: Record<Kind, string> = { video: 'Vidéo', image: 'Image', sound: 'Son', music: 'Musique', voice: 'Voix' }
 export interface CloudModel {
-  id: string; label: string; via?: Via; task: 'edit' | 'erase' | 'inpaint' | 'image' | 'animate' | 'text' | 'upscale' | 'lipsync' | 'voice' | 'music' | 'sound'; doc: string; out: 'video' | 'image' | 'audio'; min?: number; max?: number
+  id: string; label: string; via?: Via | 'own';
+  /** Modèle d'un fournisseur ajouté par l'utilisateur. */ own?: { label: string; key: string; local: boolean; provider: Provider; model: OwnModel }; task: 'edit' | 'erase' | 'inpaint' | 'image' | 'animate' | 'text' | 'upscale' | 'lipsync' | 'voice' | 'music' | 'sound'; doc: string; out: 'video' | 'image' | 'audio'; min?: number; max?: number
   /** Durée réellement fabriquée, et facturée, pour une durée demandée. */ length?: (s: number, a: any) => number; /** Durée quand rien n'est demandé. */ usual?: number
   /** Définitions acceptées, celle par défaut en tête. */ res?: string[]; aspects?: string[]; /** Nombre d'images acceptées, en plus du texte. */ images?: number; /** Longueur maximale du texte. */ chars?: number
   price: (s: number, a: any) => number | null; build: (a: any) => any; needs: ('video' | 'mask' | 'image' | 'audio' | 'text')[]
@@ -53,7 +55,11 @@ export const CLOUD: CloudModel[] = [
   { id: 'eleven:music', label: 'ElevenLabs Music 2.5', via: 'eleven', task: 'music', out: 'audio', min: 3, max: 600, usual: 30, needs: ['text'], doc: 'Musique originale à la durée demandée.', price: s => 0.15 / 60 * s, build: a => ({ prompt: a.prompt, music_length_ms: Math.round(a.seconds * 1000), force_instrumental: a.instrumental ?? true, model_id: 'music_v2_5' }) },
   { id: 'eleven:voice', label: 'ElevenLabs v3 (vos voix)', via: 'eleven', task: 'voice', out: 'audio', needs: ['text'], doc: 'Voix off dite par une voix de votre compte. Balises de jeu possibles : [whispers], [laughs].', price: (_, a) => (a.prompt?.length ?? 0) / 1000 * 0.08, build: a => r({ text: a.prompt, model_id: 'eleven_v3', language_code: a.language }) },
 ]
-export const viaOf = (m: CloudModel): Via => m.via ?? 'fal'
+export const viaOf = (m: CloudModel): Via | 'own' => m.via ?? 'fal'
+/** Chez qui le modèle tourne, et sous quel nom sa clé est gardée. */
+export const accountOf = (m: CloudModel): { label: string; key: string } => m.own ?? PROVIDERS[viaOf(m) as Via]
+/** Un fournisseur ajouté peut se passer de clé, comme un serveur local : il est toujours prêt. */
+export const readyIn = (m: CloudModel, keys: any) => !!m.own || !!keys?.[accountOf(m).key]
 /** Ce qu'on crée à partir de rien, par famille. Les autres modèles transforment un plan. */
 export const kindOf = (m: CloudModel): Kind | null => ({ text: 'video', animate: 'video', image: 'image', sound: 'sound', music: 'music', voice: 'voice' } as Record<string, Kind>)[m.task] ?? null
 /** Complète une demande : durée et définition réellement envoyées. Le prix annoncé et l'envoi partent tous deux d'ici, pour ne jamais diverger. */
@@ -92,5 +98,5 @@ export function custom(c: Custom): CloudModel {
   }
 }
 /** Tous les modèles : ceux de Contrechamp, puis ceux de l'utilisateur. */
-export const models = (mine: Custom[] = []): CloudModel[] => [...CLOUD, ...mine.map(custom)]
-export const findModel = (name: string, mine?: Custom[]) => { const q = String(name).toLowerCase(); return models(mine).find(m => m.id.toLowerCase() === q || m.label.toLowerCase() === q) }
+export const models = (mine: Custom[] = [], providers: Provider[] = []): CloudModel[] => [...CLOUD, ...mine.map(custom), ...ownModels(providers)]
+export const findModel = (name: string, mine?: Custom[], providers?: Provider[]) => { const q = String(name).toLowerCase(); return models(mine, providers).find(m => m.id.toLowerCase() === q || m.label.toLowerCase() === q) }

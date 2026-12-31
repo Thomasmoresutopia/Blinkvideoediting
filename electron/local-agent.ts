@@ -2,23 +2,24 @@
 // Même interface qu'un agent ACP, mêmes outils, mêmes accords. Le modèle choisi est le seul utilisé : s'il manque, l'agent s'arrête et le dit.
 import type { AgentEvent } from './agents'
 import type { ToolDef, ToolResult } from './mcp'
+import { apiRoot, isLocal } from '../src/core/providers'
+export { isLocal }
 
-export interface Server { id: string; label: string; url: string; kind: 'ollama' | 'openai'; key?: string }
+export interface Server { id: string; label: string; url: string; kind: 'ollama' | 'openai'; key?: string; /** En-tête de la clé, autre qu'Authorization. */ header?: string; /** Modèles à proposer quand le serveur ne les liste pas. */ chat?: string[] }
 export const LOCALS: Server[] = [
   { id: 'local:ollama', label: 'Ollama', url: 'http://127.0.0.1:11434', kind: 'ollama' }, { id: 'local:lmstudio', label: 'LM Studio', url: 'http://127.0.0.1:1234', kind: 'openai' }, { id: 'local:llamacpp', label: 'llama.cpp', url: 'http://127.0.0.1:8080', kind: 'openai' },
 ]
-/** Une adresse de cette machine. Tout le reste sort de l'ordinateur. */
-export const isLocal = (u: string) => { try { const h = new URL(u).hostname; return h === 'localhost' || h === '[::1]' || /^127\./.test(h) } catch { return false } }
 export interface Model { id: string; label: string; context?: number; /** Contexte réellement chargé par le serveur. */ loaded?: number; tools?: boolean; vision?: boolean; size?: string }
-const base = (s: Server) => s.url.replace(/\/+$/, '').replace(/\/v1$/, ''), head = (s: Server) => ({ 'content-type': 'application/json', ...(s.key ? { authorization: `Bearer ${s.key}` } : {}) })
-async function json(s: Server, path: string, body?: any, ms = 4000): Promise<any> { const r = await fetch(base(s) + path, { method: body ? 'POST' : 'GET', headers: head(s), body: body && JSON.stringify(body), signal: AbortSignal.timeout(ms), redirect: 'error' }); if (!r.ok) throw new Error(`${s.label} répond ${r.status}`); return r.json() }
+const base = (s: Server) => s.url.replace(/\/+$/, '').replace(/\/v1$/, ''), api = (s: Server) => apiRoot(s.url), head = (s: Server): Record<string, string> => ({ 'content-type': 'application/json', ...(s.key ? s.header ? { [s.header]: s.key } : { authorization: `Bearer ${s.key}` } : {}) })
+async function json(s: Server, path: string, body?: any, ms = 4000): Promise<any> { const r = await fetch(path.startsWith('http') ? path : base(s) + path, { method: body ? 'POST' : 'GET', headers: head(s), body: body && JSON.stringify(body), signal: AbortSignal.timeout(ms), redirect: 'error' }); if (!r.ok) throw new Error(`${s.label} répond ${r.status}`); return r.json() }
 /** Capacités annoncées par le serveur. Une capacité inconnue reste indéfinie : on ne la suppose pas. */
 export async function models(s: Server, ms = 4000): Promise<Model[]> {
   if (s.kind === 'ollama') { const l = (await json(s, '/api/tags', undefined, ms)).models ?? []; return Promise.all(l.map(async (m: any) => { const i = await json(s, '/api/show', { model: m.name }, 3000).catch(() => null), k = Object.entries(i?.model_info ?? {}).find(([k]) => k.endsWith('.context_length')); return { id: m.name, label: m.name, context: k ? Number(k[1]) : undefined, tools: i?.capabilities ? i.capabilities.includes('tools') : undefined, vision: i?.capabilities ? i.capabilities.includes('vision') : undefined, size: m.details?.parameter_size } })) }
   const rich = await json(s, '/api/v0/models', undefined, 1500).catch(() => null); if (Array.isArray(rich?.data)) return rich.data.filter((m: any) => m.type !== 'embeddings').map((m: any) => ({ id: m.id, label: m.id, context: m.max_context_length, loaded: m.loaded_context_length, tools: m.capabilities ? m.capabilities.includes('tool_use') : undefined, vision: m.type ? m.type === 'vlm' : undefined }))
-  const l = (await json(s, '/v1/models', undefined, ms)).data ?? [], p = await json(s, '/props', undefined, 1500).catch(() => null); return l.map((m: any) => ({ id: m.id, label: String(m.id).split('/').pop()!.replace(/\.gguf$/, ''), context: m.context_length ?? m.meta?.n_ctx_train, loaded: p?.default_generation_settings?.n_ctx, vision: p?.modalities ? !!p.modalities.vision : m.architecture?.input_modalities ? m.architecture.input_modalities.includes('image') : undefined }))
+  if (s.chat?.length) return s.chat.map(id => ({ id, label: id }))
+  const l = (await json(s, api(s) + '/models', undefined, ms)).data ?? [], p = await json(s, '/props', undefined, 1500).catch(() => null); return l.map((m: any) => ({ id: m.id, label: String(m.id).split('/').pop()!.replace(/\.gguf$/, ''), context: m.context_length ?? m.meta?.n_ctx_train, loaded: p?.default_generation_settings?.n_ctx, vision: p?.modalities ? !!p.modalities.vision : m.architecture?.input_modalities ? m.architecture.input_modalities.includes('image') : undefined }))
 }
-export async function reachable(s: Server) { try { const r = await fetch(base(s) + (s.kind === 'ollama' ? '/api/version' : '/v1/models'), { headers: head(s), signal: AbortSignal.timeout(500), redirect: 'error' }); return r.ok } catch { return false } }
+export async function reachable(s: Server) { if (s.chat?.length) return true; try { const r = await fetch(s.kind === 'ollama' ? base(s) + '/api/version' : api(s) + '/models', { headers: head(s), signal: AbortSignal.timeout(isLocal(s.url) ? 500 : 5000), redirect: 'error' }); return r.ok } catch { return false } }
 
 interface Msg { role: 'system' | 'user' | 'assistant' | 'tool'; content: string; images?: string[]; calls?: { id: string; name: string; args: any }[]; id?: string; name?: string }
 interface Opts { server: Server; model?: string; guide: string; tools: () => ToolDef[]; call: (name: string, args: any, signal: AbortSignal) => Promise<ToolResult>; onEvent: (e: AgentEvent) => void; /** Allers-retours au plus pour une demande. */ rounds?: number }
@@ -70,7 +71,7 @@ export class LocalAgent {
     const s = this.o.server, ol = s.kind === 'ollama', E = this.o.onEvent, tools = this.o.tools().map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } })), l: Msg[] = [{ role: 'system', content: this.o.guide }, ...this.fit()]
     const messages = l.map(m => ol ? { role: m.role, content: m.content, ...(m.images?.length ? { images: m.images } : {}), ...(m.calls ? { tool_calls: m.calls.map(c => ({ function: { name: c.name, arguments: c.args ?? {} } })) } : {}), ...(m.role === 'tool' ? { tool_name: m.name } : {}) }
       : { role: m.role, content: m.images?.length ? [{ type: 'text', text: m.content }, ...m.images.map(i => ({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${i}` } }))] : m.content, ...(m.calls ? { tool_calls: m.calls.map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args ?? {}) } })) } : {}), ...(m.role === 'tool' ? { tool_call_id: m.id } : {}) })
-    const r = await fetch(base(s) + (ol ? '/api/chat' : '/v1/chat/completions'), { method: 'POST', headers: head(s), signal, redirect: 'error', body: JSON.stringify({ model: this.model, messages, tools, stream: true, ...(ol ? { options: { num_ctx: this.window } } : { stream_options: { include_usage: true } }) }) })
+    const r = await fetch(ol ? base(s) + '/api/chat' : api(s) + '/chat/completions', { method: 'POST', headers: head(s), signal, redirect: 'error', body: JSON.stringify({ model: this.model, messages, tools, stream: true, ...(ol ? { options: { num_ctx: this.window } } : { stream_options: { include_usage: true } }) }) })
     if (!r.ok) { const t = (await r.text()).slice(0, 400); throw new Error(r.status === 401 || r.status === 403 ? `${s.label} refuse la clé.` : /tool/i.test(t) && /support/i.test(t) ? `Le modèle ${this.model} ne sait pas appeler d’outils.` : `${s.label} : erreur ${r.status}. ${t}`) }
     let text = '', used = 0, tokens = 0, buf = '', think = false; const calls: any[] = [], dec = new TextDecoder()
     // Certains modèles écrivent leur réflexion dans la réponse, entre balises : elle n'est ni montrée, ni lue à voix haute.
