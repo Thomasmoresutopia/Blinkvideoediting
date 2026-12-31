@@ -1,7 +1,11 @@
 # Limites connues
 
 - **Windows et macOS** : le paquet Windows est construit ici, sur Linux, et n'y a pas été lancé. Aucun paquet macOS.
-- **Carte graphique** : toutes les mesures sont faites sans carte graphique, avec un rendu logiciel. La lecture en temps réel sur une vraie carte reste à mesurer.
+- **Carte graphique** : mesuré sur une seule vraie carte, une Intel HD 520 sous Fedora (voir BENCHMARKS.md). NVIDIA, AMD et Windows restent à mesurer.
+- **Petit PC** (4 fils de calcul au plus et écran de 1600 pixels de large au plus) : les copies de travail sont en 720p. L'export et l'image arrêtée en taille réelle repartent toujours du rush. `CONTRECHAMP_LEGER=0` rend les copies habituelles.
+- **Pilote vidéo sous Linux** : celui de l'application ne sert qu'aux cartes Intel dont le pilote est absent ou livré sans H.264. `CONTRECHAMP_PILOTE=non` s'en passe. Le choix se fait au lancement, dans `build/lanceur.sh`.
+- **H.265 par la puce** : les puces qui ne savent pas l'écrire en 10 bits l'écrivent en 8. Pour du 10 bits, choisir l'encodage « Plus soigné, plus lent ».
+- **Ambiance d'une musique** : jugée à l'écoute par un modèle et par des mesures. Elle classe, elle ne certifie pas.
 - **Long film sans carte graphique** : juste après la pose de six cents plans, la fenêtre peut attendre deux à trois secondes, le temps que le rendu logiciel finisse.
 - **Voix** : l'empreinte des voix et la transcription ont été essayées sur des voix de synthèse propres. Un son de tournage chargé donnera davantage d'erreurs. Une voix reconnue reste à confirmer dans « Personnes ».
 - **Contenu des images** : la recherche compare une phrase et des images. Elle classe, elle ne certifie pas. Les résultats disent « parmi les images les plus proches ».

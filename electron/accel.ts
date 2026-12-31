@@ -17,7 +17,7 @@ const routes = (): (NonNullable<Chip['enc']> & { dec: string[] })[] => [
 /** Réglages d'encodage à qualité constante. `q` : 0 haute, 1 moyenne, 2 légère ; `work` : copie de travail. */
 export function settings(e: NonNullable<Chip['enc']>, codec: 'h264' | 'h265', q: number, work = false): string[] {
   const n = e[codec]!, v = work ? 20 : (codec === 'h264' ? [15, 21, 26] : [16, 22, 27])[q], gop = work ? ['-g', '12', '-bf', '0'] : ['-g', '250']
-  if (e.kind === 'vaapi') return ['-c:v', n, '-rc_mode', 'CQP', '-qp', String(v), ...gop, ...(work ? [] : ['-bf', '2']), '-compression_level', work ? '7' : '2']
+  if (e.kind === 'vaapi') return ['-c:v', n, '-rc_mode', 'CQP', '-qp', String(v), ...gop, ...(work ? [] : ['-bf', '2']), ...(work ? ['-compression_level', '7'] : codec === 'h264' ? ['-compression_level', '2'] : [] /* le pilote d'Intel refuse ce niveau en H.265 */)]
   if (e.kind === 'nvenc') return ['-c:v', n, '-preset', work ? 'p2' : 'p5', '-tune', 'hq', '-rc', 'constqp', '-qp', String(v), ...gop, ...(work ? [] : ['-bf', '2'])]
   if (e.kind === 'qsv') return ['-c:v', n, '-preset', work ? 'veryfast' : 'slow', '-global_quality', String(v), ...gop, ...(work ? [] : ['-bf', '2'])]
   return ['-c:v', n, '-quality', work ? 'speed' : 'quality', '-rc', 'cqp', '-qp_i', String(v), '-qp_p', String(v), ...(work ? ['-qp_b', String(v)] : []), ...gop.slice(0, 2)]
@@ -31,7 +31,7 @@ const drivers = () => { const own = process.env.LIBVA_DRIVERS_PATH ?? ''; return
 /** Essai réel, moins de trois secondes, gardé sur le disque tant que la machine et FFmpeg ne changent pas. */
 export async function find(home: string): Promise<Chip> {
   if (process.env.CONTRECHAMP_PUCE === 'non') return NONE
-  const cache = path.join(home, 'puce.json'), ff = F.ffmpegPath(), st = fs.existsSync(ff) ? fs.statSync(ff) : undefined, key = ['2', st?.size, st?.mtimeMs, os.release(), os.cpus()[0]?.model, nodes().join(), drivers()].join('|')
+  const cache = path.join(home, 'puce.json'), ff = F.ffmpegPath(), st = fs.existsSync(ff) ? fs.statSync(ff) : undefined, key = ['3', st?.size, st?.mtimeMs, os.release(), os.cpus()[0]?.model, nodes().join(), drivers()].join('|')
   try { const c = JSON.parse(fs.readFileSync(cache, 'utf8')); if (c.key === key) return c.chip } catch { /* premier essai */ }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'puce-')); let chip = NONE
   try {
