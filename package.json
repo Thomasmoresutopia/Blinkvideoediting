@@ -64,7 +64,7 @@
     "start": "npm run build && electron .",
     "check": "tsc -p .",
     "test": "vitest run --dir tests && node tests/engine.mjs",
-    "dist": "npm run build && node build/ffmpeg.mjs && electron-builder"
+    "dist": "npm run build && node build/ffmpeg.mjs && node build/pilote.mjs && electron-builder"
   },
   "overrides": {
     "onnxruntime-node": "$onnxruntime-node"
@@ -176,6 +176,10 @@
         {
           "from": "build/ffmpeg/linux-${arch}",
           "to": "."
+        },
+        {
+          "from": "build/pilote/linux-${arch}",
+          "to": "pilote"
         }
       ]
     },
@@ -189,6 +193,7 @@
         "from": "dist-electron/LICENCES-TIERCES.txt",
         "to": "LICENCES-TIERCES.txt"
       }
-    ]
+    ],
+    "afterPack": "build/emballe.cjs"
   }
 }
