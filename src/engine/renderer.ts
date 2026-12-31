@@ -463,12 +463,17 @@ export class Renderer {
   /** Image finie (`u16`) → plans vidéo : la carte graphique fait la conversion, et trois à cinq fois moins d'octets partent vers l'encodeur. */
   planes(src: Tex, y: Planes): Tex {
     const g = this.gl, rows = src.h + 2 * ((src.w >> y.sub[0]) * (src.h >> y.sub[1])) / src.w, t = g.tex(src.w / 4, rows, y.bits === 8 ? 'u8' : 'u16')
-    return g.use(SH.PACK).s('uTex', src).i2('uSize', src.w, src.h).i2('uSub', ...y.sub).f('uK', ...y.k).i('uBits', y.bits).draw(t)
+    // La couleur d'abord réduite en largeur, puis en hauteur : quatre fois moins de lectures que d'un seul coup.
+    const col = g.use(SH.PACK_H(!!y.sub[0])).s('uTex', src).i2('uSize', src.w, src.h).f('uK', ...y.k).draw(g.tex(src.w >> y.sub[0], src.h, 'rg'))
+    g.use(SH.PACK(y.sub, y.bits)).s('uTex', src).s('uCol', col).i2('uSize', src.w, src.h).f('uK', ...y.k).draw(t); g.free(col); return t
   }
   /** Image finie → XYZ 12 bits pour la copie cinéma, déjà rangé comme l'encodeur l'attend. */
   xyz(src: Tex, out: OutputSpace, W: number, H: number): Tex { const g = this.gl; return g.use(SH.XYZ).s('uTex', src).i2('uSize', src.w, src.h).i2('uBox', W, H).m('uM', rgbToXyz(OUTPUTS[out].gamut)).draw(g.tex(W * 3 / 2, H, 'u8')) }
-  /** Plans vidéo bout à bout → image 16 bits. `span` : ce que vaut 1.0 dans la texture, ramené à l'échelle 8 bits. */
-  unpack(src: WebGLTexture, to: Tex, y: Planes, full: boolean, span: number) { return this.gl.use(SH.UNPACK).s('uTex', src).i2('uSize', to.w, to.h).i2('uSub', ...y.sub).f('uK', span, 0, ...y.k).i('uFull', full ? 1 : 0).draw(to) }
+  /** Lumière et couleurs d'une image vidéo → image 16 bits. `span` : ce que vaut 1.0 dans les textures, ramené à l'échelle 8 bits. */
+  unpack(light: WebGLTexture, colour: WebGLTexture, to: Tex, y: Planes, full: boolean, span: number) {
+    const g = this.gl, C: [number, number] = [to.w >> y.sub[0], to.h >> y.sub[1]], tall = y.sub[1] ? g.use(SH.UNPACK_V).s('uCol', colour).i2('uC', ...C).draw(g.tex(C[0], to.h, 'rg')) : undefined
+    g.use(SH.UNPACK(!!y.sub[0], !!tall)).s('uTex', light).s('uCol', tall ?? colour).i2('uC', ...C).f('uK', span, 0, ...y.k).i('uFull', full ? 1 : 0).draw(to); g.free(tall); return to
+  }
   /** Octets de la texture ; en 16 bits, deux par canal, le faible d'abord. */
   read(t: Tex): Uint8Array { const gl = this.gl.gl, b = new Uint8Array(t.w * t.h * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo!); if (t.fmt === 'u16') { const d = new Uint16Array(b.length); gl.readPixels(0, 0, t.w, t.h, gl.RGBA, gl.UNSIGNED_SHORT, d); return new Uint8Array(d.buffer) } gl.readPixels(0, 0, t.w, t.h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b }
   readF(t: Tex): Float32Array { const gl = this.gl.gl, b = new Float32Array(t.w * t.h * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo!); gl.readPixels(0, 0, t.w, t.h, gl.RGBA, gl.FLOAT, b); return b }

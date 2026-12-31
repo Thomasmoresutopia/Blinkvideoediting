@@ -114,7 +114,7 @@ async function run(p: Project, o: ExportOpts, luts: Record<string, string>, prog
   { const used = new Set(Object.values(p.timelines).flatMap(t => Object.values(t.clips)).filter(c => c.on !== false).flatMap(c => c.graph?.nodes ?? []).filter(n => n.on !== false && n.params.model).map(n => String(n.params.model))), ready = new Map<string, Model>()
     if (used.size) { const { DRACO, readModel } = await import('../src/engine/models'); DRACO.text = async () => fs.readFileSync(path.join(__dirname, 'lib/draco.js'), 'utf8'); const blob = (f: string) => { try { return URL.createObjectURL(new Blob([new Uint8Array(fs.readFileSync(f))])) } catch { return 'data:,' } }
       for (const id of used) { const m = p.models?.[id]; if (!m || !fs.existsSync(m.path)) throw new Error(`Modèle 3D introuvable : ${m?.path ?? id}`); const b = fs.readFileSync(m.path); ready.set(id, await readModel(id, m.path, new Uint8Array(b).buffer, rel => blob(path.resolve(path.dirname(m.path), rel)))) } } R.loadModel = id => ready.get(id) }
-  const P: Project = { ...p, timelines: { ...p.timelines, [tl.id]: view } }, srcs = new Map<string, Source>(), up = new Map<string, { t: WebGLTexture; w: number; h: number; key: string; from?: Buffer; rgb?: Tex }>()
+  const P: Project = { ...p, timelines: { ...p.timelines, [tl.id]: view } }, srcs = new Map<string, Source>(), up = new Map<string, { t: WebGLTexture; col?: WebGLTexture; w: number; h: number; key: string; from?: Buffer; rgb?: Tex }>()
   const pixs = new Map<string, Promise<string>>()
   /** Un rush montré à moins de la moitié de sa taille est réduit dès le décodage, jamais sous le double de la taille affichée : la réduction finale reste celle du moteur. */
   const seen = (m: Media, t: Timeline, k = 1, deep = 0): number => { let z = 0; if (deep < 8) for (const c of Object.values(t.clips)) if (c.media === m.id) z = Math.max(z, k * R.shown(P, t, c)); else if (c.nest && p.timelines[c.nest]) z = Math.max(z, seen(m, p.timelines[c.nest], k * R.shown(P, t, c), deep + 1)); return z }
@@ -126,15 +126,15 @@ async function run(p: Project, o: ExportOpts, luts: Record<string, string>, prog
       if (whole && raw && n16 && !m.rotation && !m.hasAlpha && planar(w, h, raw.sub) && h * 3 <= g.maxTex && !(full && raw.bits > 8)) s = new Source(() => F.planeReader(m, pix, raw), m.fps || 25, w, h, { as: 'planes', p: { ...raw, k: K[F.matrixOf(m.colorTags, m.height)] }, full })
       else s = new Source(() => F.mediaReader(m, pix, { w, h, fmt: rgb8 ? 'rgba' : 'rgba64le' }), m.fps || 25, w, h, { as: rgb8 ? 'rgba8' : 'rgba16' }) } srcs.set(k, s); return s
   }
-  const release = (x: { t: WebGLTexture; rgb?: Tex }) => { gl.deleteTexture(x.t); if (x.rgb) g.drop(x.rgb) }, stat = { lecture: 0, rendu: 0, encodage: 0, octets: 0 }
+  const release = (x: { t: WebGLTexture; col?: WebGLTexture; rgb?: Tex }) => { gl.deleteTexture(x.t); if (x.col) gl.deleteTexture(x.col); if (x.rgb) g.drop(x.rgb) }, stat = { lecture: 0, rendu: 0, encodage: 0, octets: 0 }
   const upload = (b: Buffer, s: Source, slot: string): Frame => {
     const y = s.form.as === 'planes' ? s.form : undefined, m8 = s.form.as === 'rgba8', key = `${s.w}x${s.h}${s.form.as}${y ? y.p.sub.join('') + y.p.bits : ''}`, sent = b.length; let x = up.get(slot)
-    const th = y ? s.h + 2 * ((s.w >> y.p.sub[0]) * (s.h >> y.p.sub[1])) / s.w : s.h, deep = !!y && y.p.bits > 8
-    if (!x || x.key !== key) { if (x) release(x); const t = g.scratch(); gl.texStorage2D(gl.TEXTURE_2D, 1, y ? deep ? n16!.R16_EXT : gl.R8 : m8 ? gl.RGBA8 : n16 ? n16.RGBA16_EXT : gl.RGBA32F, s.w, th); g.params(y ? gl.NEAREST : gl.LINEAR); up.set(slot, x = { t, w: s.w, h: s.h, key, rgb: y ? g.keep(g.tex(s.w, s.h, 'u16')) : undefined }) }
+    const cw = y ? s.w >> y.p.sub[0] : 0, ch = y ? 2 * (s.h >> y.p.sub[1]) : 0, deep = !!y && y.p.bits > 8
+    if (!x || x.key !== key) { if (x) release(x); const form = y ? deep ? n16!.R16_EXT : gl.R8 : m8 ? gl.RGBA8 : n16 ? n16.RGBA16_EXT : gl.RGBA32F, mk = (w: number, h: number) => { const t = g.scratch(); gl.texStorage2D(gl.TEXTURE_2D, 1, form, w, h); g.params(y ? gl.NEAREST : gl.LINEAR); return t }, t = mk(s.w, s.h); up.set(slot, x = { t, col: y && mk(cw, ch), w: s.w, h: s.h, key, rgb: y ? g.keep(g.tex(s.w, s.h, 'u16')) : undefined }) }
     if (x.from === b) return { tex: x.rgb?.t ?? x.t, w: s.w, h: s.h } // image fixe : elle y est déjà
     x.from = b; gl.activeTexture(gl.TEXTURE15); gl.bindTexture(gl.TEXTURE_2D, x.t); stat.octets += sent
     const u16 = () => b.byteOffset % 2 ? new Uint16Array(Uint8Array.from(b).buffer) : new Uint16Array(b.buffer, b.byteOffset, b.length / 2)
-    if (y) { gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, s.w, th, gl.RED, deep ? gl.UNSIGNED_SHORT : gl.UNSIGNED_BYTE, deep ? u16() : b); R.unpack(x.t, x.rgb!, y.p, y.full, deep ? 65535 / 4 : 255); return { tex: x.rgb!.t, w: s.w, h: s.h } }
+    if (y) { const d = deep ? u16() : b, kind = deep ? gl.UNSIGNED_SHORT : gl.UNSIGNED_BYTE; gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, s.w, s.h, gl.RED, kind, d, 0); gl.bindTexture(gl.TEXTURE_2D, x.col!); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, cw, ch, gl.RED, kind, d, s.w * s.h); R.unpack(x.t, x.col!, x.rgb!, y.p, y.full, deep ? 65535 / 4 : 255); return { tex: x.rgb!.t, w: s.w, h: s.h } }
     if (m8) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, s.w, s.h, gl.RGBA, gl.UNSIGNED_BYTE, b)
     else { const u = u16(); if (n16) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, s.w, s.h, gl.RGBA, gl.UNSIGNED_SHORT, u); else { const f = new Float32Array(u.length); for (let i = 0; i < f.length; i++) f[i] = u[i] / 65535; gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, s.w, s.h, gl.RGBA, gl.FLOAT, f) } }
     return { tex: x.t, w: s.w, h: s.h }

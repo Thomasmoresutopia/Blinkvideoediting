@@ -1,5 +1,5 @@
 // Fine couche WebGL2 : programmes mis en cache, textures flottantes recyclées, passes plein écran.
-export interface Tex { t: WebGLTexture; w: number; h: number; fbo?: WebGLFramebuffer; fmt: 'f16' | 'u8' | 'f32' | 'u16' }
+export interface Tex { t: WebGLTexture; w: number; h: number; fbo?: WebGLFramebuffer; fmt: 'f16' | 'u8' | 'f32' | 'u16' | 'rg' }
 
 export class ShaderError extends Error {}
 /** Un programme est encore en fabrication sur la carte graphique : redessiner un peu plus tard. */
@@ -62,7 +62,7 @@ export class GL {
     w = Math.max(1, Math.min(this.maxTex, Math.round(w))); h = Math.max(1, Math.min(this.maxTex, Math.round(h)))
     const l = this.pool.get(`${w}x${h}${fmt}`), hit = l?.pop(); if (hit) { this.live.add(hit); return hit }
     const gl = this.gl, t = this.scratch()
-    const [i] = fmt === 'f16' ? [gl.RGBA16F] : fmt === 'f32' ? [gl.RGBA32F] : fmt === 'u16' ? [this.n16!.RGBA16_EXT] : [gl.RGBA8]
+    const [i] = fmt === 'f16' ? [gl.RGBA16F] : fmt === 'f32' ? [gl.RGBA32F] : fmt === 'rg' ? [gl.RG32F] : fmt === 'u16' ? [this.n16!.RGBA16_EXT] : [gl.RGBA8]
     gl.texStorage2D(gl.TEXTURE_2D, 1, i, w, h); this.params()
     const fbo = gl.createFramebuffer()!; gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0)
     const r = { t, w, h, fbo, fmt }; this.live.add(r); return r
