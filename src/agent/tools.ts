@@ -13,6 +13,7 @@ import { loadPeaks, player } from '../app/player'
 import { ccc, cdl } from '../core/cdl'
 import { bake, cube, lutLimits } from '../app/lut'
 import { bmpOf, drawScope, stats, type Img } from '../app/scopes'
+import { orderOf, redoable, redoOrder, undoable, undoOrder } from '../app/orders'
 import { addMedia, attempt, commit, current, dispatch, get, importPaths, play, redo, relink, resource, seek, set, tlOf, undo, type Compare } from '../app/store'
 import { allGrades, fullGrade, groupOf } from '../core/grades'
 import { mediaIn, nestedIn } from '../core/nest'
@@ -476,8 +477,18 @@ export async function interchange(id: keyof typeof INTERCHANGE, path?: string): 
 // ——— Transport et historique
 tool('control', "Pilote l'interface : place la tête de lecture, lance ou arrête la lecture, sélectionne des plans, change de page (montage, etalonnage, effets, composition, son, livraison), montre un avant/après.", { playhead: Time.optional(), play: z.boolean().optional(), select: z.array(z.string()).optional(), page: z.enum(['montage', 'etalonnage', 'effets', 'composition', 'son', 'livraison']).optional(), in_out: z.tuple([Time, Time]).nullable().optional(), compare: z.enum(['grade', 'none']).optional() }, async a => { const tl = tlOf(); if (a.playhead !== undefined) seek(parseTime(tl, a.playhead)); if (a.select) { a.select.forEach((i: string) => getClip(tl, i)); set({ selection: a.select }) } if (a.page) set({ page: a.page }); if (a.in_out !== undefined) set({ inOut: a.in_out && [parseTime(tl, a.in_out[0]), parseTime(tl, a.in_out[1])] }); if (a.compare) set({ compare: a.compare === 'none' ? null : { mode: 'grade', split: 0.5 } as Compare }); if (a.play !== undefined) play(a.play); const s = get(); return { playhead: s.playhead, playing: s.playing, page: s.page } }, true)
 tool('wait_job', 'Attend la fin d’un calcul long rendu par un autre outil (running: true, job).', { job: z.string() }, async () => null, true) // l'attente se fait dans session.ts
-tool('undo', 'Annule les dernières étapes de l’historique (les tiennes comme celles de l’utilisateur).', { steps: z.number().int().min(1).max(50).default(1) }, async a => { const l = get().past.slice(-a.steps).map(e => `${e.label} (${e.by === 'user' ? 'utilisateur' : 'agent'})`); if (l.length) undo(l.length); return { undone: l.length, steps: l } })
-tool('redo', 'Rétablit des étapes annulées.', { steps: z.number().int().min(1).max(50).default(1) }, async a => { const n = Math.min(a.steps, get().future.length); if (n) redo(n); return { redone: n } })
+/** Réglages que seule la personne devant l'écran desserre : l'agent ne les ramène pas en arrière. */
+const HUMAN = ['freedom', 'confirmSpend', 'localOnly', 'budget']
+tool('undo', 'Annule les dernières étapes de l’historique (les tiennes comme celles de l’utilisateur). voice_order: true annule plutôt, en entier, la dernière commande dite à voix haute : montage, page, réglage, calcul, demande à l’agent. also liste les gestes faits depuis, annulés avec elle.', { steps: z.number().int().min(1).max(50).default(1), voice_order: z.boolean().default(false).describe('true : la dernière commande vocale, quel que soit son nombre d’étapes') }, async (a, c) => {
+  if (a.voice_order) {
+    const root = get().turns.find(t => t.id === c.turn), own = new Set([c.turn, root?.from]), o = get().orders.findLast(o => !(o.turn && own.has(o.turn)) && undoable(o) && !get().turns.some(t => t.id === o.turn && t.status === 'queued'))
+    if (!o) bad('Aucune commande vocale à annuler.'); if (o!.settings && HUMAN.some(k => k in o!.settings!.before)) bad(`« ${o!.text} » règle ce que l’agent peut faire seul : l’utilisateur l’annule lui-même, avec le bouton Annuler sous la conversation ou en disant « annule la dernière commande ».`)
+    const r = await undoOrder(o!.id); return { undone: 1, order: o!.text, did: o!.act, ...(r.later.length ? { also: r.later } : {}), redo: redoable(orderOf(o!.id)) }
+  }
+  const l = get().past.slice(-a.steps).map(e => `${e.label} (${e.by === 'user' ? 'utilisateur' : 'agent'})`); if (l.length) undo(l.length); return { undone: l.length, steps: l } })
+tool('redo', 'Rétablit des étapes annulées. voice_order: true rétablit la dernière commande vocale annulée.', { steps: z.number().int().min(1).max(50).default(1), voice_order: z.boolean().default(false) }, async a => {
+  if (a.voice_order) { const o = get().orders.filter(redoable).sort((x, y) => (y.undone ?? 0) - (x.undone ?? 0))[0] ?? bad('Aucune commande vocale à rétablir.'); if (o.settings && HUMAN.some(k => k in o.settings!.after)) bad('Ce réglage, seul l’utilisateur le rétablit, en disant « rétablis ».'); await redoOrder(o.id); return { redone: 1, order: o.text } }
+  const n = Math.min(a.steps, get().future.length); if (n) redo(n); return { redone: n } })
 tool('batch', 'Exécute plusieurs commandes de montage en une seule étape : tout réussit, ou rien ne change. Chaque entrée : {command, args}. Pour les gestes répétitifs.', { label: z.string(), commands: z.array(z.object({ command: z.string(), args: z.record(z.string(), z.any()) })).min(1).max(400) }, async (a, c) => { for (const x of a.commands) { if (x.command === 'create_shader') checkShader(x.args); if (x.command === 'edit_graph') x.args = await graphed(x.args) } return commit(a.commands.map((x: any) => [x.command, x.args]), { by: 'agent', turn: c.turn, label: a.label }) })
 const checkShader = (a: any) => { const e = player.R.check(a.kind, a.params ?? [], a.glsl); if (e) bad(`Le shader ne compile pas :\n${e.slice(0, 1500)}`) }
 

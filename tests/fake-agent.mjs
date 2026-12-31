@@ -36,6 +36,10 @@ const steps = {
   async 'Continue la mission'(ctx) {
     const st = (await T('mission', {})).current; if (st.steps[1].state !== 'encours') throw Error('Étape perdue'); const r = await T('propose_rough_cut', { styles: ['documentaire', 'dynamique'], target: 20 }); await T('mission', { action: 'step', step: '2', state: 'fait', text: r.boards.map(b => b.name).join(', ') }); const a = await T('story_board', { action: 'build', board: r.boards[0].id }), b = await T('story_board', { action: 'build', board: r.boards[1].id }), v = await T('verify_timeline'), c = await T('compare_variants', { versions: [r.boards[0].id, r.boards[1].id], look: false }); await T('mission', { action: 'step', step: '3', state: 'fait', text: `${v.checks.length} remarques` }); await T('mission', { action: 'finish', text: `Deux versions, ${a.seconds} s et ${b.seconds} s.` }); await say(`Deux versions prêtes : ${c.versions.map(x => x.name).join(' et ')}. Rien de bloquant : ${v.ok}.`)
   },
+  // Une phrase dictée commence par une majuscule : voir orders.mjs.
+  async 'Montage-voix'() { const g = await T('get_timeline'); for (let i = 0; i < 40 && !stop; i++) { await T('add_clips', { clips: [{ media: g.media[0].id, in: 1, out: 2 }] }); await wait(120) } },
+  async 'Efface-moi-ça-toi-même'() { const r = await T('undo', { voice_order: true }); await say(`Annulé : ${r.order}, ${r.did}.`) },
+  async Long() { await steps.long() },
   async long() { for (let i = 0; i < 200 && !stop; i++) { await say('Je travaille. '); await wait(100) } },
 }
 readline.createInterface({ input: process.stdin }).on('line', async l => {

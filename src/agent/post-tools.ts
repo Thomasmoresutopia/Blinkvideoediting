@@ -23,7 +23,7 @@ const clocked = (a: Media, b: Media): number | null => { if (a.tc === undefined 
 
 export interface Synced { media: string; name: string; sound?: string; offset_s?: number; by?: string; score?: number; clips?: number; note?: string }
 /** Cherche pour chaque rush le son enregistré à part qui lui répond, et le lui attache. */
-export async function syncSound(o: { media?: string[]; sounds?: string[]; by?: 'agent' | 'voice' | 'user'; turn?: string; signal?: AbortSignal }): Promise<Synced[]> {
+export async function syncSound(o: { media?: string[]; sounds?: string[]; by?: 'agent' | 'voice' | 'user'; turn?: string; order?: string; signal?: AbortSignal }): Promise<Synced[]> {
   const all = Object.values(P().media), vs = o.media ? o.media.map(i => P().media[i]) : all.filter(m => m.kind === 'video' && !m.sync && !m.origin && !m.comp), ss = o.sounds ? o.sounds.map(i => P().media[i]) : all.filter(m => m.kind === 'audio' && !m.origin && m.duration > 2)
   if (!vs.length) bad('Aucun rush à synchroniser : ils ont déjà leur son, ou il n’y a pas de vidéo dans le projet.'); if (!ss.length) bad('Aucun son enregistré à part dans le projet. Importez d’abord les fichiers de l’enregistreur.')
   if (vs.length * ss.length > 1500) bad(`${vs.length} rushes et ${ss.length} sons : trop de comparaisons d’un coup. Indique une journée ou une scène avec media et sounds.`)
@@ -34,7 +34,7 @@ export async function syncSound(o: { media?: string[]; sounds?: string[]; by?: '
     const t = ss.map(s => ({ s, o: clocked(v, s) })).filter(x => x.o !== null)[0]
     if (t) { links.push({ media: v.id, sound: t.s.id, offset: +t.o!.toFixed(5), by: 'timecode' }); out.push({ media: v.id, name: v.name, sound: t.s.name, offset_s: r3(t.o!), by: 'timecode', note: 'Calé par le timecode seul, à une image près : contrôle les lèvres.' }) } else out.push({ media: v.id, name: v.name, note: v.hasAudio ? 'Aucun son ne lui ressemble.' : 'Rush muet et sans timecode commun : donne l’instant du clap dans l’image et dans le son.' })
   }
-  if (links.length) { const r = dispatch('set_sync', { links }, { by: o.by ?? 'agent', turn: o.turn }) as any[]; for (const x of r) { const q = out.find(y => y.media === x.media); if (q && x.done) q.clips = x.done } } return out
+  if (links.length) { const r = dispatch('set_sync', { links }, { by: o.by ?? 'agent', turn: o.turn, order: o.order }) as any[]; for (const x of r) { const q = out.find(y => y.media === x.media); if (q && x.done) q.clips = x.done } } return out
 }
 /** Cale plusieurs prises d'une même scène sur une seule horloge : celle du son enregistré à part, sinon celle de la prise la plus longue. */
 export async function syncAngles(ms: Media[], sound?: Media): Promise<{ angles: { media: string; label: string; at: number; drift?: number }[]; sound?: { media: string; at: number }; alone: string[]; by: Record<string, string> }> {
@@ -50,12 +50,12 @@ export async function syncAngles(ms: Media[], sound?: Media): Promise<{ angles: 
 /** Plans montrés par les caméras à une image du film. */
 export function anglesAt(f: number): { mc: Multicam; t: number; clip: Clip } | null { const tl = tlOf(); if (!P().multicams) return null; const c = tl.tracks.filter(t => t.kind === 'video').map(t => { const cs = lane(tl, t.id); return cs[rankAt(cs, f)] }).find(x => x?.cam && clipEnd(x) > f), mc = c && P().multicams?.[c.cam!]; return mc ? { mc, t: sceneTime(mc, c) + toSec(tl, f - c.start), clip: c } : null }
 /** Choisit la caméra de celui qui parle, d'après le niveau de chaque micro. */
-export async function autoAngles(o: { clip?: string; mics?: Record<string, string>; wide?: number; min?: number; by?: 'agent' | 'voice'; turn?: string }): Promise<{ plans: number; coupes: { at: string; camera: string }[] }> {
+export async function autoAngles(o: { clip?: string; mics?: Record<string, string>; wide?: number; min?: number; by?: 'agent' | 'voice'; turn?: string; order?: string }): Promise<{ plans: number; coupes: { at: string; camera: string }[] }> {
   const tl = tlOf(), v = new Set(tl.tracks.filter(t => t.kind === 'video').map(t => t.id)), c = (o.clip ? tl.clips[o.clip] : anglesAt(get().playhead)?.clip) ?? Object.values(tl.clips).filter(c => c.cam && v.has(c.track)).sort((a, b) => a.start - b.start)[0] ?? bad('Il n’y a pas de scène à plusieurs caméras dans le montage.'), mc = multicamOf(P(), c), run = Object.values(tl.clips).filter(x => x.cam === c.cam && v.has(x.track)).sort((a, b) => a.start - b.start), rate = 10
   const own = mc.angles.map((a, i) => { const id = o.mics?.[String(i + 1)] ?? o.mics?.[a.label]; return id ? { m: P().media[id] ?? bad(`Micro introuvable : ${id}`), a } : { m: P().media[a.media], a } }); if (own.some(x => !x.m.hasAudio)) bad('Une caméra n’a pas de son : indique quel micro lui correspond avec mics.')
   const peaks = await Promise.all(own.map(async x => (await loadPeaks(x.m)) ?? bad('Le son se prépare encore, réessaie dans un instant.'))), mics = await micPlaces(mc, own.map(x => x.m)), D = toSec(tl, clipEnd(run[run.length - 1]) - run[0].start), n = Math.floor(D * rate), lv = own.map(() => new Float32Array(n)); let ri = 0
   for (let i = 0; i < n; i++) { const f = run[0].start + Math.round(i / rate * fpsOf(tl)); while (ri + 1 < run.length && clipEnd(run[ri]) <= f) ri++; const t = sceneTime(mc, run[ri]) + toSec(tl, f - run[ri].start); own.forEach((_, k) => { const p = peaks[k], j = Math.floor((t - mics[k]) * 100); let e = 0; for (let q = 0; q < 10; q++) e = Math.max(e, p[j + q] ?? 0); lv[k][i] = 40 * Math.log10(e / 255 + 1e-3) }) }
-  const plan = chooseAngles(lv, rate, { min: o.min, wide: o.wide === undefined ? undefined : o.wide - 1 }), cuts = plan.map(q => ({ at: run[0].start + toFrame(tl, q.t), angle: q.angle + 1 })), r = dispatch('cut_multicam', { cuts }, { by: o.by ?? 'agent', turn: o.turn }) as any; return { plans: r.plans, coupes: cuts.slice(0, 60).map(q => ({ at: tc(tl, q.at), camera: mc.angles[q.angle - 1].label })) }
+  const plan = chooseAngles(lv, rate, { min: o.min, wide: o.wide === undefined ? undefined : o.wide - 1 }), cuts = plan.map(q => ({ at: run[0].start + toFrame(tl, q.t), angle: q.angle + 1 })), r = dispatch('cut_multicam', { cuts }, { by: o.by ?? 'agent', turn: o.turn, order: o.order }) as any; return { plans: r.plans, coupes: cuts.slice(0, 60).map(q => ({ at: tc(tl, q.at), camera: mc.angles[q.angle - 1].label })) }
 }
 /** Début de chaque micro sur l'horloge de la scène. */
 async function micPlaces(mc: Multicam, ms: Media[]): Promise<number[]> {

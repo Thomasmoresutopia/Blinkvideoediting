@@ -3,6 +3,7 @@ import { ask, cancelAgent } from '../agent/session'
 import { call, native } from '../app/native'
 import { player } from '../app/player'
 import { get, set, tlOf, toast, useStore } from '../app/store'
+import { carryAsk } from '../app/orders'
 import { fpsOf } from '../core/util'
 import { called } from './grammar'
 import { decide, type Scene } from './turn'
@@ -43,7 +44,7 @@ native?.on.voice((e: any) => {
 })
 /** Une phrase entendue. Exporté pour les essais. */
 export async function heard(text: string, held = false, sc = scene(held)) {
-  const a = decide(text, sc), c = called(text), shownAs = c.on ? c.rest ? `Contrechamp, ${c.rest[0].toLowerCase()}${c.rest.slice(1)}` : 'Contrechamp' : text, note = (act: string) => V({ last: { text: shownAs, act, at: Date.now() }, partial: undefined }); idle()
+  const a = decide(text, sc), c = called(text), shownAs = c.on ? c.rest ? `Contrechamp, ${c.rest[0].toLowerCase()}${c.rest.slice(1)}` : 'Contrechamp' : text, note = (act: string, order?: string) => V({ last: { text: shownAs, act, at: Date.now(), order }, partial: undefined }); idle()
   if (a.do === 'none') { note(''); return }
   if (a.do === 'unaddressed') { note('ignoré'); if (!get().playing && Date.now() - hinted > 60000) { hinted = Date.now(); toast('Dites « Contrechamp », puis votre demande.') } return }
   hush()
@@ -51,10 +52,10 @@ export async function heard(text: string, held = false, sc = scene(held)) {
   if (a.do === 'answer') { const q = get().asks[0]; if (!q) return; const o = q.options, pick = a.pick ? o[a.pick < 0 ? o.length - 1 : a.pick - 1] : a.yes ? o.find(x => x.kind === 'allow_once') ?? o.find(x => x.kind.startsWith('allow')) : o.find(x => x.kind.startsWith('reject')); extend(); chime(a.yes === false ? 'no' : 'ok'); note(pick?.name ?? 'Refusé'); q.answer?.(pick?.id ?? null); return }
   if (a.do === 'order') {
     if (a.hit.id === 'sleep') { note('en veille'); chime('sleep'); until = 0; V({ open: false }); if (get().settings.call === 'tout') await voiceSet({ call: 'nom' }); toast('En veille. Dites « Contrechamp » pour me rappeler.'); return }
-    const r = await run(a.hit, a.text); if (r) { note(r.text); extend(); toast(r.text, r.bad); if (r.say) say(r.say, true); else if (r.bad) { chime('no'); if (!get().playing) say(r.text) } else if (!get().playing && !['stop', 'hush'].includes(a.hit.id)) chime('ok'); return }
+    const r = await run(a.hit, a.text); if (r?.gone) return; if (r) { note(r.text, r.order); extend(); toast(r.text, r.bad); if (r.say) say(r.say, true); else if (r.bad) { chime('no'); if (!get().playing) say(r.text) } else if (!get().playing && !['stop', 'hush'].includes(a.hit.id)) chime('ok'); return }
   }
-  extend(); note(a.do === 'correct' ? 'correction' : 'à l’agent'); if (a.do === 'correct') { cancelAgent(); speakEnd(); hush() } else if (get().agent.state === 'busy') say('Noté, je le fais ensuite.'); else chime('ok')
-  const t = 'text' in a ? a.text : text; ask(t[0].toUpperCase() + t.slice(1), true)
+  extend(); if (a.do === 'correct') { cancelAgent(); speakEnd(); hush() } else if (get().agent.state === 'busy') say('Noté, je le fais ensuite.'); else chime('ok')
+  const t = 'text' in a ? a.text : text, act = a.do === 'correct' ? 'correction' : 'à l’agent', id = ask(t[0].toUpperCase() + t.slice(1), true); note(act, id && carryAsk(t.replace(/[ .!…]+$/, ''), act, id))
 }
 /** L'écoute a besoin de son modèle : il se télécharge une fois, puis tout se passe sans réseau. */
 async function ears(): Promise<boolean> {

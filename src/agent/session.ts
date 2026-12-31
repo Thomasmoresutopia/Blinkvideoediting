@@ -2,7 +2,7 @@ import { rankedNotes, useAnalysis } from '../app/analysis'
 import { survey } from './survey'
 // Dialogue avec l'agent : un tour = une demande, des gestes visibles, une annulation d'un seul coup.
 import { call, native } from '../app/native'
-import { current, get, listeners, set, tlOf, toast, turnEntries, type Ask, type Item, type Turn } from '../app/store'
+import { current, dropped, get, listeners, set, tlOf, toast, turnEntries, type Ask, type Item, type Turn } from '../app/store'
 import type { Project } from '../core/types'
 import { active, clipEnd, duration, fpsOf, shotNo, tc, uid } from '../core/util'
 import { runTool, toolDefs, type RunCtx } from './tools'
@@ -10,8 +10,9 @@ import { keepJob } from './job-tools'
 import { mem } from '../app/proposals'
 import { budget, spend } from '../app/usage'
 import { carryOn } from '../app/missions'
+import { claim, useCancel } from '../app/orders'
 import { recall } from '../core/film'
-import { beginReply, speakChunk, speakEnd } from '../voice/speech'
+import { beginReply, silenceReply, speakChunk, speakEnd } from '../voice/speech'
 
 export const patchTurn = (id: string, f: (t: Turn) => Partial<Turn>) => set(s => ({ turns: s.turns.map(t => t.id === id ? { ...t, ...f(t) } : t) }))
 const item = (id: string, x: Item) => patchTurn(id, t => ({ items: [...t.items, x] }))
@@ -55,9 +56,10 @@ function context(t: Turn): string {
 export function askSurvey(ids: string[]) {
   ask('Analyse rapide des vidéos indiquées. Décris brièvement ce qui est visible dans chaque rush et propose les passages intéressants. Limite-toi aux images échantillonnées, sans transcrire ni modifier le projet.', false, [...ids])
 }
-export function ask(text: string, voice = false, surveyIds?: string[]) {
-  text = text.trim(); if (!text) return; const t: Turn = { id: uid('q'), ask: text, voice, surveyIds, by: 'ui', at: Date.now(), items: [], status: 'queued', touched: [] }; set(s => ({ turns: [...s.turns, t] }))
-  const a = get().agent; if (a.state === 'off' || a.state === 'error') { if (!a.id) { set({ dialog: 'agent' }); return } startAgent(a.id) } else pump()
+export function ask(text: string, voice = false, surveyIds?: string[], from?: string): string | undefined {
+  text = text.trim(); if (!text) return; const t: Turn = { id: uid('q'), from, ask: text, voice, surveyIds, by: 'ui', at: Date.now(), items: [], status: 'queued', touched: [] }; set(s => ({ turns: [...s.turns, t] })); claim(t.id)
+  const a = get().agent; if (a.state === 'off' || a.state === 'error') { if (!a.id) { set({ dialog: 'agent' }); return t.id } startAgent(a.id) } else pump()
+  return t.id
 }
 // Avec un agent ACP multimodal, joindre la planche au premier tour évite
 // l'aller-retour de découverte des médias et les inspections une par une.
@@ -84,14 +86,20 @@ async function pump() {
   const s = get(), t = s.turns.find(x => x.status === 'queued'); if (running || !t || s.agent.state !== 'ready') return; running = t.id
   beginReply()
   set(x => ({ agent: { ...x.agent, state: 'busy' } })); patchTurn(t.id, () => ({ status: 'run', before: s.project, at: Date.now() }))
-  try { const b = await prompt(t), tail = new Promise<void>(ok => { ended = ok }), stop = await call<string>('agent.prompt', b); /* La réponse peut doubler les derniers mots : on attend qu'ils soient tous arrivés. */ await Promise.race([tail, new Promise(r => setTimeout(r, 1500))]); patchTurn(t.id, q => ({ status: stop === 'cancelled' ? 'stopped' : 'done', after: get().project, items: closeTools(q.items) })); if (stop === 'refusal') item(t.id, { type: 'error', text: 'L’agent a refusé cette demande.' }) }
+  try { const b = await prompt(t), tail = new Promise<void>(ok => { ended = ok }), stop = await call<string>('agent.prompt', b); /* La réponse peut doubler les derniers mots : on attend qu'ils soient tous arrivés. */ await Promise.race([tail, new Promise(r => setTimeout(r, 1500))]); patchTurn(t.id, q => ({ status: dropped.has(t.id) ? get().future.some(e => e.turn === t.id) ? 'undone' : 'stopped' : stop === 'cancelled' ? 'stopped' : 'done', after: get().project, items: closeTools(q.items) })); if (stop === 'refusal') item(t.id, { type: 'error', text: 'L’agent a refusé cette demande.' }) }
   catch (e: any) { patchTurn(t.id, q => e.message === 'Annulé' ? { status: 'stopped' as const } : ({ status: 'error', items: [...closeTools(q.items), { type: 'error', text: e.message }] })) }
   // Une mission inachevée continue d'elle-même, dans ses limites, tant que rien n'attend l'utilisateur.
-  { const q = get().turns.find(x => x.id === t.id), go = !get().turns.some(x => x.status === 'queued') && q ? carryOn(q.status !== 'done', q.items.some(i => i.type === 'tool' || i.type === 'change')) : null; if (go) ask(go) }
+  { const q = get().turns.find(x => x.id === t.id), go = !get().turns.some(x => x.status === 'queued') && q ? carryOn(q.status !== 'done', q.items.some(i => i.type === 'tool' || i.type === 'change')) : null; if (go) ask(go, false, undefined, t.from ?? t.id) }
   speakEnd(); running = null; set(x => ({ agent: { ...x.agent, state: x.agent.state === 'busy' ? 'ready' : x.agent.state } })); pump()
 }
 const closeTools = (i: Item[]) => i.map(x => x.type === 'tool' && x.status === 'run' ? { ...x, status: 'done' as const } : x)
 export const cancelAgent = () => { set(s => ({ turns: s.turns.map(t => t.status === 'queued' ? { ...t, status: 'stopped' } : t), asks: s.asks.filter(a => { if (a.answer) a.answer(null); return false }) })); if (preparing) preparing.abort(); else if (running) call('agent.cancel').catch(() => {}); for (const c of live.values()) c.abort() }
+
+/** Arrête ces demandes-là, et laisse les autres suivre leur cours. */
+useCancel(ids => {
+  set(s => ({ turns: s.turns.map(t => t.status === 'queued' && ids.includes(t.id) ? { ...t, status: 'stopped' } : t) })); if (!running || !ids.includes(running)) return
+  set(s => ({ asks: s.asks.filter(a => { if (a.answer) a.answer(null); return false }) })); silenceReply(); if (preparing) preparing.abort(); else call('agent.cancel').catch(() => {}); for (const c of live.values()) c.abort()
+})
 
 // ——— Événements de l'agent
 const LABEL: Record<string, string> = { inspect_selection: 'Regarde ce que vous montrez', take_role: 'Prend un métier du film', find_beats: 'Repère les temps de la musique', jobs: 'Suit les calculs', estimate_cost: 'Évalue le coût', place_object: 'Pose un objet dans le plan', camera_report: 'Vérifie la caméra retrouvée', mend_camera: 'Corrige la caméra retrouvée', check_anchor: 'Vérifie que l’objet ne glisse pas', inspect_model: 'Examine le modèle 3D', group_objects3d: 'Groupe des objets 3D', transform_objects3d: 'Déplace des objets 3D', mission: 'Suit la mission', propose_rough_cut: 'Écrit un premier jet', story_board: 'Travaille le conducteur', create_edit_variant: 'Décline une version', compare_variants: 'Compare les versions', verify_timeline: 'Contrôle le montage', verify_render: 'Relit le fichier livré', get_project_context: 'Relit l’intention du film', project_memory: 'Consulte la mémoire du film', explore_film: 'Relie les éléments du film', understand_rushes: 'Lit les rushes', search_shots: 'Cherche des plans', find_reactions: 'Cherche des réactions', search_dialogue: 'Cherche dans la parole', compare_takes: 'Compare les prises', analyze_continuity: 'Vérifie les raccords', annotate_shot: 'Note ce qu’il a vu', propose_edit: 'Prépare une proposition', simulate_transaction: 'Mesure les conséquences', apply_transaction: 'Applique la proposition', revert_transaction: 'Annule la proposition', proposals: 'Relit les propositions', inspect_dependencies: 'Vérifie ce qui dépend du plan', ai_costs: 'Fait les comptes de l’IA', find_tools: 'Cherche le bon outil', search_files: 'Cherche dans vos fichiers', load_subtitles: 'Pose les sous-titres', import_sequence: 'Importe une suite d’images', vfx_send: 'Prépare les plans pour les trucages', vfx_return: 'Remonte les plans truqués', balance_dialogue: 'Met les dialogues au même niveau', compare_timelines: 'Compare deux versions du montage', export_queue: 'Gère la file d’exports', get_timeline: 'Lit le montage', get_clip: 'Lit les réglages', look: 'Regarde l’image', contact_sheet: 'Parcourt les images', scopes: 'Lit les instruments', pick_color: 'Prélève une couleur', export_look: 'Exporte l’étalonnage', propose_script: 'Vérifie les répliques', get_transcript: 'Relit le texte', transcribe: 'Transcrit la parole', video_notes: 'Consulte les analyses des rushes', auto_video: 'Règle l’analyse automatique', silence_reply: 'Coupe la voix de l’agent', video_index: 'Gère l’index vidéo', understand_video: 'Comprend le passage vidéo', search_video: 'Recherche dans les rushes', survey_media: 'Survole les rushes', analyze_media: 'Analyse le rush', listen: 'Écoute le mixage', qc_check: 'Contrôle le montage', list_effects: 'Cherche un effet', list_ai_models: 'Compare les modèles', auto_balance: 'Équilibre l’image', match_color: 'Raccorde les couleurs', segment_object: 'Détoure le sujet', estimate_depth: 'Mesure la profondeur', track_motion: 'Suit le mouvement', solve_camera: 'Retrouve la caméra du plan', orient_camera: 'Règle le sol et l’échelle', locate_3d: 'Situe un point dans le décor', stabilize: 'Stabilise', remove_object: 'Efface l’objet', slow_motion: 'Crée le ralenti', upscale: 'Agrandit', ai_generate: 'Prépare une génération', remove_silences: 'Resserre les silences', import_media: 'Importe', export_video: 'Exporte le film', export_interchange: 'Exporte le montage', control: 'Déplace la lecture', undo: 'Annule', redo: 'Rétablit', project: 'Gère le projet', browse_files: 'Parcourt vos dossiers', settings: 'Change les réglages', interface: 'Utilise l’interface' }
@@ -120,6 +128,7 @@ const late = new Map<string, Promise<any>>(), SOON = 45000
 const soon = (p: Promise<any>) => Promise.race([p, new Promise<null>(r => setTimeout(() => r(null), SOON))])
 native?.on.toolAbort((id: number) => live.get(id)?.abort())
 native?.on.tool(async (id: number, name: string, args: any, source: string) => {
+  if (source === 'agent' && running && dropped.has(running)) { call('tool.done', id, { isError: true, content: [{ type: 'text', text: 'L’utilisateur vient d’annuler cette demande. Arrête-toi là.' }] }).catch(() => {}); return }
   let turn = running; if (source !== 'agent' || !turn) { if (!external || (name !== 'wait_job' && Date.now() - external.at > 90000)) { const t: Turn = { id: uid('q'), ask: 'Agent externe', by: 'externe', at: Date.now(), items: [], status: 'done', before: get().project, touched: [] }; external = { id: t.id, at: Date.now() }; set(s => ({ turns: [...s.turns, t] })) } external.at = Date.now(); turn = external.id } else external = null
   const c = new AbortController(); live.set(id, c); const key = 'o' + id, lab = LABEL[name === 'call_tool' ? args?.name : name], T = turn; if (lab) item(T, { type: 'tool', id: key, label: lab, status: 'run' })
   const cx: RunCtx = { turn: T, signal: c.signal, see: (label, img) => patchTurn(T, t => ({ items: [...t.items.filter(x => !(x.type === 'tool' && x.id === key)), { type: 'see', label, img }] })), file: (path, label) => item(T, { type: 'file', path, label }), ask: askSpend }

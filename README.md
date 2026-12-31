@@ -4,6 +4,10 @@ Montage, étalonnage et effets visuels pilotés à la voix par l'agent IA de vot
 
 **Contrechamp est un logiciel libre**, sous licence [GNU GPL version 3 ou ultérieure](LICENSE), comme Blender. Vous pouvez l’utiliser, l’étudier, le modifier et le partager, y compris pour un travail payé. Les films que vous faites avec lui vous appartiennent. Pour participer : [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Annuler une commande vocale
+
+Dites « annule » pour défaire le dernier changement, ou « annule la dernière commande », « je me suis trompé », « pas ça » pour défaire votre dernier ordre lui-même. Un bouton **Annuler cet ordre** suit aussi chaque phrase, sous la conversation. L’ordre se défait en entier : toutes ses étapes de montage, une page ouverte, un réglage, un nouveau projet, un calcul ou un export en cours, un travail confié à l’agent, qui s’arrête. « Rétablis » le rend, sauf un calcul ou une demande interrompus. Un fichier déjà enregistré ou exporté reste sur le disque.
+
 ## Version 3.0 · L’IA prépare le film, vous le dirigez
 
 - **Mon film.** Personnes, scènes, décisions et préférences que Contrechamp garde d’une séance à l’autre. Tout se lit, se corrige, s’efface et s’exporte. Aucune préférence n’est retenue sans votre accord.
@@ -181,6 +185,7 @@ Les essais vidéo nécessitent FFmpeg dans le PATH. Pour les tests WebGL, instal
     node tests/looks.mjs                        # étalonner à la souris, relire .cube et CDL ailleurs
     node tests/graph.mjs                        # composer dans l’application, puis exporter
     node tests/search.mjs                       # recherche de fichiers ; CONTRECHAMP_MODELS=<dossier> ajoute le contenu
+    CLIP=a.mp4 node tests/orders.mjs            # défaire une commande vocale : phrases simulées après l’oreille, bouton, agent factice
     CONTRECHAMP_MODELS=<dossier avec ears-fr-de, mouth et vad> node tests/voice.mjs  # l'application pilotée par du son dans le micro, rien d'autre
     node tests/scene.mjs <dossier>              # fabrique une scène à trois caméras et une perche
     SCENE=<dossier> node tests/post.mjs [son|cam|prise|pistes|reprise|generique|salle]  # toute la postproduction ; CLAIRMETA=<script> fait contrôler la copie cinéma

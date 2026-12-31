@@ -6,7 +6,7 @@ import type { Media } from '../core/types'
 import { clipEnd, duration, fpsOf, uid } from '../core/util'
 import { tailCut } from '../core/post'
 
-export interface Ask { /** Image du film où la voix commence. */ from: number; to?: number; kind: 'voix' | 'doublage'; /** Réplique d'origine, coupée après une bonne prise. */ clip?: string; /** Texte à lire, affiché en grand. */ text?: string; /** Le film s'entend pendant la prise : au casque seulement. */ monitor?: boolean; /** Prises enchaînées sans rien redire. */ loops?: number; group?: string; by?: 'agent' | 'voice' | 'user' }
+export interface Ask { /** Image du film où la voix commence. */ from: number; to?: number; kind: 'voix' | 'doublage'; /** Réplique d'origine, coupée après une bonne prise. */ clip?: string; /** Texte à lire, affiché en grand. */ text?: string; /** Le film s'entend pendant la prise : au casque seulement. */ monitor?: boolean; /** Prises enchaînées sans rien redire. */ loops?: number; group?: string; by?: 'agent' | 'voice' | 'user'; order?: string }
 export interface Take { media: string; name: string; clip?: string; n: number; duration_s: number; peak_db: number; /** Retard du micro et des haut-parleurs, déduit. */ lag_ms: number; note?: string }
 const PROC = `registerProcessor('prise-son',class extends AudioWorkletProcessor{process(i){const c=i[0][0];if(c)this.port.postMessage([currentFrame,c.slice()]);return true}})`, RATE = 48000, LEAD = 3
 let ended: ((how: 'voix' | 'main') => void) | null = null, last: Ask | null = null
@@ -47,7 +47,7 @@ async function take(o: Ask, stream: MediaStream, signal?: AbortSignal): Promise<
   const m = await call<Media>('take.save', new Float32Array(pcm), RATE, name); m.take = { group: o.group!, n: k }; addMedia(m)
   const t = tlOf(), track = o.kind === 'doublage' ? 'Doublage' : 'Voix off', cs: [string, any][] = []; if (!t.tracks.some(x => x.name === track)) cs.push(['add_track', { kind: 'audio', name: track }], ['update_track', { track, role: 'dialogue' }])
   const old = Object.values(t.clips).find(c => c.media && get().project.media[c.media]?.take?.group === o.group); if (old) cs.push(['delete_clips', { clips: [old.id] }]); cs.push(['add_clips', { clips: [{ media: m.id, at: o.from, track, hp: 80 }] }]); if (o.kind === 'doublage' && o.clip && t.clips[o.clip]) cs.push(['update_clips', { clips: [o.clip], audio: { mute: true } }])
-  const r = commit(cs, { by: o.by ?? 'voice', label: name, select: false }) as any[], clip = r?.flatMap((x: any) => x?.clips ?? []).find((x: any) => x?.track === track)?.id
+  const r = commit(cs, { by: o.by ?? 'voice', order: o.order, label: name, select: false }) as any[], clip = r?.flatMap((x: any) => x?.clips ?? []).find((x: any) => x?.track === track)?.id
   const db = 20 * Math.log10(peak); return { media: m.id, name, clip, n: k, duration_s: +(pcm.length / RATE).toFixed(2), peak_db: +db.toFixed(1), lag_ms: +(lag * 1000).toFixed(1), ...(db > -0.3 ? { note: 'Le micro a saturé : éloignez-vous ou baissez son niveau, puis refaites la prise.' } : db < -36 ? { note: 'La voix est très faible : rapprochez-vous du micro.' } : {}) }
 }
 /** Où commencer quand on dit seulement « enregistre » : le passage marqué, sinon la tête de lecture. */
