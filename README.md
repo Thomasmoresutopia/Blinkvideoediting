@@ -8,6 +8,27 @@ Montage, étalonnage et effets visuels pilotés à la voix par l'agent IA de vot
 
 Dites « annule » pour défaire le dernier changement, ou « annule la dernière commande », « je me suis trompé », « pas ça » pour défaire votre dernier ordre lui-même. Un bouton **Annuler cet ordre** suit aussi chaque phrase, sous la conversation. L’ordre se défait en entier : toutes ses étapes de montage, une page ouverte, un réglage, un nouveau projet, un calcul ou un export en cours, un travail confié à l’agent, qui s’arrête. « Rétablis » le rend, sauf un calcul ou une demande interrompus. Un fichier déjà enregistré ou exporté reste sur le disque.
 
+## Créer avec vos comptes en ligne
+
+**Montage → Créer** fabrique un plan, une image, un bruitage, une musique ou une voix off à partir d’un texte. Le résultat arrive dans les médias, puis **Insérer ici** le pose à la tête de lecture.
+
+| Compte | Ce qu’il crée |
+|---|---|
+| [fal.ai](https://fal.ai/dashboard/keys) | Vidéo, image, son, musique, voix, et la retouche de plans filmés |
+| [Google AI Studio](https://aistudio.google.com/apikey) | Vidéo (Veo), image (Nano Banana), musique (Lyria) |
+| [ElevenLabs](https://elevenlabs.io/app/settings/api-keys) | Son, musique, voix de votre compte |
+| [Replicate](https://replicate.com/account/api-tokens) | Tout modèle public, ajouté par son nom |
+
+- **Clés.** Une par compte, dans Réglages → Comptes de génération. Elles restent dans le trousseau du système et ne partent que chez leur fournisseur. **Essayer la clé** ne coûte rien.
+- **Prix.** Il s’affiche avant l’envoi et suit la durée et la définition. Rien ne part sans votre accord. Le budget par projet et le mode local strict s’appliquent. Les prix sont indicatifs : votre fournisseur fait foi.
+- **Images de départ et de fin.** Selon le modèle, partez de l’image que montre la tête de lecture ou d’une image des médias.
+- **Autre modèle.** Collez l’adresse de sa page chez fal.ai ou Replicate. Contrechamp lit sa fiche et remplit texte, images, durée, définition et format.
+- **OpenRouter et les fournisseurs connus, déjà remplis.** Réglages → Autres fournisseurs : un bouton par service (OpenRouter, Vercel AI Gateway, Requesty, Hugging Face, OpenAI, Anthropic, Google, Mistral, xAI, DeepSeek, Groq, Together…), puis il ne reste qu’à coller la clé. OpenRouter arrive avec des modèles d’image, de vidéo, de voix et de musique, et **Lire ses modèles** propose les autres.
+- **N’importe quel autre fournisseur.** Réglages → Autres fournisseurs : un nom, l’adresse de l’API, la clé, puis les modèles. Les services au format d’OpenAI (images, voix, vidéos, modèles de langage) fonctionnent avec leur adresse. Pour les autres, **Requête sur mesure** reprend l’exemple de leur documentation : chemin, corps JSON, et suivi si le travail est long. Un serveur sur votre ordinateur ou votre réseau convient aussi. La clé ne part que vers l’adresse donnée.
+- **À la voix ou par écrit.** « Crée une ambiance de forêt la nuit de dix secondes et pose-la ici. » L’agent propose, vous acceptez le prix.
+
+Essai après compilation, sans réseau ni dépense : `node tests/create.mjs`.
+
 ## Version 3.0 · L’IA prépare le film, vous le dirigez
 
 - **Mon film.** Personnes, scènes, décisions et préférences que Contrechamp garde d’une séance à l’autre. Tout se lit, se corrige, s’efface et s’exporte. Aucune préférence n’est retenue sans votre accord.
