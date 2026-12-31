@@ -3,7 +3,7 @@ import { createFalClient } from '@fal-ai/client'
 import fs from 'node:fs'
 import path from 'node:path'
 import { accountOf, fill, PROVIDERS, readSchema, viaOf, type CloudModel, type Custom, type Kind, type Via } from '../src/core/catalog'
-import { apiRoot, dig, fillBody, findResults, isLocal, type Provider, type Recipe } from '../src/core/providers'
+import { apiRoot, dig, fillBody, findResults, isLocal, type Provider, type Recipe, isRouter, routerMedia, type OwnModel } from '../src/core/providers'
 export { isLocal }
 
 const MIME: Record<string, string> = { '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.webp': 'image/webp' }, mime = (f: string) => MIME[path.extname(f).toLowerCase()] ?? 'application/octet-stream'
@@ -74,6 +74,8 @@ async function reach(p: Provider, key: string, url: string, o: { body?: any; for
     if (o.local && !isLocal(at.href)) throw new Error('Le mode local strict est actif, et ce serveur renvoie vers une adresse en ligne.')
     if (!/^https?:$/.test(at.protocol)) throw new Error('Adresse de résultat inattendue.')
     const mine = at.origin === home, headers: Record<string, string> = { ...(mine && key ? p.header ? { [p.header]: key } : { authorization: `Bearer ${key}` } : {}), ...(method === 'POST' && o.body ? { 'content-type': 'application/json' } : {}) }
+    // Anthropic liste ses modèles avec ses propres en-têtes, pas avec ceux d'OpenAI.
+    if (mine && key && method === 'GET' && at.hostname === 'api.anthropic.com') { delete headers.authorization; Object.assign(headers, { 'x-api-key': key, 'anthropic-version': '2023-06-01' }) }
     const q = await fetch(at, { method, headers, body: method === 'POST' ? o.form ?? JSON.stringify(o.body) : undefined, signal: o.signal, redirect: 'manual' }).catch(e => { throw new Error(o.signal?.aborted ? 'Annulé' : `${p.label} est injoignable à l’adresse ${at.origin}. (${e.cause?.code ?? e.message})`) })
     if (q.status >= 300 && q.status < 400 && q.headers.get('location')) { if (method === 'POST' && !mine) throw new Error(`${p.label} redirige la demande ailleurs : vérifiez son adresse.`); at = new URL(q.headers.get('location')!, at); if (q.status < 307) method = 'GET'; continue }
     if (!q.ok) throw refused(p, q.status, await q.json().catch(() => null)); return q
@@ -90,15 +92,25 @@ async function viaOwn(key: string, m: CloudModel, a: any, files: { images?: stri
   const { provider: p, model } = m.own!, root = apiRoot(p.url), go = (url: string, o: { body?: any; form?: FormData } = {}) => reach(p, key, url, { ...o, signal, local }), uri = (f: string) => `data:${mime(f)};base64,${fs.readFileSync(f).toString('base64')}`, pics = files.images ?? []
   tick(2, 'envoi')
   if (model.recipe) return custom_(p, model.recipe, m, fillBody(model.recipe.body, { prompt: a.prompt, model: model.name, seconds: a.seconds, image: pics[0] && uri(pics[0]), image_end: pics[1] && uri(pics[1]) }), go, tick, signal)
-  if (model.kind === 'voice') { const q = await go(`${root}/audio/speech`, { body: { model: model.name, input: a.prompt, voice: a.voice || 'alloy' } }); return [await bytes(q)] }
+  const router = isRouter(p.url)
+  if (model.kind === 'voice') {
+    const say = (format?: string) => go(`${root}/audio/speech`, { body: { model: model.name, input: a.prompt, voice: a.voice || model.voices?.[0] || 'alloy', ...(format ? { response_format: format } : {}) } })
+    // OpenRouter rend du son brut par défaut : on demande du MP3, et on emballe le brut des modèles qui n'ont que lui.
+    return [wav(await bytes(await (router ? say('mp3').catch(e => { if (e.status !== 400) throw e; return say('pcm') }) : say())))]
+  }
+  if (model.kind === 'music' && router) return [await sung(await go(`${root}/chat/completions`, { body: { model: model.name, messages: [{ role: 'user', content: a.prompt + (a.instrumental ?? true ? '\nInstrumental only, no vocals.' : '') }], modalities: ['audio', 'text'], stream: true } }), p)]
+  if (model.kind === 'image' && router) {
+    const r: any = await (await go(`${root}/images`, { body: { model: model.name, prompt: a.prompt, ...(a.aspect ? { aspect_ratio: a.aspect } : {}), ...(pics.length ? { input_references: pics.map(f => ({ type: 'image_url', image_url: { url: uri(f) } })) } : {}) } })).json()
+    return (r.data ?? []).map((d: any) => d.b64_json ? bit(`data:${d.media_type || 'image/png'};base64,${d.b64_json}`, p, 'image') : d.url && bit(d.url, p, 'image')).filter(Boolean)
+  }
   if (model.kind === 'image') {
     let q: Response; if (pics.length) { const form = new FormData(); form.append('model', model.name); form.append('prompt', a.prompt); for (const f of pics) form.append(pics.length > 1 ? 'image[]' : 'image', new File([await fs.openAsBlob(f)], path.basename(f), { type: mime(f) })); q = await go(`${root}/images/edits`, { form }) } else q = await go(`${root}/images/generations`, { body: { model: model.name, prompt: a.prompt } })
     const r: any = await q.json(); return (r.data ?? []).map((d: any) => d.b64_json ? bit(`data:image/png;base64,${d.b64_json}`, p, 'image') : d.url && bit(d.url, p, 'image')).filter(Boolean)
   }
-  const router = /(^|\.)openrouter\.ai$/.test(new URL(p.url).hostname), frame = (f: string, i: number) => ({ type: 'image_url', image_url: { url: uri(f) }, frame_type: i ? 'last_frame' : 'first_frame' })
+  const frame = (f: string, i: number) => ({ type: 'image_url', image_url: { url: uri(f) }, frame_type: i ? 'last_frame' : 'first_frame' })
   const job: any = await (await go(`${root}/videos`, { body: router ? { model: model.name, prompt: a.prompt, duration: a.seconds, aspect_ratio: a.aspect, ...(pics.length ? { frame_images: pics.map(frame) } : {}) } : { model: model.name, prompt: a.prompt, seconds: String(a.seconds) } })).json(); if (!job.id) throw new Error(`${p.label} n’a pas lancé la génération.`)
-  const at = `${root}/videos/${encodeURIComponent(job.id)}`, end: any = await follow(async () => { const r: any = await (await go(at)).json(); if (LOST.test(r.status)) throw final(said(r) || `${p.label} a échoué.`); return DONE.test(r.status) ? r : null }, signal, n => tick(n * 2, 'calcul'))
-  return [{ url: end.unsigned_urls?.[0] ?? `${at}/content` }]
+  const here = `${root}/videos/${encodeURIComponent(job.id)}`, at = job.polling_url ? new URL(job.polling_url, here).href : here, end: any = await follow(async () => { const r: any = await (await go(at)).json(); if (LOST.test(r.status)) throw final(said(r) || `${p.label} a échoué.`); return DONE.test(r.status) ? r : null }, signal, n => tick(n * 2, 'calcul'))
+  return [{ url: end.unsigned_urls?.[0] ?? `${here}/content` }]
 }
 async function custom_(p: Provider, r: Recipe, m: CloudModel, body: any, go: (url: string, o?: { body?: any }) => Promise<Response>, tick: (n: number, t: string) => void, signal: AbortSignal): Promise<Bit[]> {
   const q = await go(join(p, r.path), { body }); if (await media(q)) return [await bytes(q)]
@@ -112,8 +124,34 @@ async function custom_(p: Provider, r: Recipe, m: CloudModel, body: any, go: (ur
   const l = read(res); if (!l.length) throw new Error(`Résultat introuvable dans la réponse de ${p.label}. Indiquez « Où lire le résultat ». Réponse reçue : ${JSON.stringify(res).slice(0, 300)}`)
   return l.map(s => bit(s, p, m.out))
 }
+/** Du son brut (PCM 16 bits mono) reçoit un en-tête WAV, sans quoi rien ne sait le lire. */
+function wav(b: Bit): Bit {
+  if (!('data' in b) || !/pcm|L16/i.test(b.type)) return b
+  const rate = +(b.type.match(/rate=(\d+)/)?.[1] ?? 24000), h = Buffer.alloc(44)
+  h.write('RIFF', 0); h.writeUInt32LE(36 + b.data.length, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(b.data.length, 40)
+  return { type: 'audio/wav', data: Buffer.concat([h, b.data]) }
+}
+/** La musique d'OpenRouter arrive en conversation, par morceaux en base64 à décoder un à un. */
+async function sung(q: Response, p: Provider): Promise<Bit> {
+  const parts: Buffer[] = []
+  for (const line of (await q.text()).split('\n')) {
+    if (!line.startsWith('data:')) continue
+    let x: any; try { x = JSON.parse(line.slice(5)) } catch { continue }
+    if (x.error) throw new Error(said(x) || `${p.label} a échoué.`)
+    const d = x.choices?.[0]?.delta?.audio?.data; if (d) parts.push(Buffer.from(d, 'base64'))
+  }
+  const data = Buffer.concat(parts); if (!data.length) throw new Error(`${p.label} n’a renvoyé aucun son.`)
+  return { data, type: data.subarray(0, 4).toString() === 'RIFF' ? 'audio/wav' : 'audio/mpeg' }
+}
 /** Les modèles que liste un fournisseur, sans rien dépenser. */
-export async function listModels(p: Provider, key: string, local: boolean): Promise<string[]> { const r: any = await (await reach(p, key, `${apiRoot(p.url)}/models`, { signal: AbortSignal.timeout(15000), local })).json().catch(() => null); return (r?.data ?? r?.models ?? []).map((x: any) => x.id ?? x.name).filter((x: any) => typeof x === 'string') }
+export async function listModels(p: Provider, key: string, local: boolean): Promise<{ names: string[]; media: OwnModel[]; checked: boolean }> {
+  const root = apiRoot(p.url), router = isRouter(p.url), get = async (path: string): Promise<any[]> => { const r: any = await (await reach(p, key, root + path, { signal: AbortSignal.timeout(15000), local })).json().catch(() => null); return r?.data ?? r?.models ?? [] }
+  // La liste d'OpenRouter est publique : elle ne prouve rien sur la clé, qu'on essaie à part.
+  if (router && key) await reach(p, key, `${root}/key`, { signal: AbortSignal.timeout(15000), local })
+  const names = (await get(router ? '/models?supported_parameters=tools' : '/models')).map(x => x.id ?? x.name).filter(x => typeof x === 'string')
+  const media = router ? routerMedia(...await Promise.all(['/images/models', '/videos/models', '/audio/speech/models', '/models?output_modalities=audio'].map(u => get(u).catch(() => [])))) : []
+  return { names, media, checked: router && !!key }
+}
 
 /** Lance un modèle en ligne. `files` : chemins locaux envoyés avant l'appel ; seuls ces fichiers quittent la machine. */
 export async function generate(key: string, m: CloudModel, a0: any, files: { video?: string; mask?: string; audio?: string; images?: string[] }, dir: string, onP: Progress, signal: AbortSignal, local = false): Promise<string[]> {
