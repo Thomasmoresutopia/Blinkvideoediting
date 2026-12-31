@@ -1,15 +1,25 @@
 // Tout ce qui passe par FFmpeg : analyse des fichiers, médias optimisés, son, mesures.
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import type { InputSpace, Media, MediaAnalysis } from '../src/core/types'
+import { lift, settings, type Chip } from './accel'
 
 let FF = 'ffmpeg', CACHE = '.cache'
 export const configure = (ffmpeg: string, cache: string) => { FF = ffmpeg; CACHE = cache; fs.mkdirSync(cache, { recursive: true }) }
+let straight: Promise<string> | undefined
+/** Ramène les couleurs déjà multipliées par la transparence à leur vraie valeur. Depuis FFmpeg 8, le filtre ne fait rien tant que l'image ne se dit pas multipliée. */
+export const unpremultiply = () => straight ??= new Promise<string>(ok => execFile(ffmpegPath(), ['-hide_banner', '-h', 'filter=setparams'], { windowsHide: true }, (_e, o) => ok(`format=gbrap,${/alpha_mode/.test(o ?? '') ? 'setparams=alpha_mode=premultiplied,' : ''}unpremultiply=inplace=1,format=rgba`)))
 export const ffmpegPath = () => FF
 export const cacheDir = () => CACHE
+let CHIP: Chip = { reads: [], label: 'processeur' }, seek: Promise<unknown> | (() => Promise<Chip>) | undefined
+/** Donne la puce vidéo de la machine, ou la façon de la chercher, une seule fois, au premier travail lourd. */
+export const setChip = (c: Chip | (() => Promise<Chip>)) => { if (typeof c === 'function') seek = c; else { CHIP = c; seek = undefined } }
+export const chip = async () => { if (typeof seek === 'function') seek = seek().then(c => { CHIP = c }, () => {}); await seek; return CHIP }
+/** Options de décodage sur la puce pour cette vidéo, vides si elle ne sait pas la lire à l'identique ou si l'image est trop petite pour que cela serve. */
+export const decoding = (codec: string | undefined, pix: string, w: number, h: number): string[] => CHIP.dec && w * h >= 9e5 && CHIP.reads.includes(codec === 'hevc' && /p10le$/.test(pix) ? 'hevc10' : codec ?? '') && /^yuvj?420p(10le)?$/.test(pix) && !(codec === 'h264' && /10le/.test(pix)) ? CHIP.dec : []
 
 const live = new Set<ChildProcess>()
 export const killAll = () => { for (const c of live) c.kill('SIGKILL') }
@@ -17,7 +27,7 @@ export interface RunOpts { onProgress?: (sec: number) => void; onStdout?: (b: Bu
 /** Lance FFmpeg et renvoie sa sortie d'erreur ; rejette avec un message court et lisible. */
 const slow = new Set<ChildProcess>(), UNIX = process.platform !== 'win32'; let held = false
 /** Suspend les copies de fond pendant un export : toute la machine va au film. Windows ne sait pas suspendre un programme, la priorité basse y suffit. */
-export function hold(on: boolean) { held = on; if (UNIX) for (const c of slow) c.kill(on ? 'SIGSTOP' : 'SIGCONT') }
+export function hold(on: boolean) { if (on === held) return; held = on; if (UNIX) for (const c of slow) c.kill(on ? 'SIGSTOP' : 'SIGCONT') }
 export function run(args: string[], o: RunOpts = {}): Promise<string> {
   return new Promise((ok, no) => {
     const c = spawn(FF, ['-hide_banner', '-nostdin', ...(o.onProgress ? ['-progress', 'pipe:2', '-nostats'] : []), ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); live.add(c); if ((o.nice ?? 0) >= 12) { slow.add(c); c.on('close', () => slow.delete(c)); if (held && UNIX) c.kill('SIGSTOP') } if (o.nice && c.pid) try { os.setPriority(c.pid, o.nice) } catch { /* déjà terminé, ou interdit */ }
@@ -90,12 +100,19 @@ export function clock(p: Probe): number | undefined {
 export const direct = (m: Media, p: Probe) => !!p.video && p.video.codec === 'h264' && p.video.pix === 'yuv420p' && !p.video.rotation && !p.video.vfr && !p.video.interlaced && m.height <= 1200 && matrixOf(m.colorTags, m.height) === 'bt709' && /\.(mp4|mov|m4v)$/i.test(m.path)
 
 const scaleArgs = (m: Media, pix: string) => `in_color_matrix=${matrixOf(m.colorTags, m.height)}:in_range=${inRange(m.colorTags, pix)}`
+/** Petit écran et peu de cœurs : une copie de travail en 720p se lit deux fois plus vite, sans différence visible dans la visionneuse. L'export part toujours des rushes. */
+let light = false; export const setLight = (on: boolean) => { light = on }
 export async function proxy(m: Media, onP: (f: number) => void, signal?: AbortSignal): Promise<string> {
-  const p = await probe(m.path), v = p.video!, k = Math.min(1, 1920 / m.width, 1088 / m.height), w = Math.round(m.width * k / 2) * 2, h = Math.round(m.height * k / 2) * 2
+  const p = await probe(m.path), v = p.video!, k = Math.min(1, ...(light ? [Math.max(1280 / m.width, 720 / m.height), 1920 / m.width, 1088 / m.height] : [1920 / m.width, 1088 / m.height])), w = Math.round(m.width * k / 2) * 2, h = Math.round(m.height * k / 2) * 2
   const sc = `scale=${w}:${h}:flags=bicubic+accurate_rnd+full_chroma_int:${/^(rgb|bgr|gbr|argb|abgr|pal|gray)/.test(v.pix) ? '' : scaleArgs(m, v.pix) + ':'}out_color_matrix=bt709:out_range=tv,setsar=1`
   const base = `${v.interlaced ? 'bwdif=mode=send_frame,' : ''}fps=${rat(m.fps)}:start_time=0`
   const vf = (m.hasAlpha ?? v.alpha) ? `[0:v:0]${base},format=${v.bits > 8 ? 'gbrap16le' : 'gbrap'},split[a][b];[b]alphaextract,scale=${w}:${h},format=yuv420p[al];[a]${sc.replace(scaleArgs(m, v.pix) + ':', '')},format=yuv420p[c];[c][al]vstack[o]` : `[0:v:0]${base},${sc},format=yuv420p[o]`
-  return once(cached(m.path, 'proxy4', '.mp4'), t => run(['-y', '-i', m.path, '-filter_complex', vf, '-map', '[o]', '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-g', '12', '-bf', '0', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv', '-movflags', '+faststart', t], { onProgress: s => onP(Math.min(1, s / m.duration)), signal, nice: 12 }))
+  return once(cached(m.path, light && k < Math.min(1, 1920 / m.width, 1088 / m.height) ? 'proxy4l' : 'proxy4', '.mp4'), async t => {
+    const e = (await chip()).enc, tail = ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv', '-movflags', '+faststart', t], o: RunOpts = { onProgress: s => onP(Math.min(1, s / m.duration)), signal, nice: 12 }
+    // La puce vidéo d'abord : le processeur reste libre pour le montage. Au moindre refus, la voie habituelle.
+    if (e?.h264) try { const dec = decoding(v.codec, v.pix, v.width, v.height); return await run(['-y', ...e.pre, ...(e.pre.length ? dec.filter((_, i) => !(dec[i] === '-init_hw_device' || dec[i - 1] === '-init_hw_device')) : dec), '-i', m.path, '-filter_complex', vf.replace(/\[o\]$/, `,${lift(e, 'h264')}[o]`), '-map', '[o]', '-an', ...settings(e, 'h264', 0, true), ...tail], o) } catch (x) { if (signal?.aborted) throw x; fs.rmSync(t, { force: true }) }
+    return run(['-y', ...decoding(v.codec, v.pix, v.width, v.height), '-i', m.path, '-filter_complex', vf, '-map', '[o]', '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-g', '12', '-bf', '0', ...tail], o)
+  })
 }
 export const rat = (f: number) => { for (const [a, b] of [[24000, 1001], [30000, 1001], [60000, 1001], [120000, 1001]]) if (Math.abs(f - a / b) < 0.005) return `${a}/${b}`; return String(+f.toFixed(4)) }
 export const still = (m: Media) => BROWSER_IMG.test(m.path) && m.width <= 8192 && m.height <= 8192 ? Promise.resolve(m.path) : once(cached(m.path, 'still', '.png'), t => run(['-y', '-i', m.path, '-frames:v', '1', '-vf', `scale='min(8192,iw)':-2`, t]))
@@ -162,20 +179,20 @@ export async function loudnessOf(file: string) { const e = await run(['-i', file
 export class RawReader {
   private c?: ChildProcess; private full: Buffer[] = []; private cur?: Buffer; private at = 0; private idx = -1; private last?: Buffer; private wait?: () => void; private done = false; private err = ''
   readonly size: number
-  constructor(private file: string, private fps: number, private w: number, private h: number, private fmt: string, private vf: string, bytes: number, private still = false) { this.size = Math.round(w * h * bytes) }
+  constructor(private file: string, private fps: number, private w: number, private h: number, private fmt: string, private vf: string, bytes: number, private still = false, private dec: string[] = []) { this.size = Math.round(w * h * bytes) }
   private start(i: number) {
     this.close(); this.idx = i - 1; this.done = false; this.err = ''
     // Recherche rapide puis cadence constante : l'image i est toujours celle affichée à i / fps. Le quart d'image de marge évite un arrondi défavorable. La sortie repart de zéro et rien n’est redoublé : sans cela FFmpeg comble le début par une image figée.
     const k = Math.max(0, i - Math.round(2 * this.fps)), args = this.still ? ['-i', this.file, '-frames:v', '1'] : [...(k > 0 ? ['-ss', ((k - 0.25) / this.fps).toFixed(6)] : []), '-i', this.file]
     const trim = this.still ? '' : `fps=${rat(this.fps)}:start_time=0,trim=start_frame=${i - k},setpts=PTS-STARTPTS,`
-    this.c = spawn(FF, ['-hide_banner', '-nostdin', '-loglevel', 'error', ...args, '-map', '0:v:0', '-an', '-vf', `${trim}${this.vf}format=${this.fmt}`, '-fps_mode', 'passthrough', '-f', 'rawvideo', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); live.add(this.c); const c = this.c
+    this.c = spawn(FF, ['-hide_banner', '-nostdin', '-loglevel', 'error', ...this.dec, ...args, '-map', '0:v:0', '-an', '-vf', `${trim}${this.vf}format=${this.fmt}`, '-fps_mode', 'passthrough', '-f', 'rawvideo', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); live.add(this.c); const c = this.c
     // Chaque morceau va droit à sa place dans l'image en cours : une seule copie, même en 4K.
     c.stdout!.on('data', (d: Buffer) => {
       if (c !== this.c) return
       for (let o = 0; o < d.length;) { this.cur ??= Buffer.allocUnsafeSlow(this.size); const n = d.copy(this.cur, this.at, o); o += n; this.at += n; if (this.at === this.size) { this.full.push(this.cur); this.cur = undefined; this.at = 0 } }
       if (this.full.length >= 3) c.stdout!.pause(); if (this.full.length) this.wait?.()
     })
-    c.stderr!.on('data', d => this.err += d); c.on('close', () => { live.delete(c); if (c === this.c) { this.done = true; this.wait?.() } })
+    c.stderr!.on('data', d => this.err += d); c.on('close', () => { live.delete(c); if (c !== this.c) return; if (this.dec.length && this.err && this.idx === i - 1 && !this.full.length) { this.dec = []; this.start(i) } else this.done = true; this.wait?.() }) // la puce a refusé ce fichier : le processeur reprend
   }
   /** Lance le décodage à partir de l'image i sans l'attendre. */
   warm(i: number) { if (this.still) i = 0; if (!this.c || i <= this.idx || i > this.idx + this.fps * 3) this.start(i) }
@@ -192,11 +209,11 @@ export class RawReader {
   }
   close() { const c = this.c; this.c = undefined; this.full = []; this.cur = undefined; this.at = 0; if (c) { c.stdout?.destroy(); c.kill('SIGKILL') } }
 }
-export function mediaReader(m: Pick<Media, 'path' | 'fps' | 'kind' | 'width' | 'height' | 'colorTags' | 'hasAlpha'>, pix: string, o: { w?: number; h?: number; fmt?: 'rgba64le' | 'gray' | 'rgb24' | 'rgba' } = {}) {
+export function mediaReader(m: Pick<Media, 'path' | 'fps' | 'kind' | 'width' | 'height' | 'colorTags' | 'hasAlpha'> & { codec?: string }, pix: string, o: { w?: number; h?: number; fmt?: 'rgba64le' | 'gray' | 'rgb24' | 'rgba' } = {}) {
   const w = o.w ?? m.width, h = o.h ?? m.height, fmt = o.fmt ?? 'rgba64le', yuv = !/^(rgb|bgr|gbr|argb|abgr|pal|gray|ya)/.test(pix)
-  return new RawReader(m.path, m.fps || 25, w, h, fmt, `scale=${w}:${h}:flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp${yuv ? ':' + scaleArgs(m as Media, pix) : ''}:out_range=pc,`, { rgba64le: 8, gray: 1, rgb24: 3, rgba: 4 }[fmt], m.kind === 'image')
+  return new RawReader(m.path, m.fps || 25, w, h, fmt, `scale=${w}:${h}:flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp${yuv ? ':' + scaleArgs(m as Media, pix) : ''}:out_range=pc,`, { rgba64le: 8, gray: 1, rgb24: 3, rgba: 4 }[fmt], m.kind === 'image', decoding((m as Media).codec, pix, m.width, m.height))
 }
 /** Plans d'origine d'une vidéo, sans conversion : la carte graphique s'en charge. */
 export interface Raw { sub: [number, number]; bits: number }
 export const rawOf = (pix: string): Raw | undefined => { const m = pix.match(/^yuv(j?)4(20|22|44)p(10le)?$/); return m && !(m[1] && m[3]) ? { sub: m[2] === '20' ? [1, 1] : m[2] === '22' ? [1, 0] : [0, 0], bits: m[3] ? 10 : 8 } : undefined }
-export const planeReader = (m: Pick<Media, 'path' | 'fps' | 'width' | 'height' | 'kind'>, pix: string, r: Raw) => new RawReader(m.path, m.fps || 25, m.width, m.height, pix, `scale=${m.width}:${m.height}:flags=bicubic+accurate_rnd,`, (1 + 2 / 2 ** (r.sub[0] + r.sub[1])) * (r.bits > 8 ? 2 : 1), m.kind === 'image')
+export const planeReader = (m: Pick<Media, 'path' | 'fps' | 'width' | 'height' | 'kind'> & { codec?: string }, pix: string, r: Raw) => new RawReader(m.path, m.fps || 25, m.width, m.height, pix, `scale=${m.width}:${m.height}:flags=bicubic+accurate_rnd,`, (1 + 2 / 2 ** (r.sub[0] + r.sub[1])) * (r.bits > 8 ? 2 : 1), m.kind === 'image', decoding(m.codec, pix, m.width, m.height))

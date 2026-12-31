@@ -1,6 +1,7 @@
 // Prélève quelques images ou quelques secondes de son dans un fichier, sans le décoder en entier.
 import { spawn } from 'node:child_process'
 import { SIZE, RATE } from './embed'
+import { beats, RATE as BEAT } from './beats'
 import { ffmpegPath } from './ffmpeg'
 import type { Entry } from './library'
 
@@ -26,6 +27,12 @@ export async function frames(e: Entry, on: (rgb: Buffer, t: number) => Promise<v
     const time = async (i: number) => { for (let w = 0; ts[i] === undefined && w < 100; w++) await new Promise(r => setTimeout(r, 10)); return ts[i] ?? i * step }
     c.stdout.on('data', (d: Buffer) => { buf.push(d); n += d.length; if (n < BYTES) return; const all = Buffer.concat(buf); let p = 0; for (; p + BYTES <= n; p += BYTES) { const x = Buffer.from(all.subarray(p, p + BYTES)), i = k++; work = work.then(async () => { if (!bad) await on(x, await time(i)) }).catch(e => { bad = e; c.kill('SIGKILL') }) } buf = [all.subarray(p)]; n -= p; c.stdout.pause(); work.then(() => c.stdout.resume()) }); c.on('close', () => work.then(() => bad ? no(bad) : ok()))
   }); if (!k) await one(D / 2)
+}
+/** Allure et force d'une musique, mesurées sur la minute du milieu. La force réunit le niveau et la part d'aigus : c'est ce que l'oreille appelle « calme » ou « énergique », bien plus que le nombre de battements. */
+export async function tone(e: Entry): Promise<{ bpm: number; sure: number; force: number } | null> {
+  const n = Math.min(60, e.duration), at = Math.max(0, e.duration / 2 - 30), b: Buffer[] = []; await read([...(at ? ['-ss', at.toFixed(2)] : []), '-t', String(n), '-i', e.path, '-vn', '-sn', '-map', '0:a:0', '-ac', '1', '-ar', String(BEAT), '-f', 'f32le', '-'], BEAT * 40, x => { b.push(x) })
+  const all = Buffer.concat(b), x = new Float32Array(Uint8Array.from(all.subarray(0, all.length - all.length % 4)).buffer); if (x.length < BEAT * 6) return null; let p = 0, z = 0; for (let i = 1; i < x.length; i++) { p += x[i] * x[i]; z += (x[i] - x[i - 1]) ** 2 } if (p / x.length < 1e-7) return null
+  const r = beats(x), db = 10 * Math.log10(p / x.length); return { bpm: r.bpm, sure: r.sure, force: Math.max(-3, Math.min(3, ((db + 11) / 5 + Math.log(Math.max(1e-6, z / p) / 0.07) / 0.9) / 2)) }
 }
 /** Fenêtres de dix secondes, 60 au plus par fichier, sans les silences. */
 export async function windows(e: Entry, on: (a: Float32Array, t: number) => Promise<void>) {

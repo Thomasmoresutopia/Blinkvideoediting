@@ -9,11 +9,12 @@ COMPOSANTS REPRIS HORS DES PAQUETS NPM
 
 FFmpeg, programme séparé que Contrechamp lance (GPL version 3).
   Windows : 6.1.1, fabriqué par Gyan Doshi, https://www.gyan.dev/ffmpeg/builds/
-  Linux : 7.0.2, fabriqué par John Van Sickle, https://johnvansickle.com/ffmpeg/
+  Linux : 8.1, fabriqué par BtbN, https://github.com/BtbN/FFmpeg-Builds
   Mac : 6.1.1, https://osxexperts.net/
-  Code source : https://ffmpeg.org/releases/ffmpeg-6.1.1.tar.xz et https://ffmpeg.org/releases/ffmpeg-7.0.2.tar.xz
+  Code source : https://ffmpeg.org/releases/ffmpeg-6.1.1.tar.xz et https://github.com/FFmpeg/FFmpeg/tree/release/8.1
 TinyASR, reconnaissance de la parole de Telegram (Apache-2.0), https://github.com/dkaraush/tinyasr
 Décodeur Draco de Google (Apache-2.0) et meshoptimizer d'Arseny Kapoulkine (MIT), livrés avec three.js
+Pilote vidéo d'Intel pour Linux, intel-media-driver 24.1.0 et gmmlib 22.3.17 (MIT), tels que fabriqués par Ubuntu ; il ne sert que si celui de la machine ne sait pas lire le H.264, https://github.com/intel/media-driver et https://github.com/intel/gmmlib
 OpenMotion, guides de style et catalogue (Apache-2.0), voir modeles/openmotion/NOTICE.md
 DirectX Shader Compiler de Microsoft (University of Illinois / NCSA), livré avec ONNX Runtime sous Windows
 

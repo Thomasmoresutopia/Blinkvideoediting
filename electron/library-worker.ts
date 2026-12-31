@@ -4,20 +4,22 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { wish, type Wish } from '../src/core/ask'
+import { tuneful } from '../src/core/sounds'
 import type { Found, Query, Status } from '../src/core/search'
 import * as M from './embed'
 import * as F from './ffmpeg'
 import { Library, PARTS, type Entry, type PartName } from './library'
 import { readCard, type Card } from './meta'
 import * as S from './speech'
-import { frames, windows } from './sampling'
+import { frames, tone, windows } from './sampling'
 import { setModelDir } from './vision'
 
 modelsFetch(() => conf ? ['whisper', 'recherche'].map(d => `${conf.models}/${d}`) : [])
 const port: any = (process as any).parentPort, send = (m: any) => port.postMessage(m), wait = (ms: number) => new Promise(r => setTimeout(r, ms))
 interface Conf { ffmpeg: string; cache: string; models: string; home: string; speech: string; language?: string; roots: { path: string; auto: boolean }[]; content: Record<PartName, boolean>; paused: boolean }
 let conf: Conf, L: Library, thumbs = '', busy = false, battery = false, working: string | undefined, download: Status['download'], error: string | undefined, scanning = 0, closed = false; const first = new Set<string>()
-const ready = { image: false, sound: false, speech: false }, offline = new Map<string, boolean>()
+const ready = { image: false, sound: false, speech: false, sense: false }, offline = new Map<string, boolean>()
 
 // ——— État, envoyé au plus trois fois par seconde
 let due: ReturnType<typeof setTimeout> | null = null; const changed = () => { due ??= setTimeout(() => { due = null; send({ event: 'status', data: status() }) }, L.count > 50000 ? 1000 : 350) }
@@ -52,13 +54,15 @@ async function loop() {
       again = false
       for (;;) { const b = L.todo('card', L.count > 20000 ? 400 : 60, first); if (!b.length || closed) break; const c: (Card | null)[] = []; let k = 0; await Promise.all(Array.from({ length: CARDS }, async () => { while (k < b.length && !closed) { const i = k++; c[i] = await readCard(b[i].path, b[i].kind === 'image').catch(() => null) } })); if (closed) break; L.tx(() => b.forEach((e, i) => L.describe(e, c[i]))); changed() }
       for (const part of PARTS) { let miss = 0; while (conf.content[part] && idle() && !L.todo('card', 1).length) { const batch = L.todo(part, part === 'image' ? 16 : 1, first), stills = batch.filter(e => e.kind === 'image'), e = batch[0]; if (!e) break; working = e.path; changed(); try { await prepare(part); if (e.kind === 'image' && stills.length > 1) await gallery(stills); else await analyse(part, e); miss = 0; error = undefined } catch (x: any) { if (closed) return; if (!ready[part] || ++miss > 5) { error = x?.message ?? String(x); break } part === 'speech' ? L.speech(e, null) : L.learn(part, e, null) } } }
+      if (conf.content.sound) while (idle()) { const [e] = L.untoned(1); if (!e) break; working = e.path; changed(); const t = await tone(e).catch(() => null); if (closed) return; L.pitch(e, t) }
+      if (conf.content.speech) try { while (idle()) { const [i] = L.unread(1); if (i === undefined) break; working = L.path(i); changed(); await prepare('sense'); const l = L.passages(i), out: { t: number; to: number; v: Float32Array }[] = []; for (let k = 0; k < l.length; k += 8) { const b = l.slice(k, k + 8), v = await M.meaning(b.map(x => x.s)); b.forEach((x, j) => out.push({ t: x.t, to: x.to, v: v[j] })); await interrupted() } L.mean(i, out) } } catch (x: any) { if (closed) return; error = x?.message ?? String(x) }
       working = undefined; changed(); await M.rest()
     }
   } finally { running = false; working = undefined; changed() }
 }
-async function prepare(part: PartName) {
+async function prepare(part: PartName | 'sense') {
   if (ready[part]) return; const p = (f: number, label?: string) => { download = { label: label ?? 'Téléchargement', progress: f }; changed() }
-  try { if (part === 'speech') { await S.load(conf.speech, p) } else await M.downloading(part === 'image' ? 'Téléchargement : recherche d’images' : 'Téléchargement : recherche de sons', M.MB[part], p, M.fetchAll[part]); ready[part] = true; L.setMeta('ready:' + part, '1') } catch (e: any) { console.error(part, e); throw new Error(/fetch|network|huggingface|ENOTFOUND|ECONN|ERR_|locate file|status/i.test(String(e?.message)) ? 'Le modèle de recherche n’a pas pu être téléchargé. Nouvel essai dans une minute.' : `Le modèle de recherche n’a pas démarré : ${String(e?.message).slice(0, 160)}`) } finally { download = undefined; changed() }
+  try { if (part === 'speech') { await S.load(conf.speech, p) } else await M.downloading(part === 'image' ? 'Téléchargement : recherche d’images' : part === 'sense' ? 'Téléchargement : sens des paroles' : 'Téléchargement : recherche de sons', M.MB[part], p, M.fetchAll[part]); ready[part] = true; L.setMeta('ready:' + part, '1') } catch (e: any) { console.error(part, e); throw new Error(/fetch|network|huggingface|ENOTFOUND|ECONN|ERR_|locate file|status/i.test(String(e?.message)) ? 'Le modèle de recherche n’a pas pu être téléchargé. Nouvel essai dans une minute.' : `Le modèle de recherche n’a pas démarré : ${String(e?.message).slice(0, 160)}`) } finally { download = undefined; changed() }
 }
 /** Les photos vont par paquets : ouvertes en parallèle, comprises d'un seul coup. */
 async function gallery(list: Entry[]) {
@@ -95,18 +99,26 @@ const IMAGE = { floor: 0.07, slack: 0.055 }, SOUND = { floor: 0.24, slack: 0.16 
 /** « IMG_2041 » ou « clip03.mov » désignent un fichier, pas une scène. */
 export const describes = (s: string) => s.split(/\s+/).some(w => !/[_\d]|\.\w+$/.test(w) && /[aeiouyàâäéèêëîïôöùûü\u0370-\uffff]/i.test(w))
 const english = (q: Query) => !!(q as any).english
-async function find(q: Query, where: 'name' | 'image' | 'sound' | 'speech'): Promise<Found> {
+async function find(q0: Query, where: 'name' | 'image' | 'sound' | 'speech'): Promise<Found> {
+  // Ce que la demande dit en toutes lettres devient un filtre. Les filtres posés à la main l'emportent, et un nom de fichier exact passe avant toute interprétation.
+  const w = q0.like || !describes(q0.q) ? null : wish(q0.q); if (!w?.said.length) return look(q0, where, w?.music ? w : undefined)
+  if (where === 'name') { const r = L.byName(q0); if (r.total && !r.corrected) return r }
+  const { text, said, bpm, pace, force, music, ...f } = w, set = Object.fromEntries(Object.entries(q0).filter(([, v]) => v !== undefined)) as Query; if (where === 'sound' && (bpm || pace || force) && !text.replace(/\b(?:musiques?|morceaux?|chansons?|instrumentale?s?|calmes?|douce?s?|lente?s?|rapides?|[ée]nergiques?|rythm[ée]e?s?|entra[iî]nante?s?|dansante?s?|et|une?)\b/gi, '').trim()) return { ...L.byTone({ ...f, ...set }, { bpm, pace, force }), said }; if (where !== 'name' && !text.trim()) return { where, hits: [], total: 0, ms: 0 }
+  if (where === 'image' && f.kind?.length === 1 && f.kind[0] === 'audio' || where === 'sound' && f.kind?.length === 1 && f.kind[0] === 'image') return { where, hits: [], total: 0, ms: 0 }
+  return { ...await look({ ...f, ...set, q: text }, where, music || f.kind?.join() === 'audio' ? { bpm, pace, force } : undefined), said }
+}
+async function look(q: Query, where: 'name' | 'image' | 'sound' | 'speech', music?: Partial<Wish>): Promise<Found> {
   const none = (missing: 'model' | 'empty'): Found => ({ where, hits: [], total: 0, ms: 0, missing }); if (q.like && where !== 'image') return none('empty')
-  if (where === 'name') return L.byName(q); if (where === 'speech') return L.bySpeech(q); if (!q.like && !q.q.trim()) return none('empty')
+  if (where === 'name') return L.byName(q); if (where === 'speech') { const t0 = performance.now(), text = q.q.replace(/(^|\s)-\S+/g, ' ').trim(), v = q.sense && L.sense.n && text.length > 3 && !/"/.test(text) && describes(text) ? await M.asked(text).catch(() => undefined) : undefined; return { ...L.bySpeech(q, v), ms: performance.now() - t0 } } if (!q.like && !q.q.trim()) return none('empty')
   const V = where === 'image' ? L.seen : L.heard; if (!V.n) return none(ready[where] ? 'empty' : 'model'); const t0 = performance.now()
   if (q.like) { const k = L.vectorAt(path.resolve(q.like.path), q.like.t); let v = k?.v; if (!v) { let b: Buffer | undefined; await frames({ id: 0, path: q.like.path, kind: 'image', duration: 0, size: 0, mtime: 0, codec: '', audio: false }, async x => { b ??= x }, q.like.t); if (!b) return none('empty'); v = (await M.images(b))[0] } return { ...L.byVector('image', v, q, LIKE.floor, LIKE.slack, k?.id), ms: performance.now() - t0 } }
-  const text = q.q.replace(/(^|\s)-\S+/g, ' ').replace(/"/g, '').trim(); if (text.length < 2 || !describes(text)) return { ...none('empty'), missing: undefined }; const r = where === 'image' ? L.byVector('image', await M.sentence(text), q, IMAGE.floor, IMAGE.slack) : L.byVector('sound', await M.noise(text, english(q)), q, SOUND.floor, SOUND.slack); return { ...r, ms: performance.now() - t0 }
+  const text = q.q.replace(/(^|\s)-\S+/g, ' ').replace(/"/g, '').trim(); if (text.length < 2 || !describes(text)) return { ...none('empty'), missing: undefined }; if (where === 'sound' && !music && !english(q) && tuneful(text)) music = {}; const r = where === 'image' ? L.byVector('image', await M.sentence(text), q, IMAGE.floor, IMAGE.slack) : L.byVector('sound', await M.noise(text, english(q), !!music), q, music ? 0.14 : SOUND.floor, SOUND.slack, undefined, music); return { ...r, ms: performance.now() - t0 }
 }
 const fns: Record<string, (...a: any[]) => any> = {
   init: async (c: Conf) => {
     conf = c; F.configure(c.ffmpeg, c.cache); setModelDir(c.models); S.setSpeechDir(c.models + '/whisper'); M.setDir(c.models + '/recherche'); thumbs = path.join(c.home, 'vignettes'); fs.mkdirSync(thumbs, { recursive: true }); const f = path.join(c.home, 'index.db')
     try { L = new Library(f) } catch { for (const x of ['', '-wal', '-shm']) fs.rmSync(f + x, { force: true }); L = new Library(f) } // index abîmé : il se refait seul
-    for (const k of PARTS) { ready[k] = L.getMeta('ready:' + k) === '1'; const v = M.VERSION[k]; if (L.getMeta('model:' + k) !== v) { if (L.getMeta('model:' + k)) L.forgetPart(k); L.setMeta('model:' + k, v) } }
+    for (const k of [...PARTS, 'sense'] as const) { ready[k] = L.getMeta('ready:' + k) === '1'; const v = M.VERSION[k]; if (L.getMeta('model:' + k) !== v) { if (L.getMeta('model:' + k)) L.forgetPart(k); L.setMeta('model:' + k, v) } }
     purge(); roots(conf.roots); setInterval(() => { if (!scanning) for (const r of conf.roots) scan(r.path) }, 1800e3); setInterval(() => { M.rest(); kick() }, 60e3); return status()
   },
   query: find, status: () => status(), thumb, roots, entry: (p: string) => { const i = L.find(path.resolve(p)); return i === undefined ? null : L.entry(i) },
@@ -114,7 +126,7 @@ const fns: Record<string, (...a: any[]) => any> = {
   first: (ps: string[]) => { first.clear(); for (const p of ps) first.add(p); kick() },
   /** Une transcription faite dans un projet enrichit la recherche sans rien recalculer. */
   spoken: (p: string, lines: { t: number; to: number; s: string }[]) => { const i = L.find(path.resolve(p)); if (i !== undefined) L.speech(L.entry(i), lines); changed() },
-  warm: async () => { for (const k of ['image', 'sound'] as const) if (ready[k] && (k === 'image' ? L.seen : L.heard).n) await M.warm[k]().catch(() => {}) },
+  warm: async () => { for (const k of ['image', 'sound'] as const) if (ready[k] && (k === 'image' ? L.seen : L.heard).n) await M.warm[k]().catch(() => {}); if (ready.sense && L.sense.n) await M.asked('bonjour').catch(() => {}) },
   rescan: async () => { await Promise.all(conf.roots.map(r => scan(r.path))); return status() },
   close: async () => { closed = true; F.killAll(); await Promise.race([chain, wait(1500)]); L.close() },
 }

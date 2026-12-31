@@ -3,7 +3,7 @@ import { mediaIn } from '../src/core/nest'
 import { claudeAdapter, claudeReady } from './adapter'
 import * as Seq from './sequence'
 import { processGemini, understand, type Part, type Slice } from './gemini'
-import { app, BrowserWindow, dialog, ipcMain, net, powerSaveBlocker, protocol, safeStorage, session, shell, powerMonitor, utilityProcess, type UtilityProcess } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, net, powerSaveBlocker, protocol, safeStorage, screen, session, shell, powerMonitor, utilityProcess, type UtilityProcess } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -18,6 +18,7 @@ import * as Comps from './comp'
 import * as Motion from './motion'
 import type { CompSpec } from '../src/comp/types'
 import * as Relink from './relink'
+import * as Accel from './accel'
 import * as F from './ffmpeg'
 import { fullAnalysis, previewFrames } from './survey'
 import { BRIEF_GUIDE, GUIDE } from './guide'
@@ -142,7 +143,11 @@ async function make(k: Need, m: Media) {
   const size = k === 'son' ? m.duration * 384e3 : m.duration * 1.6e6; if (F.room() - size < 2e9) throw new Error(`Plus assez de place sur le disque pour préparer ${m.name}. Libérez de l’espace, ou videz le cache dans les Réglages.`)
   await job(`Préparation de ${m.name}`, async (pr, s) => k === 'son' ? upd(m, { pcm: await F.pcm(m.path) }) : upd(m, { proxy: await F.proxy(m, f => pr(f, 'Copie fluide'), s), status: 'ready' })).promise
 }
-let exporting = 0
+let exporting = 0, touched = 0, still: NodeJS.Timeout | undefined
+/** Sur une petite machine, les copies de fond s'arrêtent net pendant une lecture ou un geste, et reprennent dès que la main se pose. Avec une puce vidéo elles ne gênent pas. */
+const SMALL = os.cpus().length <= 6
+function giveWay() { void F.chip().then(c => F.hold(exporting > 0 || SMALL && !c.enc?.h264 && (playing || Date.now() - touched < 1200))) }
+function gesture() { touched = Date.now(); if (!SMALL) return; clearTimeout(still); still = setTimeout(giveWay, 1250); giveWay() }
 function prioritizePlayback() {
   worker?.postMessage({geminiHold: playing || exporting > 0})
 }
@@ -232,7 +237,7 @@ function runExport(project: Project, opts: ExportOpts, luts: Record<string, stri
   return job(`Export ${path.basename(opts.out)}`, (p, s) => new Promise<any>((ok, no) => {
     const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false, sandbox: false, backgroundThrottling: false } }), block = powerSaveBlocker.start('prevent-app-suspension'); let over = false
     const fin = (f: () => void) => { if (over) return; over = true; powerSaveBlocker.stop(block); if (!w.isDestroyed()) w.destroy(); f() }
-    w.webContents.on('ipc-message', (_, ch, ...a) => { if (ch === 'export:ready') w.webContents.send('export:start', { project, opts, luts, ffmpeg: F.ffmpegPath(), cache: F.cacheDir() }); if (ch === 'export:progress') p(a[0], a[1]); if (ch === 'export:done') fin(() => a[0].ok ? ok(a[0].result) : no(new Error(a[0].error))) })
+    w.webContents.on('ipc-message', (_, ch, ...a) => { if (ch === 'export:ready') void F.chip().then(chip => { if (!w.isDestroyed()) w.webContents.send('export:start', { project, opts, luts, ffmpeg: F.ffmpegPath(), cache: F.cacheDir(), chip }) }); if (ch === 'export:progress') p(a[0], a[1]); if (ch === 'export:done') fin(() => a[0].ok ? ok(a[0].result) : no(new Error(a[0].error))) })
     w.webContents.on('render-process-gone', (_, d) => fin(() => no(new Error(`Le rendu s'est arrêté (${d.reason}).`)))); s.addEventListener('abort', () => { if (!w.isDestroyed()) w.webContents.send('export:stop'); setTimeout(() => fin(() => no(new Error('Annulé'))), 4000) }); w.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); w.loadFile(path.join(HERE, '../dist/export.html'))
   }))
 }
@@ -247,7 +252,7 @@ const online = (what: string) => { if (settings.localOnly) throw new Error(`${wh
 const reach = (what: string) => { if (settings.localOnly) throw new Error(`${what} contacte un site, et le mode local strict est actif. Vous pouvez le lever dans les réglages.`) }; Motion.setGate(() => reach('Ce téléchargement'))
 const servers = (): Server[] => [...LOCALS, ...(settings.modelServer?.url ? [{ id: 'local:perso', label: settings.modelServer.label || 'Mon serveur', url: settings.modelServer.url, kind: 'openai' as const, key: key('modele') || undefined }] : [])]
 const api: Record<string, (...a: any[]) => any> = {
-  boot: async () => ({ settings: publicSettings(), platform: process.platform, version: app.getVersion(), open: openArg, mcp: { url: mcp.url(), port: mcp.port }, home: os.homedir(), videos: app.getPath('videos'), /** Essais automatiques : ni micro, ni téléchargement au lancement. */ mute: !!process.env.CONTRECHAMP_MUET }),
+  boot: async () => ({ settings: publicSettings(), platform: process.platform, version: app.getVersion(), open: openArg, mcp: { url: mcp.url(), port: mcp.port }, home: os.homedir(), videos: app.getPath('videos'), ram: os.totalmem(), /** Essais automatiques : ni micro, ni téléchargement au lancement. */ mute: !!process.env.CONTRECHAMP_MUET }),
   'settings.set': (x: Partial<Settings>) => { const { keys: _k, ...r } = x; delete (r as any).library; Object.assign(settings, r); saveSettings(); return publicSettings() },
   'settings.key': (k: string, v: string) => { kept.delete(k); if (v && !vault()) { delete settings.keys[k]; kept.set(k, v.trim()) } else if (v) settings.keys[k] = 'enc:' + safeStorage.encryptString(v.trim()).toString('base64'); else delete settings.keys[k]; saveSettings(); return publicSettings() },
   'dialog.import': async () => { const r = await dialog.showOpenDialog(win!, { title: 'Importer des médias ou des modèles 3D', properties: ['openFile', 'multiSelections', ...(process.platform === 'darwin' ? ['openDirectory' as const] : [])] }); return r.filePaths },
@@ -371,13 +376,13 @@ const api: Record<string, (...a: any[]) => any> = {
   'library.pick': async () => (await dialog.showOpenDialog(win!, { title: 'Dossier à inclure dans la recherche', properties: ['openDirectory', 'multiSelections'] })).filePaths,
   /** Écoute ou lecture d'un résultat : seulement un fichier de l'index. */
   'library.preview': async (p: string) => { const e = await ask('entry', p); if (!e) throw new Error('Fichier hors de la recherche.'); return allow(e.path) },
-  playing: (on: boolean) => { playing = on; prioritizePlayback(); libBusy() },
+  playing: (on: boolean) => { playing = on; prioritizePlayback(); giveWay(); libBusy() }, gesture: () => gesture(),
   'cloud.generate': (model: string, a: any, src: any, label: string) => (online('Ce modèle'), job)(label, async (p, s) => { const f: any = { images: src.images }; if (src.video) f.video = await extract(src.video, src.range, src.min); if (src.mask) f.mask = await extract(src.mask, src.maskRange, src.min); if (src.audio) f.audio = await wav(src.audio, src.audioRange); const files = await cloud.generate(key('fal'), model, a, f, D('creations'), p, s); return Promise.all(files.map(x => importFile(x, { by: 'ai', from: src.from, at: src.range?.from, prompt: a.prompt, model }))) }).promise,
   'frame.save': (png: Uint8Array) => { const f = outFile('image', '.png'); fs.writeFileSync(f, png); return f },
   'voice.state': async () => voice('has', {}), 'voice.ears': () => warm('ears', 'Écoute de vos ordres'), 'voice.mouth': () => warm('mouth', 'Voix de Contrechamp'), 'voice.do': (fn: string, a: any) => { if (!['open', 'hold', 'loud', 'drop', 'words', 'say'].includes(fn)) throw new Error('refusé'); return voice(fn, a) }, 'voice.lang': async () => { if (vox) await voice('lang', { lang: settings.language, size: await size() }) },
   'files.browse': browse, 'project.place': place,
   dictate: async (pcm: Float32Array) => compute('dictate', { pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength), size: await size(), language: settings.language || undefined }), 'speech.warm': async () => { const s = await size(); return job('Reconnaissance vocale', p => compute('warm', { size: s }, p)).promise },
-  'export.start': (p: Project, o: ExportOpts, l: Record<string, string>) => { const tl = p.timelines[o.timeline], gone = new Set([...new Set(Object.values(tl.clips).filter(c => c.on !== false && c.start < (o.to ?? Infinity) && c.start + c.dur > (o.from ?? 0)).flatMap(c => c.media ? [c.media] : c.nest && p.timelines[c.nest] ? mediaIn(p, p.timelines[c.nest]) : []))].map(i => p.media[i]).filter(m => m && !fs.existsSync(m.path)).map(m => m.name)); if (gone.size) throw new Error(`${gone.size > 1 ? `${gone.size} rushes du film sont introuvables` : 'Un rush du film est introuvable'} : ${[...gone].slice(0, 4).join(', ')}${gone.size > 4 ? ` et ${gone.size - 4} autre${gone.size > 5 ? 's' : ''}` : ''}. Reliez-les depuis l’onglet Médias avant d’exporter.`); const j = runExport(p, o, l); exporting++; prioritizePlayback(); F.hold(true); return j.promise.finally(() => { if (!--exporting) { prioritizePlayback(); F.hold(false); pump() } }) },
+  'export.start': (p: Project, o: ExportOpts, l: Record<string, string>) => { const tl = p.timelines[o.timeline], gone = new Set([...new Set(Object.values(tl.clips).filter(c => c.on !== false && c.start < (o.to ?? Infinity) && c.start + c.dur > (o.from ?? 0)).flatMap(c => c.media ? [c.media] : c.nest && p.timelines[c.nest] ? mediaIn(p, p.timelines[c.nest]) : []))].map(i => p.media[i]).filter(m => m && !fs.existsSync(m.path)).map(m => m.name)); if (gone.size) throw new Error(`${gone.size > 1 ? `${gone.size} rushes du film sont introuvables` : 'Un rush du film est introuvable'} : ${[...gone].slice(0, 4).join(', ')}${gone.size > 4 ? ` et ${gone.size - 4} autre${gone.size > 5 ? 's' : ''}` : ''}. Reliez-les depuis l’onglet Médias avant d’exporter.`); const j = runExport(p, o, l); exporting++; prioritizePlayback(); giveWay(); return j.promise.finally(() => { if (!--exporting) { prioritizePlayback(); giveWay(); pump() } }) },
   /** Une seule image, calculée comme à l'export depuis les rushes d'origine. */
   /** Relecture d'un fichier livré : tout est mesuré sur le fichier lui-même. */
   'render.read': (file: string, times: number[]) => job('Relecture du fichier', async (p, signal) => {
@@ -419,7 +424,7 @@ async function createWindow() {
 }
 app.on('second-instance', (_, argv) => { win?.show(); win?.focus(); const f = argv.find(a => /\.contrechamp$/i.test(a)); if (f) send('open', f) }); app.on('open-file', (e, f) => { e.preventDefault(); win ? send('open', f) : openArg = f })
 app.whenReady().then(async () => {
-  loadSettings(); let ff = process.env.CONTRECHAMP_FFMPEG; if (!ff) { const n = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'; ff = [path.join(process.resourcesPath, n), unpack(path.join(HERE, '../node_modules/ffmpeg-static', n))].find(f => fs.existsSync(f)) ?? 'ffmpeg' } F.configure(ff, D('cache'))
+  loadSettings(); F.setLight(process.env.CONTRECHAMP_LEGER ? process.env.CONTRECHAMP_LEGER === '1' : os.cpus().length <= 4 && screen.getAllDisplays().every(d => d.size.width * d.scaleFactor <= 1600)); let ff = process.env.CONTRECHAMP_FFMPEG; if (!ff) { const n = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'; ff = [path.join(process.resourcesPath, n), path.join(HERE, `../build/ffmpeg/${process.platform}-${process.arch}`, n), unpack(path.join(HERE, '../node_modules/ffmpeg-static', n))].find(f => fs.existsSync(f)) ?? 'ffmpeg' } F.configure(ff, D('cache')); F.setChip(() => Accel.find(app.getPath('userData'))); setTimeout(() => void F.chip(), 6000)
   protocol.handle('cut', serve); Comps.setup(HERE, inProject, pieces); const okPerm = (p: string) => ['media', 'clipboard-sanitized-write', 'fullscreen'].includes(p); session.defaultSession.setPermissionRequestHandler((w, p, cb) => cb(w === win?.webContents && okPerm(p))); session.defaultSession.setPermissionCheckHandler((_, p) => okPerm(p))
   mcp = new Mcp(callTool, () => GUIDE); await mcp.start(process.env.CONTRECHAMP_PORT ? +process.env.CONTRECHAMP_PORT : undefined); if (process.env.CONTRECHAMP_TOKEN_FILE) fs.writeFileSync(process.env.CONTRECHAMP_TOKEN_FILE, JSON.stringify({ url: mcp.url(), token: mcp.token }), { mode: 0o600 }); await createWindow(); if (settings.library.on) library().catch(() => {}); for (const [e, b] of [['on-battery', true], ['on-ac', false]] as const) powerMonitor.on(e as any, () => { if (lib) post('battery', b).catch(() => {}) }); app.on('activate', () => { if (!win) createWindow() })
 })

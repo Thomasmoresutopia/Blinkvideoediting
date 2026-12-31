@@ -18,6 +18,26 @@ Même machine que [BENCHMARK_BASELINE.md](BENCHMARK_BASELINE.md) : Intel Xeon à
 
 La mémoire de la 3.0 dans `bench/3.0.0.json` (1 598 Mo) est relevée après des lectures d'images que la première version du script ne faisait pas. La ligne du tableau vient du script d'origine, joué sur les deux versions.
 
+## Sur un petit portable, 3.3.0
+
+Mesuré le 31 décembre 2026 sur un vrai PC : Intel i7-6500U (2 cœurs), Intel HD Graphics 520, 8 Go de mémoire, écran 1366 × 768, Fedora 43. Trois rushes H.264 : deux en 1080p à 20 Mb/s, un en 4K à 60 Mb/s. Commande : `node tests/bench/pc.mjs <dossier du code> <rushes>`. Une seule série par colonne : compter 10 à 20 % d'écart d'une fois à l'autre.
+
+| Mesure | Avant | 3.3.0 | Ce qui explique l'écart |
+| --- | --- | --- | --- |
+| Lire le film juste après l'import | 15,5 images/s, 73 sautées | 24,5 images/s, aucune sautée | Pilote vidéo complet embarqué, copies de travail en 720p, travaux de fond suspendus pendant la lecture |
+| Lire le film étalonné | 24,4 images/s, 2 sautées | 24,6 images/s, aucune sautée | Idem |
+| Sauter ailleurs dans la timeline | 194 ms | 29 à 56 ms | Décodage par la puce, copies plus légères |
+| Exporter 11 s en H.264 | 36,9 s | 20,5 s | Encodage par la puce, couleurs converties en deux temps |
+| Exporter 11 s en H.265 | 98,4 s | 22,4 s | Encodage par la puce, en 8 bits sur cette machine |
+| Exporter 11 s en ProRes 422 HQ | 125,6 s | 25,5 s | Encodeur ProRes « aw », plus fidèle ; fichier plus gros, jusqu'au double sur une image très bruitée |
+| Exporter 4 s de scène 3D | 75,1 s | 19,8 s | Une pose par pixel parcouru au lieu de 32 partout, poses ajoutées quatre par quatre |
+
+« Avant » est la 3.3.0 en cours de route, avec le pilote de Fedora ; la 3.1.0 n'a pas été mesurée sur ce PC. La fréquence du film est de 25 images par seconde.
+
+`CONTRECHAMP_PROF=32` ajoute au banc le temps réel de chaque passe de la carte graphique à l'export. C'est ainsi qu'ont été trouvées les deux passes qui prenaient 85 % du temps : 70 ms pour ranger une image en 4:2:0 (9 ms désormais), 57 ms pour lire une image 4K (18 ms désormais). Les anciennes et les nouvelles passes donnent les mêmes valeurs sur une image de bruit, à une unité sur 65 535 près.
+
+Scène 3D : l'écart entre 32 poses et le nombre calculé est de 54 dB sur un travelling lent, 60 dB sur une caméra qui tourne vite.
+
 ## Vitesse ressentie, 3.0.0 et 3.1.0
 
 Du geste à l'image dessinée, dans la vraie application, sur la même machine sans carte graphique et le même jour : `xvfb-run -a node tests/bench/perf.mjs <dossier de rushes>`. Résultats bruts : [bench/perf-3.0.json](bench/perf-3.0.json) et [bench/perf-3.1.json](bench/perf-3.1.json).
@@ -42,6 +62,13 @@ Du geste à l'image dessinée, dans la vraie application, sur la même machine s
 Sans carte graphique, la finesse baisse pendant la lecture (jusqu'à 35 %) dans les deux versions. À l'arrêt, l'image est toujours pleine. D'une série à l'autre, ces chiffres varient d'environ 20 %.
 
 Ce qui ne change pas : l'image exportée et son moteur. L'export lui-même n'est pas plus rapide. L'aperçu d'un fichier décodé par le processeur est désormais converti par nos soins et non par le navigateur : l'écart moyen mesuré sur trois films est inférieur à 0,15 sur 255.
+
+## Recherche, 3.3.0
+
+- **Images** : 200 légendes en français, bonne image en premier dans 76 % des cas, dans les cinq premières dans 94 % des cas.
+- **Sens des paroles** : une phrase reformulée retrouve le bon passage dans les cinq premiers 61 % du temps, contre 1 % en cherchant les mots exacts. 6 ms par demande.
+- **Sons** : quatre premiers résultats justes à 89 % sur 200 extraits d'ESC-50.
+- **Musiques** : précision moyenne de 0,50 sur 130 morceaux décrits par leur ambiance (0,47 avant). Calme ou énergique : la force mesurée sépare les deux dans 94 % des paires, le tempo seul ne le fait pas.
 
 ## Lire un long entretien
 

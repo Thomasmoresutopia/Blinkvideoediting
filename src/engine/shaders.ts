@@ -167,31 +167,40 @@ vec3 bl(vec3 b,vec3 s){if(uMode==2)return 1.-(1.-b)*(1.-s);if(uMode==3)return b*
 void main(){vec4 a=texture(uA,vUv),b=texture(uB,vUv);if(uMode==0){o=b+a*(1.-b.a);return;}if(uMode==1){o=vec4(a.rgb+b.rgb,a.a+b.a*(1.-a.a));return;}if(b.a<=0.){o=a;return;}vec3 s=toCode(b.rgb/b.a),d=toCode(a.a>0.?a.rgb/a.a:vec3(0.));vec3 r=fromCode(bl(clamp(d,0.,1.),clamp(s,0.,1.)));o=vec4(mix(b.rgb,r*b.a,a.a)+a.rgb*(1.-b.a),b.a+a.a*(1.-b.a));}`
 
 /** Encodage final. uPack : 16 bits par canal répartis sur deux texels 8 bits (octet faible, octet fort). */
-/** Fichier vidéo → image : les trois plans arrivent bout à bout dans une texture d'un seul canal. La couleur est interpolée en cubique, à sa vraie place (entre deux lignes, sur la colonne de gauche). uK : échelle, noir, Kr, Kb. */
-export const UNPACK = `#version 300 es
-precision highp float;precision highp int;uniform highp sampler2D uTex;uniform ivec2 uSize,uSub;uniform vec4 uK;uniform bool uFull;out vec4 o;
-ivec2 C;int base;float ch(ivec2 p){p=clamp(p,ivec2(0),C-1);int k=base+p.y*C.x+p.x;return texelFetch(uTex,ivec2(k%uSize.x,uSize.y+k/uSize.x),0).r;}
-vec4 cub(float t){float a=t*t,b=a*t;return vec4(-.5*t+a-.5*b,1.-2.5*a+1.5*b,.5*t+2.*a-1.5*b,-.5*a+.5*b);}
-float up(ivec2 p,int plane){base=plane*C.x*C.y;if(uSub.x==0)return ch(p);
-  int x=p.x>>1;bool half_=(p.x&1)==1;int y=p.y;vec4 v=vec4(0.,1.,0.,0.);if(uSub.y==1){float q=float(p.y)*.5-.25;y=int(floor(q));v=cub(q-float(y));}
-  float s=0.;for(int j=0;j<4;j++){if(v[j]==0.)continue;int r=y+j-1;s+=v[j]*(half_?dot(vec4(ch(ivec2(x-1,r)),ch(ivec2(x,r)),ch(ivec2(x+1,r)),ch(ivec2(x+2,r))),vec4(-.0625,.5625,.5625,-.0625)):ch(ivec2(x,r)));}return s;}
-void main(){ivec2 p=ivec2(gl_FragCoord.xy);C=uSize>>uSub;float m=uK.x;float y=texelFetch(uTex,p,0).r*m,u=up(p,0)*m-128.,v=up(p,1)*m-128.;
+// Fichier vidéo → image : la lumière dans une texture, les deux plans de couleur l'un sous l'autre dans une autre. La couleur est interpolée en cubique, à sa vraie place (entre deux lignes, sur la colonne de gauche). uK : échelle, rien, Kr, Kb.
+const CUBIC = `vec4 cub(float t){float a=t*t,b=a*t;return vec4(-.5*t+a-.5*b,1.-2.5*a+1.5*b,.5*t+2.*a-1.5*b,-.5*a+.5*b);}`
+/** Premier temps, en 4:2:0 : les deux couleurs prennent toute la hauteur. En deux temps, chaque point lit cinq fois moins de valeurs. */
+export const UNPACK_V = `#version 300 es
+precision highp float;precision highp int;uniform highp sampler2D uCol;uniform ivec2 uC;out vec4 o;
+${CUBIC}vec2 ch(int x,int y){y=clamp(y,0,uC.y-1);return vec2(texelFetch(uCol,ivec2(x,y),0).r,texelFetch(uCol,ivec2(x,y+uC.y),0).r);}
+void main(){ivec2 p=ivec2(gl_FragCoord.xy);float q=float(p.y)*.5-.25;int y=int(floor(q));vec4 v=cub(q-float(y));o=vec4(v.x*ch(p.x,y-1)+v.y*ch(p.x,y)+v.z*ch(p.x,y+1)+v.w*ch(p.x,y+2),0.,1.);}`
+/** `sub` : les couleurs ont la moitié de la largeur. `tall` : elles sortent du premier temps ; sinon les deux plans sont l'un sous l'autre. */
+export const UNPACK = (sub: boolean, tall: boolean) => `#version 300 es
+precision highp float;precision highp int;uniform highp sampler2D uTex,uCol;uniform ivec2 uC;uniform vec4 uK;uniform bool uFull;out vec4 o;
+vec2 ch(int x,int y){x=clamp(x,0,uC.x-1);return ${tall ? 'texelFetch(uCol,ivec2(x,y),0).rg' : 'vec2(texelFetch(uCol,ivec2(x,y),0).r,texelFetch(uCol,ivec2(x,y+uC.y),0).r)'};}
+void main(){ivec2 p=ivec2(gl_FragCoord.xy);float m=uK.x;float y=texelFetch(uTex,p,0).r*m;vec2 c;
+  ${sub ? 'int x=p.x>>1;if((p.x&1)==1)c=.5625*(ch(x,p.y)+ch(x+1,p.y))-.0625*(ch(x-1,p.y)+ch(x+2,p.y));else c=ch(x,p.y);' : 'c=ch(p.x,p.y);'}
+  float u=c.x*m-128.,v=c.y*m-128.;
   if(uFull){y/=255.;u/=255.;v/=255.;}else{y=(y-16.)/219.;u/=224.;v/=224.;}
   float kr=uK.z,kb=uK.w,kg=1.-kr-kb;float r=y+2.*(1.-kr)*v,b=y+2.*(1.-kb)*u;o=vec4(clamp(vec3(r,(y-kr*r-kb*b)/kg,b),0.,1.),1.);}`
+/** Image finie → ses deux couleurs, avant la réduction en hauteur. `sub` : moitié de la largeur, centrée sur la colonne de gauche. */
+export const PACK_H = (sub: boolean) => `#version 300 es
+precision highp float;precision highp int;uniform highp sampler2D uTex;uniform ivec2 uSize;uniform vec2 uK;out vec4 o;
+vec3 px(int x,int y){return texelFetch(uTex,ivec2(clamp(x,0,uSize.x-1),y),0).rgb;}
+void main(){ivec2 p=ivec2(gl_FragCoord.xy);vec3 c;${sub ? 'int x=p.x*2;c=.5*px(x,p.y)+.28125*(px(x-1,p.y)+px(x+1,p.y))-.03125*(px(x-3,p.y)+px(x+3,p.y));' : 'c=px(p.x,p.y);'}
+  float y=dot(c,vec3(uK.x,1.-uK.x-uK.y,uK.y));o=vec4((c.b-y)/(2.*(1.-uK.y)),(c.r-y)/(2.*(1.-uK.x)),0.,1.);}`
 /** Image finie → plans vidéo bout à bout, quatre valeurs par texel, prêts pour l'encodeur. En 8 bits, une trame régulière évite les bandes dans les dégradés. */
-export const PACK = `#version 300 es
-precision highp float;precision highp int;uniform highp sampler2D uTex;uniform ivec2 uSize,uSub;uniform vec2 uK;uniform int uBits;out vec4 o;
-vec3 px(ivec2 p){return texelFetch(uTex,clamp(p,ivec2(0),uSize-1),0).rgb;}
-float bayer(ivec2 p){int x=p.x^p.y,y=p.y,r=0;for(int i=0;i<3;i++){r=(r<<2)|(((x>>i)&1)<<1)|((y>>i)&1);}return (float(r)+.5)/64.;}
-float luma(vec3 c){return dot(c,vec3(uK.x,1.-uK.x-uK.y,uK.y));}
-vec3 low(ivec2 p){if(uSub.x==0)return px(p);int x=p.x*2;vec3 s=vec3(0.);
-  const float H[7]=float[7](-.03125,0.,.28125,.5,.28125,0.,-.03125);const float V[8]=float[8](-.01171875,-.03515625,.11328125,.43359375,.43359375,.11328125,-.03515625,-.01171875);
-  for(int j=0;j<8;j++){if(uSub.y==0&&j>0)break;int y=uSub.y==1?p.y*2+j-3:p.y;float w=uSub.y==1?V[j]:1.;for(int i=0;i<7;i++)if(H[i]!=0.)s+=w*H[i]*px(ivec2(x+i-3,y));}return s;}
-float one(int k){int n=uSize.x*uSize.y;ivec2 C=uSize>>uSub,p;float v,z=float(1<<(uBits-8));
-  if(k<n){p=ivec2(k%uSize.x,k/uSize.x);v=(16.+219.*luma(px(p)))*z;}
-  else{k-=n;int m=C.x*C.y;bool r=k>=m;if(r)k-=m;p=ivec2(k%C.x,k/C.x);vec3 c=low(p);float y=luma(c);v=(128.+224.*(r?(c.r-y)/(2.*(1.-uK.x)):(c.b-y)/(2.*(1.-uK.y))))*z;v=clamp(v,16.*z,240.*z);}
-  return uBits==8?floor(v+bayer(p))/255.:floor(v+.5)/65535.;}
-void main(){ivec2 q=ivec2(gl_FragCoord.xy);int k=q.y*uSize.x+q.x*4;o=vec4(one(k),one(k+1),one(k+2),one(k+3));}`
+export const PACK = (sub: [number, number], bits: number) => `#version 300 es
+precision highp float;precision highp int;uniform highp sampler2D uTex,uCol;uniform ivec2 uSize;uniform vec2 uK;out vec4 o;
+float bayer(ivec2 p){int x=p.x^p.y,y=p.y;return (float(((x&1)<<5)|((y&1)<<4)|((x&2)<<2)|((y&2)<<1)|((x&4)>>1)|((y&4)>>2))+.5)/64.;}
+const float z=${2 ** (bits - 8)}.;float fin(float v,ivec2 p){return ${bits === 8 ? 'floor(v+bayer(p))/255.' : 'floor(v+.5)/65535.'};}
+float light(ivec2 p){return fin((16.+219.*dot(texelFetch(uTex,p,0).rgb,vec3(uK.x,1.-uK.x-uK.y,uK.y)))*z,p);}
+vec2 at(int x,int y){return texelFetch(uCol,ivec2(x,clamp(y,0,uSize.y-1)),0).rg;}
+float tint(ivec2 p){ivec2 C=uSize>>ivec2(${sub});${sub[0] ? 'p.y*=2;if(p.x>=C.x){p.x-=C.x;p.y++;}' : ''}bool r=p.y>=C.y;if(r)p.y-=C.y;
+  vec2 c;${sub[1] ? 'int y=p.y*2;c=.43359375*(at(p.x,y)+at(p.x,y+1))+.11328125*(at(p.x,y-1)+at(p.x,y+2))-.03515625*(at(p.x,y-2)+at(p.x,y+3))-.01171875*(at(p.x,y-3)+at(p.x,y+4));' : 'c=at(p.x,p.y);'}
+  return fin(clamp((128.+224.*(r?c.y:c.x))*z,16.*z,240.*z),p);}
+void main(){ivec2 q=ivec2(gl_FragCoord.xy);q.x*=4;if(q.y<uSize.y)o=vec4(light(q),light(q+ivec2(1,0)),light(q+ivec2(2,0)),light(q+ivec2(3,0)));
+  else{q.y-=uSize.y;o=vec4(tint(q),tint(q+ivec2(1,0)),tint(q+ivec2(2,0)),tint(q+ivec2(3,0)));}}`
 /** Image finie → XYZ 12 bits de la projection en salle, six octets par point, centrée dans le cadre de la copie. Blanc à 48 cd/m² dans une échelle qui va à 52,37. */
 export const XYZ = `#version 300 es
 precision highp float;precision highp int;uniform highp sampler2D uTex;uniform ivec2 uSize,uBox;uniform mat3 uM;out vec4 o;

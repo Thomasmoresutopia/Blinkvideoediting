@@ -63,7 +63,10 @@ export interface Shot {
 }
 
 const COPY = HEAD + 'uniform sampler2D uTex;void main(){o=texture(uTex,vUv);}'
-const SUM = HEAD + 'uniform sampler2D uA,uB;uniform float uK;void main(){o=texture(uA,vUv)+texture(uB,vUv)*uK;}'
+/** Nombre de poses qui suffit aux bords et aux ombres douces quand rien ne file à l'écran. */
+const LEAST = 16
+/** Quatre poses ajoutées d'un coup : relire et réécrire le cumul coûte plus cher que lire les poses. */
+const SUM = HEAD + 'uniform sampler2D uA,uB,uC,uD,uE;uniform float uK;void main(){o=texture(uA,vUv)+(texture(uB,vUv)+texture(uC,vUv)+texture(uD,vUv)+texture(uE,vUv))*uK;}'
 const LAY = HEAD + `uniform sampler2D uTex,uBack;uniform bool uHas,uBend;uniform float uK1,uAsp,uOver;void main(){vec2 q=vec2(vUv.x,1.-vUv.y);
  if(uBend){vec2 d=(q*2.-1.)*vec2(1.,1./uAsp),a=d;for(int i=0;i<12;i++)a=d/(1.+uK1*dot(a,a));q=a*vec2(1.,uAsp)/uOver*.5+.5;}
  vec4 a=texture(uTex,q);o=uHas?a+texture(uBack,vUv)*(1.-clamp(a.a,0.,1.)):a;}`
@@ -107,7 +110,7 @@ export class Scene3D {
     // La première ligne de nos images est celle du haut ; three.js compte depuis le bas.
     c.x.offset.set(0, flip ? 0 : 1); c.x.repeat.set(1, flip ? 1 : -1); return c.x
   }
-  private target(w: number, h: number, float: boolean, ms: number) { const k = `${w}x${h}${float ? 'f' : 'h'}${ms}`; let t = this.targets.get(k); if (!t) { if (this.targets.size > 4) { for (const x of this.targets.values()) x.dispose(); this.targets.clear() } this.targets.set(k, t = new THREE.WebGLRenderTarget(w, h, { type: float ? THREE.FloatType : THREE.HalfFloatType, format: THREE.RGBAFormat, colorSpace: THREE.NoColorSpace, samples: ms, depthBuffer: true, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter })) } return t }
+  private target(w: number, h: number, float: boolean, ms: number, slot = 0) { const k = `${w}x${h}${float ? 'f' : 'h'}${ms}#${slot}`; let t = this.targets.get(k); if (!t) { if (this.targets.size > 7) { for (const x of this.targets.values()) x.dispose(); this.targets.clear() } this.targets.set(k, t = new THREE.WebGLRenderTarget(w, h, { type: float ? THREE.FloatType : THREE.HalfFloatType, format: THREE.RGBAFormat, colorSpace: THREE.NoColorSpace, samples: ms, depthBuffer: true, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter })) } return t }
 
   // ——— Formes
   private shape(k: string, mk: () => THREE.BufferGeometry) { let e = this.geo.get(k); if (!e) { const g = mk(); g.computeBoundingBox(); this.geo.set(k, e = { g, used: 0 }) } e.used = this.tick; return e.g }
@@ -197,11 +200,12 @@ export class Scene3D {
     const camKey = cams.at(-1)?.key, camOf = (at: Item[]) => s.eye ?? at.find(i => i.key === camKey)?.cam, c0 = camOf(mid) ?? auto(); this.last = { clip: s.clip, cam: c0, items: mid, boxes }
 
     const rig = lights.map(i => this.lamp(i, cast, scene, s, bare)), reach = len(sub(all.getCenter(new THREE.Vector3()).toArray() as V3, at4(c0.m))) + all.getSize(new THREE.Vector3()).length(), far = Math.max(1000, reach * 4), near = Math.max(0.005, Math.min(0.05, reach / 200))
-    const depth = s.view === 'profondeur', quick = !!s.quick && !depth, moving = !quick && s.at.length > 1, soft = !depth && !quick && rig.some(l => l.soft > 0), dof = !depth && !quick && c0.fstop > 0 && !s.eye, N = depth ? 1 : moving || soft || dof ? Math.max(2, s.samples) : this.g.depth === 'f32' ? Math.min(s.samples, 16) : 1, ms = depth || N > 1 || quick ? 0 : 4 /* sans mélanger les deux : un bord posé sur celui de l'image doit rester plein */
+    const depth = s.view === 'profondeur', quick = !!s.quick && !depth, moving = !quick && s.at.length > 1, soft = !depth && !quick && rig.some(l => l.soft > 0), dof = !depth && !quick && c0.fstop > 0 && !s.eye, most = moving || soft || dof ? Math.max(2, s.samples) : 1, N = depth ? 1 : most > 1 ? most > LEAST && !dof ? Math.min(most, Math.max(LEAST, moving ? this.travel(lives, s, camOf, c0, asp) : 0)) : most : this.g.depth === 'f32' ? Math.min(s.samples, 16) : 1, ms = depth || N > 1 || quick ? 0 : 4 /* sans mélanger les deux : un bord posé sur celui de l'image doit rester plein */
     // Un objectif qui déforme montre un peu plus large que l'image idéale : on rend avec une marge, puis on courbe.
     const k1 = s.eye || depth ? 0 : c0.k1 ?? 0, over = k1 ? Math.max(1, ...[[1, 1], [1, 0], [0, 1]].map(([x, y]) => { const q = unbend(k1, asp, x, y); return Math.max(q[0], q[1]) })) : 1, W = Math.round(s.w * over / 2) * 2, H = Math.round(s.h * over / 2) * 2
-    const rt = this.target(W, H, depth, ms), cam = new THREE.PerspectiveCamera(); cam.matrixAutoUpdate = false; if (depth) this.depths(lives, s)
-    let acc: Tex | undefined
+    // Au-delà du Full HD, deux poses à la fois suffisent : quatre prendraient trop de mémoire.
+    const lot = N === 1 ? 1 : Math.min(N, W * H > 2.2e6 ? 2 : 4), rts = Array.from({ length: lot }, (_, i) => this.target(W, H, depth, ms, i)), cam = new THREE.PerspectiveCamera(); cam.matrixAutoUpdate = false; if (depth) this.depths(lives, s)
+    let acc: Tex | undefined, held: WebGLTexture[] = []
     for (let k = 0; k < N; k++) {
       const at = moving ? s.at[Math.min(s.at.length - 1, Math.floor((k + 0.5) / N * s.at.length))] : mid, c = camOf(at) ?? c0; if (moving) place(at); this.face(lives, at, c, s)
       const P = projection(c, asp, near, far); if (over > 1) { P[0] /= over; P[5] /= over; P[8] /= over; P[9] /= over }
@@ -209,13 +213,29 @@ export class Scene3D {
       let m = c.m; if (dof && c.fstop > 0) { const R = c.focal / 2000 / c.fstop, [a, b] = disc(halton(k, 5), halton(k, 7)), x = a * R, y = b * R, F = Math.max(0.01, c.focus); m = [...m]; const d = dir4(m, [x, y, 0]); for (let j = 0; j < 3; j++) m[12 + j] += d[j]; P[8] -= P[0] * x / F; P[9] -= P[5] * y / F }
       cam.projectionMatrix.fromArray(P); cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert(); cam.matrix.fromArray(m); cam.matrixWorldNeedsUpdate = true; cam.near = near; cam.far = far
       const now = new Map(at.map(i => [i.key, i])); for (const l of rig) l.set(now.get(l.key) ?? l.item, soft ? disc(halton(k, 11), halton(k, 13)) : [0, 0]); r.shadowMap.autoUpdate = k === 0 || moving || soft; if (r.shadowMap.autoUpdate) r.shadowMap.needsUpdate = true
-      r.setRenderTarget(rt); r.setClearColor(0, 0); r.clear(); r.render(scene, cam); r.setRenderTarget(null)
+      const rt = rts[k % lot]; r.setRenderTarget(rt); r.setClearColor(0, 0); r.clear(); r.render(scene, cam); r.setRenderTarget(null)
       const raw = (r.properties.get(rt.texture) as any).__webglTexture as WebGLTexture; this.leave()
       if (N === 1) { acc = this.lay(raw, s, k1, asp, over); break }
-      const o = g.tex(W, H, 'f32'), z = acc; g.use(SUM).s('uB', raw).f('uK', 1 / N); if (z) g.s('uA', z); else g.s('uA', this.zero()); g.draw(o); g.free(z); acc = o; r.resetState()
+      held.push(raw); if (held.length < lot && k < N - 1) continue
+      const o = g.tex(W, H, 'f32'), z = acc, no = this.zero(); g.use(SUM).s('uB', held[0]).s('uC', held[1] ?? no).s('uD', held[2] ?? no).s('uE', held[3] ?? no).f('uK', 1 / N).s('uA', z ?? no); g.draw(o); g.free(z); acc = o; held = []; r.resetState()
     }
     this.leave(); if (N > 1) { const o = this.lay(acc!.t, s, k1, asp, over); g.free(acc); acc = o }
     for (const l of rig) l.free(); for (const c of this.copies) c.busy = false; this.trim(); return acc!
+  }
+  /** Chemin le plus long parcouru à l'écran pendant la pose, en pixels : une pose par pixel donne un filé sans marches, davantage ne se voit pas. */
+  private travel(lives: Live[], s: Shot, camOf: (at: Item[]) => Cam | undefined, c0: Cam, asp: number): number {
+    const T = s.at.length, when = Array.from({ length: Math.min(T, 9) }, (_, i) => s.at[Math.round(i * (T - 1) / Math.max(1, Math.min(T, 9) - 1))]), key = (i: Item) => JSON.stringify([i.M, i.p]), lit = (at: Item[]) => at.filter(i => i.kind === 'light' || i.kind === 'env').map(key).join()
+    if (lives.length > 60 || lives.some(l => l.mixer) || when.some(at => lit(at) !== lit(when[0]))) return Infinity
+    const see = when.map(at => { const c = camOf(at) ?? c0, by = new Map(at.map(i => [i.key, i])); return { V: new THREE.Matrix4().fromArray(projection(c, asp, 0.01, 1000)).multiply(new THREE.Matrix4().fromArray(c.m).invert()), by } }), eye = new THREE.Vector3().fromArray(c0.m, 12), un = new THREE.Matrix4().fromArray(c0.m).multiply(new THREE.Matrix4().fromArray(projection(c0, asp, 0.01, 1000)).invert()), v = new THREE.Vector4(); let far = 0
+    for (const l of lives) {
+      const own = l.item.kind === 'model' ? this.loadModel(String(l.item.p.model))!.box : (l.obj as THREE.Mesh).geometry.boundingBox!, M = l.obj!.matrix, back = M.clone().invert(), pts: THREE.Vector3[] = []
+      for (let k = 0; k < 8; k++) pts.push(new THREE.Vector3(k & 1 ? own.max.x : own.min.x, k & 2 ? own.max.y : own.min.y, k & 4 ? own.max.z : own.min.z))
+      // Un sol ou un mur dépasse de l'écran : on suit les points que l'image montre vraiment.
+      for (let y = -4; y <= 4; y++) for (let x = -6; x <= 6; x++) { const d = new THREE.Vector3(x / 6, y / 4, 0.5).applyMatrix4(un).sub(eye).normalize(), q = new THREE.Ray(eye.clone(), d).applyMatrix4(back).intersectBox(own, new THREE.Vector3()); if (q) pts.push(q) }
+      const at = see.map(({ V, by }) => { const i = by.get(l.key) ?? l.item; return V.clone().multiply(new THREE.Matrix4().fromArray(this.pose(i, s, l))) })
+      for (const p of pts) { let len = 0, last: [number, number] | undefined; for (const m of at) { v.set(p.x, p.y, p.z, 1).applyMatrix4(m); if (v.w <= 0.01) { len = 0; last = undefined; break } const q: [number, number] = [v.x / v.w, v.y / v.w]; if (Math.abs(q[0]) > 1.2 || Math.abs(q[1]) > 1.2) { len = 0; break } if (last) len += Math.hypot((q[0] - last[0]) * s.w, (q[1] - last[1]) * s.h) / 2; last = q } if (len > far) far = len }
+    }
+    return Math.ceil(far)
   }
   private none?: Tex
   private zero() { return this.none ??= this.g.clear(this.g.keep(this.g.tex(2, 2, 'f16'))) }
@@ -231,7 +251,7 @@ export class Scene3D {
   private face(lives: Live[], at: Item[], c: Cam, s: Shot) { let by: Map<string, Item> | undefined; for (const l of lives) if (l.item.p.face) { by ??= new Map(at.map(i => [i.key, i])); const i = by.get(l.key) ?? l.item, M = this.pose(i, s, l), sc = [0, 4, 8].map(k => Math.hypot(M[k], M[k + 1], M[k + 2])) as V3, m = mul4([...c.m.slice(0, 12), 0, 0, 0, 1], scale4(sc)); m[12] = M[12]; m[13] = M[13]; m[14] = M[14]; l.obj!.matrix.fromArray(m); l.obj!.matrixWorldNeedsUpdate = true } }
 
   private lamp(i: Item, cast: THREE.Box3, scene: THREE.Scene, s: Shot, bare: boolean) {
-    const p = i.p, kind = String(p.kind), col = s.linear(String(p.color)), soft = p.shadow ? +p.soft : 0, big = this.g.depth === 'f32' ? 4096 : s.quick ? 1024 : 2048, ball = cast.getBoundingSphere(new THREE.Sphere()), R = Math.max(0.05, ball.radius * 1.05)
+    const p = i.p, kind = String(p.kind), col = s.linear(String(p.color)), soft = p.shadow ? +p.soft : 0, big = this.g.depth === 'f32' && (soft <= 0 || s.samples < LEAST) ? 4096 /* une ombre douce est la moyenne de nombreuses ombres décalées : le double de finesse ne s'y voit pas */ : s.quick ? 1024 : 2048, ball = cast.getBoundingSphere(new THREE.Sphere()), R = Math.max(0.05, ball.radius * 1.05)
     const L = kind === 'soleil' ? new THREE.DirectionalLight() : kind === 'lampe' ? new THREE.PointLight() : kind === 'ciel' ? new THREE.HemisphereLight() : new THREE.SpotLight(); L.color.setRGB(col[0], col[1], col[2]); L.intensity = +p.power * Math.PI; scene.add(L); if ('target' in L) scene.add(L.target)
     const shade = !!p.shadow && kind !== 'ciel'; L.castShadow = shade
     if (L instanceof THREE.HemisphereLight) { const c = s.linear(String(p.ground ?? '#404040')); L.groundColor.setRGB(c[0], c[1], c[2]) }

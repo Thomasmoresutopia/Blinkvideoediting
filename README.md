@@ -158,6 +158,8 @@ ACP pour les agents intégrés (Claude Code, Codex, OpenCode, Gemini CLI, Hermes
 
 `electron/library.ts` tient l'index (SQLite sur disque, colonnes typées en mémoire) et `electron/library-worker.ts` le fait vivre dans son propre processus : parcours, surveillance, analyse de fond. Le texte se balaie dans un seul tampon (`src/core/search.ts`), les vecteurs d'image et de son en WebAssembly SIMD (`src/core/vectors.ts`, module fabriqué par `node build/dot.mjs`). Rien n'est parcouru avant l'accord de l'utilisateur, et rien ne quitte la machine.
 
+`src/core/ask.ts` lit une demande en français : « plans verticaux de la mer en 4K, plus de 10 secondes, tournés en juillet » donne quatre filtres et une description, montrés au-dessus des résultats. Le sens des paroles est comparé par un modèle multilingue, en plus des mots exacts. Les musiques se cherchent par ambiance, par instrument, par battements par minute ou par force, tempo et force étant mesurés sur le morceau.
+
 ## Son à part, plusieurs caméras, livraison
 
 `electron/sync.ts` cale deux enregistrements d'une même scène à l'oreille : enveloppe d'abord, puis corrélation fine, décalage et dérive d'horloge compris, et un score qui préfère se taire. `src/core/post.ts` en tire les scènes à plusieurs caméras, `src/voice/record.ts` les prises de voix. `src/core/conform.ts` relit un montage fait ailleurs ; un rush absent garde sa place.
