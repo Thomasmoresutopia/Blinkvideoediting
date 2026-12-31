@@ -17,7 +17,7 @@ import { active, app3, clamp, clipEnd, inv3, lastFrame as duration, srcTime, tc 
 import { fmt, IconBtn, Select, useSize } from './kit'
 import { maskOf, read, setMask, shapeAt, write } from './params'
 
-function Clock() { const t = useStore(s => tc(active(shown(s)), s.playhead)); return <span className="tcode" aria-label="Position">{t}</span> }
+function Clock() { const t = useStore(s => tc(active(shown(s)), s.playhead)); return <button type="button" className="tcode" aria-label="Position" title="Aller à un plan, un repère ou un temps  (G)" onClick={() => set({ goto: true })}>{t}</button> }
 export const Viewer = memo(function Viewer() {
   const [ref, sz] = useSize<HTMLDivElement>(), cv = useRef<HTMLCanvasElement>(null), s = useUI('project', 'compare', 'playing', 'loop', 'view', 'overlay', 'page', 'gview', 'eye', 'ghost'), tl = active(shown()), a = tl.width / tl.height, W = Math.max(10, Math.floor(Math.min(sz.w, sz.h * a))), H = Math.max(10, Math.floor(W / a)), D = duration(tl), [low, setLow] = useState(false)
   useEffect(() => { initPlayer(cv.current!); player.draw() }, []); useEffect(() => { if (sz.w) { const r = Math.min(devicePixelRatio || 1, 2) * (low ? 0.5 : 1); player.resize(Math.round(W * r), Math.round(H * r)) } }, [W, H, low])

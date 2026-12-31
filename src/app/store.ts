@@ -25,7 +25,7 @@ export interface UI {
   /** Exports à la suite. */ queue: import('../agent/film-tools').QueueItem[]
   project: Project; file: string | null; saved: Project | null; past: Entry[]; future: Entry[]
   playhead: number; playing: boolean; selection: string[]; inOut: [number, number] | null; hover: string | null
-  page: Page; tab: string; tool: 'select' | 'blade'; snap: boolean; zoom: number; node: string | null; fx: string | null; view: number; compare: Compare | null; overlay: 'none' | 'transform' | 'mask' | 'drop' | 'pick' | 'qualify' | 'warp' | 'node' | 'colour' | 'pen' | 'floor' | 'zone'; /** Vue libre autour d'une scène 3D, sans toucher à la caméra du film. */ eye: Cam | null; gizmo: 'move' | 'turn' | 'scale'; loop: boolean
+  page: Page; tab: string; tool: 'select' | 'blade'; snap: boolean; zoom: number; /** Première image visible de la timeline, largeur de celle-ci à l'écran, et film entier tenu dans la vue. */ x0: number; span: number; fit: boolean; /** Recherche d'un endroit du film ouverte. */ goto: boolean; node: string | null; fx: string | null; view: number; compare: Compare | null; overlay: 'none' | 'transform' | 'mask' | 'drop' | 'pick' | 'qualify' | 'warp' | 'node' | 'colour' | 'pen' | 'floor' | 'zone'; /** Vue libre autour d'une scène 3D, sans toucher à la caméra du film. */ eye: Cam | null; gizmo: 'move' | 'turn' | 'scale'; loop: boolean
   /** Bord dont on choisit la transition. */ trans: 'in' | 'out' | null
   /** Nœuds de composition choisis, et celui dont la visionneuse montre la sortie. */ gsel: string[]; gview: string | null
   /** Masque en cours d'édition : clip, fx:<id>, grade:<id> ou node:<id>. */ maskAt: string
@@ -40,7 +40,7 @@ export interface UI {
 }
 const p0 = newProject('Sans titre')
 export const useStore = create<UI>(() => ({
-  queue: [], project: p0, file: null, saved: p0, past: [], future: [], playhead: 0, playing: false, selection: [], inOut: null, hover: null, page: 'montage', tab: 'medias', tool: 'select', snap: true, zoom: 4, node: null, fx: null, gsel: [], gview: null, view: 0, compare: null, overlay: 'none', eye: null, gizmo: 'move', loop: false, trans: null, maskAt: 'clip', jobs: {}, turns: [], orders: [],
+  queue: [], project: p0, file: null, saved: p0, past: [], future: [], playhead: 0, playing: false, selection: [], inOut: null, hover: null, page: 'montage', tab: 'medias', tool: 'select', snap: true, zoom: 4, x0: 0, span: 0, fit: true, goto: false, node: null, fx: null, gsel: [], gview: null, view: 0, compare: null, overlay: 'none', eye: null, gizmo: 'move', loop: false, trans: null, maskAt: 'clip', jobs: {}, turns: [], orders: [],
   agent: { id: '', state: 'off', options: [], list: [] }, asks: [], toast: null, doubts: null, settings: { keys: {}, recent: [] }, boot: null, dialog: null, mediaSel: [], voice: { state: 'off', level: 0 }, numbers: false, help: false, rec: null, cams: true, picks: [], finder: { open: false, n: 0 }, library: null, ghost: null, space: 'studio', remarks: [], zone: null, board: null,
 }))
 export const get = useStore.getState, set = useStore.setState
@@ -137,6 +137,8 @@ let told = 0; export const busyHands = () => { const t = Date.now(); if (t - tol
 export const play = (on = !get().playing) => { const s = get(), d = duration(tlOf(s)); if (on && !d) return; if (on && s.playhead >= d - 1) set({ playhead: 0 }); set({ playing: on }) }
 export const cutPoints = (tl = tlOf()) => [...new Set(Object.values(tl.clips).filter(c => tl.tracks.find(t => t.id === c.track)?.kind === 'video' || !c.link).flatMap(c => [c.start, clipEnd(c)]))].sort((a, b) => a - b)
 export const jump = (dir: 1 | -1) => { const s = get(), c = cutPoints(), t = dir > 0 ? c.find(x => x > s.playhead) : c.filter(x => x < s.playhead).pop(); if (t !== undefined) seek(t) }
+/** Va au repère voisin ; rend ce repère, ou rien s'il n'y en a plus. */
+export const jumpMark = (dir: 1 | -1) => { const f = get().playhead, l = [...tlOf().markers].sort((a, b) => a.t - b.t), m = dir > 0 ? l.find(m => m.t > f) : l.filter(m => m.t < f).pop(); if (m) seek(m.t); return m }
 /** Plan visible sous la tête de lecture : la sélection d'abord, sinon le plus haut. */
 export function current(s: UI = get()): Clip | undefined {
   const tl = tlOf(s), v = new Set(tl.tracks.filter(t => t.kind === 'video').map(t => t.id)), sel = s.selection.map(i => tl.clips[i]).filter(Boolean)

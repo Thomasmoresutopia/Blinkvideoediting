@@ -2,6 +2,7 @@ import { rankedNotes, useAnalysis } from '../app/analysis'
 import { survey } from './survey'
 // Dialogue avec l'agent : un tour = une demande, des gestes visibles, une annulation d'un seul coup.
 import { call, native } from '../app/native'
+import { visible } from '../app/view'
 import { current, dropped, get, listeners, set, tlOf, toast, turnEntries, type Ask, type Item, type Turn } from '../app/store'
 import type { Project } from '../core/types'
 import { active, clipEnd, duration, fpsOf, shotNo, tc, uid } from '../core/util'
@@ -31,7 +32,7 @@ export async function startAgent(id: string) {
 }
 function context(t: Turn): string {
   const s = get(), tl = tlOf(s), c = current(s), N = (x: { id: string }) => { const n = shotNo(tl, x.id); return n ? `plan ${n}, ` : '' }, sel = s.selection.map(i => tl.clips[i]).filter(Boolean), at = Object.values(tl.clips).filter(x => s.playhead >= x.start && s.playhead < clipEnd(x)), hov = s.hover && tl.clips[s.hover], edited = recent; recent = []
-  const L = [`page : ${s.page}`, `timeline : « ${tl.name} », ${tl.width}x${tl.height}, ${+fpsOf(tl).toFixed(3)} i/s, durée ${duration(tl)} images (${tc(tl, duration(tl))})`, `tête de lecture : image ${s.playhead} (${tc(tl, s.playhead)})`, `plans sous la tête : ${at.map(x => `${N(x)}${x.id} « ${x.name} »`).join(', ') || 'aucun'}`, `sélection : ${sel.map(x => `${N(x)}${x.id} « ${x.name} »`).join(', ') || 'aucune'}`]
+  const L = [`page : ${s.page}`, `timeline : « ${tl.name} », ${tl.width}x${tl.height}, ${+fpsOf(tl).toFixed(3)} i/s, durée ${duration(tl)} images (${tc(tl, duration(tl))})`, `tête de lecture : image ${s.playhead} (${tc(tl, s.playhead)})`, ...(duration(tl) && !s.fit ? [`timeline à l’écran : de ${visible().from_tc} à ${visible().to_tc}`] : []), `plans sous la tête : ${at.map(x => `${N(x)}${x.id} « ${x.name} »`).join(', ') || 'aucun'}`, `sélection : ${sel.map(x => `${N(x)}${x.id} « ${x.name} »`).join(', ') || 'aucune'}`]
   if (c && !sel.length) L.push(`« ce plan » désigne probablement : ${N(c)}${c.id}`); if (hov && !s.selection.includes(hov.id)) L.push(`plan survolé : ${hov.id} « ${hov.name} »`); if (s.inOut) L.push(`passage marqué : ${s.inOut[0]} à ${s.inOut[1]}`)
   if (!t.surveyIds && s.mediaSel.length) L.push(`médias sélectionnés : ${s.mediaSel.map(i => `${i} « ${s.project.media[i]?.name} »`).join(', ')}`); if (s.page === 'etalonnage' && s.node) L.push(`nœud ouvert : ${s.node}`); if (edited.length) L.push(`gestes récents de l’utilisateur : ${edited.join(' ; ')}`)
   const n = Object.keys(s.project.media).length; if (!n) L.push('Le projet ne contient aucun média.'); else if (!duration(tl)) L.push(`${n} média(s) importé(s), rien de monté.`); if (t.voice) L.push('demande dite à voix haute : transcription automatique, erreurs possibles'); if (s.settings.handsFree) L.push('l’utilisateur pilote à la voix, sans clavier ni souris'); L.push(`projet : « ${s.project.name} », ${s.file ? s.project === s.saved ? 'enregistré' : 'modifié depuis l’enregistrement' : 'jamais enregistré'}`)
