@@ -24,13 +24,15 @@ Mesuré le 31 décembre 2026 sur un vrai PC : Intel i7-6500U (2 cœurs), Intel H
 
 | Mesure | Avant | 3.3.0 | Ce qui explique l'écart |
 | --- | --- | --- | --- |
-| Lire le film juste après l'import | 15,5 images/s, 73 sautées | 24,4 images/s, 2 sautées | Pilote vidéo complet embarqué, copies de travail en 720p, travaux de fond suspendus pendant la lecture |
-| Lire le film étalonné | 24,4 images/s, 10 sautées | 24,3 images/s, 2 sautées | Idem |
-| Sauter ailleurs dans la timeline | 194 ms | 36 à 56 ms | Décodage par la puce, copies plus légères |
+| Lire le film juste après l'import | 15,5 images/s, 73 sautées | 24,5 images/s, aucune sautée | Pilote vidéo complet embarqué, copies de travail en 720p, travaux de fond suspendus pendant la lecture |
+| Lire le film étalonné | 24,4 images/s, 2 sautées | 24,6 images/s, aucune sautée | Idem |
+| Sauter ailleurs dans la timeline | 194 ms | 29 à 56 ms | Décodage par la puce, copies plus légères |
 | Exporter 11 s en H.264 | 36,9 s | 20,5 s | Encodage par la puce, couleurs converties en deux temps |
-| Exporter 4 s de scène 3D | 75 s | 19,7 s | Une pose par pixel parcouru au lieu de 32 partout, poses ajoutées quatre par quatre |
+| Exporter 11 s en H.265 | 98,4 s | 22,4 s | Encodage par la puce, en 8 bits sur cette machine |
+| Exporter 11 s en ProRes 422 HQ | 125,6 s | 25,5 s | Encodeur ProRes « aw », plus fidèle ; fichier plus gros, jusqu'au double sur une image très bruitée |
+| Exporter 4 s de scène 3D | 75,1 s | 19,8 s | Une pose par pixel parcouru au lieu de 32 partout, poses ajoutées quatre par quatre |
 
-« Avant » est la 3.3.0 en cours de route, avec le pilote de Fedora, déjà plus rapide que la 3.1.0. La fréquence du film est de 25 images par seconde.
+« Avant » est la 3.3.0 en cours de route, avec le pilote de Fedora ; la 3.1.0 n'a pas été mesurée sur ce PC. La fréquence du film est de 25 images par seconde.
 
 `CONTRECHAMP_PROF=32` ajoute au banc le temps réel de chaque passe de la carte graphique à l'export. C'est ainsi qu'ont été trouvées les deux passes qui prenaient 85 % du temps : 70 ms pour ranger une image en 4:2:0 (9 ms désormais), 57 ms pour lire une image 4K (18 ms désormais). Les anciennes et les nouvelles passes donnent les mêmes valeurs sur une image de bruit, à une unité sur 65 535 près.
 

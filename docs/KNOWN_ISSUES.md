@@ -2,7 +2,7 @@
 
 - **Windows et macOS** : le paquet Windows est construit ici, sur Linux, et n'y a pas été lancé. Aucun paquet macOS.
 - **Carte graphique** : mesuré sur une seule vraie carte, une Intel HD 520 sous Fedora (voir BENCHMARKS.md). NVIDIA, AMD et Windows restent à mesurer.
-- **Petit PC** (4 fils de calcul au plus et écran de 1600 pixels de large au plus) : les copies de travail sont en 720p. L'export et l'image arrêtée en taille réelle repartent toujours du rush. `CONTRECHAMP_LEGER=0` rend les copies habituelles.
+- **Petit PC** (4 fils de calcul au plus et écran de 1600 pixels de large au plus) : les copies de travail sont en 720p. L'export repart toujours du rush. `CONTRECHAMP_LEGER=0` rend les copies habituelles.
 - **Pilote vidéo sous Linux** : celui de l'application ne sert qu'aux cartes Intel dont le pilote est absent ou livré sans H.264. `CONTRECHAMP_PILOTE=non` s'en passe. Le choix se fait au lancement, dans `build/lanceur.sh`.
 - **H.265 par la puce** : les puces qui ne savent pas l'écrire en 10 bits l'écrivent en 8. Pour du 10 bits, choisir l'encodage « Plus soigné, plus lent ».
 - **Ambiance d'une musique** : jugée à l'écoute par un modèle et par des mesures. Elle classe, elle ne certifie pas.
