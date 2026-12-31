@@ -1,5 +1,5 @@
 // La conversation : ce qu'on demande, ce que l'agent voit, ce qu'il change, et de quoi revenir en arrière.
-import { ArrowUp, AudioLines, VolumeX, ChevronDown, Mic, Square } from 'lucide-react'
+import { ArrowUp, AudioLines, VolumeX, ChevronDown, Mic, Redo2, Square, Undo2 } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
 import { ask, cancelAgent, startAgent } from '../agent/session'
 import { call } from '../app/native'
@@ -8,6 +8,7 @@ import { active, lastFrame as duration } from '../core/util'
 import { handsFree, talk } from '../voice/mic'
 import { hush, silenceReply } from '../voice/speech'
 import { pause, resume, stop } from '../app/missions'
+import { clickRedo, clickUndo, isUndone, later, redoable, undoable } from '../app/orders'
 import { PropCard } from './Decisions'
 import { Dialog, IconBtn, Select } from './kit'
 
@@ -54,6 +55,14 @@ function MissionCard() {
   return <div className="mission" role="group" aria-label={`Mission : ${m.ask}`}><h4>{m.state === 'pause' ? 'En pause' : 'Travail en cours'}<span>{n} sur {m.steps.length}</span></h4><p>{m.ask}</p><ol>{m.steps.map(s => <li key={s.id} className={s.state} title={s.note}>{s.label}{s.state === 'echec' && s.note ? <small>{s.note}</small> : null}</li>)}</ol>{m.why && <p className="dim">{m.why}</p>}<div data-humain>{m.state === 'pause' ? <button type="button" className="pri" onClick={() => attempt(() => { resume(m.id, 'user'); ask('Reprends la mission en cours là où elle s’est arrêtée. Commence par mission status.') })}>Reprendre</button> : busy ? <button type="button" onClick={() => { pause(m.id, 'Mise en pause par vous'); cancelAgent() }}>Mettre en pause</button> : <button type="button" className="pri" onClick={() => ask('Continue la mission en cours.')}>Continuer</button>}<button type="button" onClick={() => { stop(m.id); if (busy) cancelAgent() }}>Arrêter</button></div></div>
 }
 function AskView({ q }: { q: Ask }) { return <div className={`ask ${q.kind}`} data-humain role="alertdialog" aria-label={q.title}><h4>{q.kind === 'permission' ? 'L’agent demande une permission' : q.kind === 'consent' ? 'Votre accord' : 'Génération payante'}</h4><p><b>{q.title}</b></p>{q.detail && <pre>{q.detail}</pre>}<div>{q.options.map(o => <button type="button" key={o.id} className={o.kind.startsWith('allow') ? 'pri' : ''} onClick={() => q.answer?.(o.id)}>{o.name}</button>)}{q.kind === 'permission' && !q.options.some(o => o.kind.startsWith('reject')) && <button type="button" onClick={() => q.answer?.(null)}>Refuser</button>}</div></div> }
+/** Le dernier ordre dit à voix haute, et de quoi le défaire d'un geste s'il était une erreur. */
+function LastOrder() {
+  const l = useStore(s => s.voice.last), o = useStore(s => s.orders.find(o => o.id === s.voice.last?.order)); useUI('past', 'future', 'turns', 'queue'); if (!l?.act) return null
+  const off = !!o && isUndone(o), can = undoable(o), back = !can && redoable(o), n = can ? later(o!).length : 0
+  return <div className="lasto"><span title={l.text}>« {l.text.replace(/[.!]$/, '')} »</span><small>{off && o.text !== l.act ? 'Annulé' : l.act}</small>
+    {can && <button type="button" onClick={() => clickUndo(o!.id)} title={n ? `Annule aussi ${n} geste${n > 1 ? 's' : ''} fait${n > 1 ? 's' : ''} depuis. Rétablir reste possible.` : 'Dites « annule la dernière commande », ou cliquez'}><Undo2 size={13} />{n ? 'Revenir avant cet ordre' : 'Annuler cet ordre'}</button>}
+    {back && <button type="button" onClick={() => clickRedo(o!.id)}><Redo2 size={13} />Rétablir</button>}</div>
+}
 /** Ce que l'oreille attend, en trois mots. */
 function useEar() {
   const v = useStore(s => s.voice), jobs = useStore(s => s.jobs), st = useStore(s => s.settings), dl = Object.values(jobs).find(j => j.state === 'run' && j.label === 'Écoute de vos ordres'), free = !!st.handsFree, lang = st.call === 'tout'
@@ -63,13 +72,13 @@ function useEar() {
 function VoiceBar({ ideas }: { ideas: string[] }) {
   const speechEnabled = useStore(s => !!s.settings.speak)
   const [t, setT] = useState(''), { v, free, dl, line } = useEar(), busy = useStore(s => s.agent.state === 'busy'), ta = useRef<HTMLTextAreaElement>(null), lv = useRef<number[]>(new Array(40).fill(0)), [, tick] = useState(0); useEffect(() => { lv.current = [...lv.current.slice(1), v.level]; tick(n => n + 1) }, [v.level])
-  useEffect(() => { const e = ta.current!; e.style.height = '0'; e.style.height = Math.min(140, e.scrollHeight) + 'px' }, [t]); const send = () => { if (t.trim()) { hush(); ask(t); setT('') } }, l = v.last
+  useEffect(() => { const e = ta.current!; e.style.height = '0'; e.style.height = Math.min(140, e.scrollHeight) + 'px' }, [t]); const send = () => { if (t.trim()) { hush(); ask(t); setT('') } }
   return <div className={`vbar ${v.state} ${v.open ? 'open' : ''}`}>{!t && ideas.length > 0 && !v.partial && !busy && <div className="hints">{ideas.slice(0, 2).map(i => <button type="button" key={i} onClick={() => { setT(i); ta.current?.focus() }}>{i}</button>)}</div>}
     {(v.speechPending || (busy && speechEnabled && !v.replyMuted)) &&
       <button type="button" className="btn mute-reply" onClick={silenceReply} title="Couper la voix pour cette réponse (Échap)">
         <VolumeX size={15}/>Couper la voix <kbd>Échap</kbd>
       </button>}
-    <div className="hear" aria-live="polite">{v.partial ? <b>{v.partial}</b> : v.saying ? <i>{v.saying}</i> : l && l.act ? <span title={l.text}>« {l.text.replace(/[.!]$/, '')} »<small>{l.act}</small></span> : null}</div>
+    <div className="hear" aria-live="polite">{v.partial ? <b>{v.partial}</b> : v.saying ? <i>{v.saying}</i> : null}</div>{!v.partial && <LastOrder />}
     <div className="wave" aria-hidden>{lv.current.map((l, i) => <i key={i} style={{ transform: `scaleY(${0.06 + Math.min(1, l) * 0.94})` }} />)}</div>
     <div className="line"><button type="button" className="mic" aria-label="Maintenir pour parler" title="Maintenir pour parler  (V)" onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); talk(true) }} onPointerUp={() => talk(false)} onPointerCancel={() => talk(false)}><Mic size={20} /></button>
       <textarea ref={ta} rows={1} value={t} aria-label="Demande à l’agent" placeholder="Ou écrivez votre demande" onChange={e => setT(e.target.value)} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } if (e.key === 'Escape') e.currentTarget.blur() }} />

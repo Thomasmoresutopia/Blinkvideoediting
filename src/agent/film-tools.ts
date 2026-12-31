@@ -15,8 +15,8 @@ import { SPACES } from '../engine/color'
 import { ready, type Tool } from './tools'
 
 interface Kit { tool: (name: string, doc: string, shape: z.ZodRawShape, run: Tool['run'], ro?: boolean) => void; Time: z.ZodType; exportFile: (o: any) => Promise<any> }
-type By = { turn?: string; signal?: AbortSignal; /** Sans tour d'agent : à la main ou à la voix. */ by?: 'user' | 'voice' }
-const bad = (m: string): never => { throw new Error(m) }, P = () => get().project, who = (c: By) => ({ by: c.turn ? 'agent' as const : c.by ?? 'user' as const, turn: c.turn }), safe = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '_').replace(/^_+|_+$/g, '')
+type By = { turn?: string; signal?: AbortSignal; /** Sans tour d'agent : à la main ou à la voix. */ by?: 'user' | 'voice'; order?: string }
+const bad = (m: string): never => { throw new Error(m) }, P = () => get().project, who = (c: By) => ({ by: c.turn ? 'agent' as const : c.by ?? 'user' as const, turn: c.turn, order: c.order }), safe = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '_').replace(/^_+|_+$/g, '')
 const base = () => P().name === 'Sans titre' ? 'Contrechamp' : P().name
 
 // ——— Sous-titres
