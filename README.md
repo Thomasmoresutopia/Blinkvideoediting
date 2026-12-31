@@ -4,6 +4,16 @@ Montage, étalonnage et effets visuels pilotés à la voix par l'agent IA de vot
 
 **Contrechamp est un logiciel libre**, sous licence [GNU GPL version 3 ou ultérieure](LICENSE), comme Blender. Vous pouvez l’utiliser, l’étudier, le modifier et le partager, y compris pour un travail payé. Les films que vous faites avec lui vous appartiennent. Pour participer : [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Se déplacer dans la timeline
+
+- **Bande du film entier**, sous la timeline : glisser le cadre pour se déplacer, tirer un de ses bords pour zoomer, cliquer ailleurs pour y aller, double-cliquer pour tout voir.
+- **Molette** : avance dans le film. Avec Ctrl, ou en pinçant le pavé tactile, zoome sous le pointeur. Quand des pistes sont cachées plus bas, elle les fait défiler ; Maj, ou le pointeur sur la règle, garde alors le déplacement dans le temps. Le bouton du milieu tire la timeline.
+- **Aller à** (touche G, ou clic sur le timecode) : un numéro de plan, un nom, un repère ou un temps comme `1:20`.
+- **Clavier** : `+` et `-` zooment, `Z` montre tout le film puis ramène où l'on était, `Maj Z` cadre la sélection, `Page ↑ ↓` change d'écran, `Maj ↑ ↓` va d'un repère à l'autre.
+- La vue suit la tête de lecture, défile quand un plan, un bord ou la tête est tenu contre le côté, et se retrouve en changeant de page ou de sous-montage.
+
+À la voix : « plan 12 », « repère suivant », « zoome sur la sélection », « vue d’ensemble ». L'agent passe par l'outil `control` (`go`, `show`, `view`). Essai : `node tests/navigation.mjs rush.mp4`.
+
 ## Annuler une commande vocale
 
 Dites « annule » pour défaire le dernier changement, ou « annule la dernière commande », « je me suis trompé », « pas ça » pour défaire votre dernier ordre lui-même. Un bouton **Annuler cet ordre** suit aussi chaque phrase, sous la conversation. L’ordre se défait en entier : toutes ses étapes de montage, une page ouverte, un réglage, un nouveau projet, un calcul ou un export en cours, un travail confié à l’agent, qui s’arrête. « Rétablis » le rend, sauf un calcul ou une demande interrompus. Un fichier déjà enregistré ou exporté reste sur le disque.
