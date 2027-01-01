@@ -63,6 +63,24 @@ Sans carte graphique, la finesse baisse pendant la lecture (jusqu'à 35 %) dans 
 
 Ce qui ne change pas : l'image exportée et son moteur. L'export lui-même n'est pas plus rapide. L'aperçu d'un fichier décodé par le processeur est désormais converti par nos soins et non par le navigateur : l'écart moyen mesuré sur trois films est inférieur à 0,15 sur 255.
 
+## Lire les rushes, après la 3.3.0
+
+Mesuré le 31 décembre 2026 sur une machine à quatre cœurs sans carte graphique, cache vide. Cinq rushes H.264, 5 min 50 d'images : quatre jusqu'au 1080p et un de 40 secondes en 4K. Une seule série par colonne.
+
+| Mesure | Avant | Maintenant | Ce qui explique l'écart |
+| --- | --- | --- | --- |
+| Tout lire : plans, sons, visages, contenu des images | 139,6 s | 47,5 s, reconnaissance des lieux et sujets comprise | Un seul décodage par rush pour toutes les mesures, petites images gardées pour le contenu, deux rushes à la fois |
+| Transcrire 2 minutes d'entretien | 38,8 s | 33,1 s | La parole est repérée d'abord, puis réunie en morceaux pleins ; la langue et le texte se partagent la même écoute |
+| Transcrire 2 minutes où l'on parle peu | 16,2 s | 13,3 s | Idem |
+| Relire des rushes déjà lus, dans un autre projet | transcription refaite | 1,8 s pour deux rushes | Transcriptions gardées à côté des copies de travail |
+| Résumer un projet de 600 rushes et 24 000 phrases pour l'agent | absent | moins de 0,1 s une fois les phrases connues, environ 1 s la première fois | |
+
+Sur les cinq rushes, les fiches de plans, les coupes, les silences et les sonies sont identiques à celles de l'ancien calcul, valeur pour valeur. Pour la transcription, le nombre de phrases et leurs temps sont les mêmes. Rien de ceci n'a encore été mesuré sur le petit portable.
+
+Les étiquettes (lieux, sujets, actions) ont été réglées sur 224 images de films libres et relues à l'œil sur trois films. Elles n'ont pas de taux d'erreur mesuré : elles sont toujours données comme des suppositions.
+
+`tests/reading.mjs` rejoue la lecture de fond, le résumé et une demande qui s'en sert, dans l'application.
+
 ## Recherche, 3.3.0
 
 - **Images** : 200 légendes en français, bonne image en premier dans 76 % des cas, dans les cinq premières dans 94 % des cas.

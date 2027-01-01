@@ -1,3 +1,4 @@
+import { watchReading } from '../app/reading'
 import { watchAnalysis } from '../app/analysis'
 import { Redo2, Search, Settings2, Undo2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -36,6 +37,7 @@ let booted = false
 async function boot() {
   if (booted) return; booted = true
   watchAnalysis()
+  watchReading()
   window.addEventListener('keydown', e => {
     if (e.key !== 'Escape' || e.isComposing || e.repeat) return
     const {voice, settings, agent} = get()

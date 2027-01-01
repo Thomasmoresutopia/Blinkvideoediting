@@ -46,6 +46,8 @@ const cache = new Map<string, Promise<ort.InferenceSession>>()
 /** L'allocateur d'Electron arrête le processus sur un bloc de plus de 2 Go. ONNX Runtime en demande un dès le deuxième passage (plan mémoire), puis quand sa réserve double sans fin : pas de plan, une réserve rendue après chaque passage, et aucune réserve pour les modèles les plus gourmands. */
 const SMALL = { logSeverityLevel: 3, enableMemPattern: false } as const
 const lean = (s: ort.InferenceSession) => { const run = s.run.bind(s) as any; (s as any).run = (f: any) => run(f, { extra: { memory: { enable_memory_arena_shrinkage: 'cpu:0' } } }); return s }
+/** Petit modèle appelé pendant un décodage : un seul fil, qui dort entre deux images. Par défaut ONNX Runtime fait tourner tous les cœurs à vide en attendant la suivante, et les prend au décodeur. */
+export function aside(file: string): Promise<ort.InferenceSession> { const k = 'seul:' + file; let s = cache.get(k); if (!s) { s = ort.InferenceSession.create(file, { ...SMALL, executionProviders: ['cpu'], intraOpNumThreads: 1, extra: { session: { intra_op: { allow_spinning: '0' }, inter_op: { allow_spinning: '0' } } } }); cache.set(k, s); s.catch(() => cache.delete(k)) } return s }
 export function session(file: string): Promise<ort.InferenceSession> {
   let s = cache.get(file); if (s) return s
   s = (async () => {

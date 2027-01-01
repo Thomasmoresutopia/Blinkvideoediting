@@ -39,6 +39,7 @@ import { Held } from '../app/store'
 import { heldAnswer } from '../app/proposals'
 import { aiTools } from './ai-tools'
 import { appTools } from './app-tools'
+import { transcribe } from '../app/transcripts'
 import { CORE } from './toolbox'
 import { film } from '../app/proposals'
 import { signOf } from '../core/impact'
@@ -258,13 +259,6 @@ tool('analyze_media', 'Mesure complète du rush, image par image, avec silences 
   })
   return { id: m.id, ...result }
 })
-/** Une transcription dure des minutes : la redemander pendant le calcul attend la même au lieu d'en lancer une seconde. */
-const hearing = new Map<string, Promise<any>>()
-function transcribe(id: string, language?: string, force = false, signal?: AbortSignal): Promise<any> {
-  const k = JSON.stringify([P().id, id, language]), t = hearing.get(k) ?? hear(id, language, force, signal).finally(() => hearing.delete(k))
-  hearing.set(k, t); return t
-}
-async function hear(id: string, language?: string, force = false, signal?: AbortSignal) { const project = P().id, m = P().media[id] ?? bad('Média absent.'); if (!m.hasAudio) bad(`${m.name} n’a pas de son.`); if (m.transcript && !force && (language ? m.transcript.language === language : m.transcript.language !== 'auto' /* avant la 3.0, la langue n'était pas reconnue et la parole pouvait revenir traduite */)) return m.transcript; const t = await callUntil(signal, 'ai.transcribe', m, language); resource(p => { if (p.id !== project || p.media[m.id]?.path !== m.path) bad('Le rush a changé pendant la transcription.'); p.media[m.id].transcript = t }); return t }
 export { transcribe }
 tool('transcribe', 'Transcrit la parole de rushes, localement, mot par mot.', { media: z.array(z.string()).min(1), language: z.string().optional().describe('fr, en… Détecté si absent'), force: z.boolean().default(false) }, async (a, c) => { const out = []; for (const i of a.media) { const m = media(i), t = await transcribe(m.id, a.language, a.force, c.signal); out.push({ media: m.id, language: t.language, segments: t.segments.length, text: t.segments.map((s: any) => `[${s.t.toFixed(1)}] ${s.text.trim()}`).join('\n').slice(0, 12000) }) } return out })
 tool('propose_script', 'Prépare un prémontage de répliques à valider dans le Conducteur, sans modifier la timeline. Après transcribe et get_transcript, cite les mots exacts dans l’ordre du récit. dry_run vérifie les prises sans ouvrir le conducteur.', {

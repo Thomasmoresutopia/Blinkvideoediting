@@ -4,6 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import * as ort from 'onnxruntime-node'
 import type { Transcript, Word } from '../src/core/types'
+import { cut, pack, placed, regions } from '../src/core/passages'
+import { calm } from './ffmpeg'
 import { ensure } from './vision'
 
 export const SIZES: Record<string, { repo: string; rev: string; mb: number; label: string }> = {
@@ -25,6 +27,8 @@ export function load(size: string, onP: (f: number, m?: string) => void = () => 
     return mk('cpu', size === 'turbo' ? 'q4' : 'q8')
   })(); pipes.set(size, p); p.catch(() => pipes.delete(size)); return p
 }
+/** Rend la mémoire des modèles de parole. */
+export async function free() { for (const [k, p] of [...pipes]) { pipes.delete(k); await (await p.catch(() => null))?.dispose?.().catch(() => {}) } }
 const junk = /^[\s.…,!?♪*\-–]*$|sous-titr(es|age).*(amara|radio-canada|st'? ?501|société)|merci d'avoir regardé|amara\.org|thanks? (you )?for watching|untertitel(ung)? (der|des|von)|abonnez-vous|don't forget to subscribe/i
 let vad: Promise<ort.InferenceSession> | undefined
 /** Probabilité de parole, une valeur toutes les 32 ms. Sur de la musique ou des bruitages, Whisper invente des phrases : on ne garde que les mots posés sur une vraie voix. */
@@ -61,23 +65,32 @@ export class Tongue {
   hear(p: Map<string, number>) { if (!p.size) return; const [l, v] = [...p].sort((a, b) => b[1] - a[1])[0]; if (this.now && this.since >= 12 && l !== this.now) { if (v < 0.9) { this.since = 0; return } this.sum.clear(); this.heard = 0 } this.since = 0; this.heard++; for (const [k, x] of p) this.sum.set(k, (this.sum.get(k) ?? 0) + x); this.now = [...this.sum].sort((a, b) => b[1] - a[1])[0][0] }
   tick() { this.since++ }
 }
-/** Transcription longue, découpée sur les silences pour garder des temps de mots fiables. */
-export async function transcribe(f32: string, size: string, language: string | undefined, onP: (f: number, m?: string) => void, signal?: AbortSignal): Promise<Transcript> {
-  const t = await load(size, (f, m) => onP(f * 0.3, m)), fd = fs.openSync(f32, 'r'), N = fs.fstatSync(fd).size / 8, SR = 48000, segs: Transcript['segments'] = []; let pos = 0; const spoken = new Map<string, number>(), ear = new Tongue()
-  const read = (a: number, n: number) => { const b = Buffer.alloc(n * 8); fs.readSync(fd, b, 0, b.length, a * 8); return new Float32Array(b.buffer, b.byteOffset, n * 2) }
+/** Voix, langue et transcription d'un passage relisent le même son : ce que l'encodeur a déjà compris n'est pas recalculé. Sur un rush court, c'est la moitié du travail. */
+function reuse(t: any) {
+  const E = t.model?.sessions?.model; if (!E || E.reuse) return; E.reuse = true; const run = E.run.bind(E); let last: { x: Float32Array; r: Promise<any> } | undefined
+  E.run = (feeds: any, ...o: any[]) => {
+    const x = feeds.input_features?.data; if (!(x instanceof Float32Array)) return run(feeds, ...o)
+    if (last && last.x.length === x.length && same(last.x, x)) { const r = last.r; last = undefined; return r } const r = run(feeds, ...o); last = { x: x.slice(), r }; r.catch(() => { last = undefined }); return r
+  }
+}
+const same = (a: Float32Array, b: Float32Array) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true }
+/** Transcription longue. La voix est repérée d'abord, d'un bout à l'autre ; seuls les passages parlés vont au modèle, réunis par trente secondes, puis chaque mot retrouve sa place dans le rush. */
+export async function transcribe(f32: string, size: string, language: string | undefined, onP: (f: number, m?: string) => void, signal?: AbortSignal, o: { /** Lecture de fond : elle s'efface devant la lecture du film et l'export. */ quiet?: boolean; /** Le fichier est déjà en mono 16 kHz. */ mono?: boolean } = {}): Promise<Transcript> {
+  const fd = fs.openSync(f32, 'r'), N = Math.floor(fs.fstatSync(fd).size / (o.mono ? 4 : 24)), SR = 16000, segs: Transcript['segments'] = [], spoken = new Map<string, number>(), ear = new Tongue()
+  /** Son mono à 16 kHz, lu sur le disque à la demande : des heures de rush ne tiennent pas en mémoire. */
+  const read = (a: number, n: number) => { if (o.mono) { const b = Buffer.alloc(n * 4); fs.readSync(fd, b, 0, b.length, a * 4); return new Float32Array(b.buffer, b.byteOffset, n) } const b = Buffer.alloc(n * 24), k = fs.readSync(fd, b, 0, b.length, a * 24) / 24 | 0, x = new Float32Array(b.buffer, b.byteOffset, n * 6), y = new Float32Array(n); for (let i = 0; i < k; i++) { const q = i * 6; y[i] = (x[q] + x[q + 1] + x[q + 2] + x[q + 3] + x[q + 4] + x[q + 5]) / 6 } return y }
+  const rest = async () => { if (o.quiet) await calm(signal); if (signal?.aborted) throw new Error('Annulé') }
   try {
-    while (pos < N) {
-      if (signal?.aborted) throw new Error('Annulé'); let n = Math.min(28 * SR, N - pos); const x = read(pos, n)
-      if (n === 28 * SR) { let best = n, be = Infinity; for (let i = 20 * SR; i < n - 2400; i += 960) { let e = 0; for (let k = 0; k < 4800; k += 4) e += Math.abs(x[(i + k) * 2]) + Math.abs(x[(i + k) * 2 + 1]); if (e < be) { be = e; best = i + 2400 } } n = best }
-      const m = Math.floor(n / 3), a = new Float32Array(m); let e = 0; for (let i = 0; i < m; i++) { const k = i * 6; a[i] = (x[k] + x[k + 1] + x[k + 2] + x[k + 3] + x[k + 4] + x[k + 5]) / 6; e += a[i] * a[i] }
-      const voice = Math.sqrt(e / m) > 0.0012 ? await speech(a).catch(() => null) : null // modèle injoignable : on transcrit sans ce filtre
-      if (Math.sqrt(e / m) > 0.0012 && (!voice || voice.reduce((q, v) => q + (v > 0.5 ? 1 : 0), 0) >= 6)) {
-        if (!language && ear.due) ear.hear(await tongue(t, a).catch(() => new Map())); ear.tick(); const lang = language ?? ear.now; spoken.set(lang, (spoken.get(lang) ?? 0) + n); const r = await t(a, { language: lang || undefined, task: 'transcribe', return_timestamps: 'word' }), ws: Word[] = (r.chunks ?? []).filter((c: any) => c.text.trim() && c.timestamp[0] != null).map((c: any) => ({ w: c.text as string, t: +(pos / SR + c.timestamp[0]).toFixed(3), d: +Math.max(0.04, (c.timestamp[1] ?? c.timestamp[0] + 0.2) - c.timestamp[0]).toFixed(3) }))
-        fit(ws, (pos + n) / SR)
-        for (let i = 1; i < ws.length; i++) if (!/^\s/.test(ws[i].w)) { const a = ws[i - 1], b = ws.splice(i--, 1)[0]; a.w += b.w; a.d = +(b.t + b.d - a.t).toFixed(3) } // « j » + « 'aime » : un seul mot
-        if (!junk.test(String(r.text ?? ''))) { let cur: Word[] = []; const flush = () => { if (cur.length && !junk.test(cur.map(w => w.w).join('')) && voiced(cur, voice, pos / SR)) segs.push({ t: cur[0].t, d: +(cur[cur.length - 1].t + cur[cur.length - 1].d - cur[0].t).toFixed(3), text: cur.map(w => w.w).join('').trim(), words: cur }); cur = [] }; for (const w of unloop(ws)) { if (cur.length && w.t - (cur[cur.length - 1].t + cur[cur.length - 1].d) > 1) flush(); cur.push(w); if (/[.!?…]$/.test(w.w.trim())) flush() } flush() }
-      }
-      pos += n; onP(0.3 + 0.7 * pos / N, `Transcription ${Math.round(pos / N * 100)} %`)
+    let voice: Float32Array | null = new Float32Array(Math.ceil(N / 512)); const loud = new Float32Array(Math.ceil(N / 512)), W = 512 * 1875 /* une minute */
+    for (let p = 0; p < N; p += W) { await rest(); const x = read(p, Math.min(W, N - p)); for (let i = 0; i * 512 < x.length; i++) { let e = 0, k = i * 512; const end = Math.min(x.length, k + 512); for (; k < end; k++) e += x[k] * x[k]; loud[p / 512 + i] = Math.sqrt(e / 512) } if (voice) { let e = 0; for (const v of x) e += v * v; if (Math.sqrt(e / x.length) > 0.0004) try { voice.set(await speech(x), p / 512) } catch { voice = null /* modèle injoignable : on transcrit tout ce qui sonne */ } } onP(0.1 * Math.min(1, (p + W) / N), 'Repérage de la parole') }
+    const parts = pack(cut(regions(voice ?? loud, voice ? {} : { on: 0.0024, off: 0.0012 }, N / SR), voice ?? loud)); if (!parts.length) return { language: language || 'auto', model: size, segments: [] }
+    const t = await load(size, (f, m) => onP(0.1 + f * 0.2, m)); reuse(t); const total = parts.reduce((s, p) => s + p.length, 0); let done = 0
+    for (const part of parts) {
+      await rest(); const a = new Float32Array(Math.round(part.length * SR)); for (const x of part.of) a.set(read(Math.round(x.from * SR), Math.min(Math.round((x.to - x.from) * SR), a.length - Math.round(x.at * SR))), Math.round(x.at * SR))
+      if (!language && ear.due) ear.hear(await tongue(t, a).catch(() => new Map())); ear.tick(); const lang = language ?? ear.now; spoken.set(lang, (spoken.get(lang) ?? 0) + part.length); const r = await t(a, { language: lang || undefined, task: 'transcribe', return_timestamps: 'word' }), ws: Word[] = (r.chunks ?? []).filter((c: any) => c.text.trim() && c.timestamp[0] != null).map((c: any) => ({ w: c.text as string, t: c.timestamp[0], d: Math.max(0.04, (c.timestamp[1] ?? c.timestamp[0] + 0.2) - c.timestamp[0]) }))
+      fit(ws, part.length); for (let i = 1; i < ws.length; i++) if (!/^\s/.test(ws[i].w)) { const x = ws[i - 1], y = ws.splice(i--, 1)[0]; x.w += y.w; x.d = +(y.t + y.d - x.t).toFixed(3) } // « j » + « 'aime » : un seul mot
+      if (!junk.test(String(r.text ?? ''))) { let cur: Word[] = []; const flush = () => { if (cur.length && !junk.test(cur.map(w => w.w).join('')) && voiced(cur, voice, 0)) segs.push({ t: cur[0].t, d: +(cur[cur.length - 1].t + cur[cur.length - 1].d - cur[0].t).toFixed(3), text: cur.map(w => w.w).join('').trim(), words: cur }); cur = [] }; for (const w of placed(unloop(ws), part)) { if (cur.length && w.t - (cur[cur.length - 1].t + cur[cur.length - 1].d) > 1) flush(); cur.push(w); if (/[.!?…]$/.test(w.w.trim())) flush() } flush() }
+      done += part.length; onP(0.3 + 0.7 * done / total, `Transcription ${Math.round(done / total * 100)} %`)
     }
   } finally { fs.closeSync(fd) }
   return { language: [...spoken].sort((x, y) => y[1] - x[1])[0]?.[0] || language || 'auto', model: size, segments: segs }

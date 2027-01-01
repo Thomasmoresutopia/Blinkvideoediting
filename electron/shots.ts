@@ -4,11 +4,13 @@ import * as ort from 'onnxruntime-node'
 import path from 'node:path'
 import type { Card } from '../src/core/cards'
 import { cardsOf, motion, type Face, type Tick } from '../src/core/shots'
-import type { Media } from '../src/core/types'
+import type { Media, MediaAnalysis } from '../src/core/types'
 import { normal } from '../src/core/vectors'
 import * as E from './embed'
-import { cached, once, pcm, run } from './ffmpeg'
-import { ensure, session } from './vision'
+import type { Readable } from 'node:stream'
+import { labelsOf, LABELS, together } from '../src/core/labels'
+import { cached, calm, decoding, levels, once, probe, run, SCENES, scenesOf, voiceTrack } from './ffmpeg'
+import { aside, ensure, session } from './vision'
 
 type P = (f: number, m?: string) => void
 const FPS = 5, W = 160, H = 90, FACE = 640
@@ -17,16 +19,40 @@ async function frames(args: string[], size: number, each: (b: Buffer, i: number)
   let buf: Buffer = Buffer.alloc(0), n = 0, chain: Promise<void> = Promise.resolve(), err: any; await run([...args, '-f', 'rawvideo', '-'], { signal, nice: 10, onStdout: b => { buf = buf.length ? Buffer.concat([buf, b]) : b; while (buf.length >= size) { const f = Buffer.from(buf.subarray(0, size)), i = n++; buf = buf.subarray(size); chain = chain.then(() => { if (!err) return each(f, i) }).catch(e => { err = e }) } } }); await chain; if (err) throw err; return n
 }
 const src = (m: Media) => m.proxy && !m.hasAlpha ? m.proxy : m.path
-async function ticks(m: Media, p: P, signal?: AbortSignal): Promise<Tick[]> {
-  const out: Tick[] = []; let last: Float32Array | undefined, total = Math.max(1, m.duration * FPS)
-  await frames(['-i', src(m), '-an', '-sn', '-vf', `fps=${FPS},scale=${W}:${H}:flags=area,format=rgb24`], W * H * 3, (b, i) => {
+/** Images brutes d'une sortie de FFmpeg, une par une. Quand le calcul prend du retard la lecture attend : une heure de rush ne s'entasse pas en mémoire. */
+function feed(st: Readable, size: number, each: (b: Buffer, i: number) => void | Promise<void>, ahead = 8): Promise<number> {
+  return new Promise((ok, no) => {
+    let cur = Buffer.allocUnsafe(size), at = 0, n = 0, busy = false, over = false; const q: Buffer[] = []
+    const turn = async () => { if (busy) return; busy = true; try { while (q.length) { const b = q.shift()!; await each(b, n++); if (q.length < ahead / 2 && st.isPaused()) st.resume() } if (over) ok(n) } catch (e) { q.length = 0; st.resume(); st.removeAllListeners('data'); st.on('data', () => {}); no(e) } finally { busy = false } }
+    st.on('data', (d: Buffer) => { for (let o = 0; o < d.length;) { const k = d.copy(cur, at, o); o += k; at += k; if (at === size) { q.push(cur); cur = Buffer.allocUnsafe(size); at = 0 } } if (q.length >= ahead) st.pause(); void turn() })
+    st.on('end', () => { over = true; void turn() }); st.on('error', no)
+  })
+}
+/** Une chose à tirer des images d'un rush. `start` repart de zéro, pour qu'une seconde tentative ne garde rien de la première. */
+interface Out { vf: string; size?: number; start?: () => (b: Buffer, i: number) => void | Promise<void>; /** Fichier écrit par FFmpeg. */ file?: string[]; /** Lit le journal. */ log?: (e: string) => void }
+/** Décode le rush une seule fois pour toutes ces sorties : le décodage coûte bien plus que les mesures. */
+async function sweep(file: string, outs: Out[], pre: string[], signal?: AbortSignal, nice = 10) {
+  const n = outs.length, waits: Promise<number>[] = [], pipes = outs.filter(o => o.size), args = [...pre, '-i', file, '-an', '-sn', '-filter_complex', `[0:v:0]${n > 1 ? `split=${n}${outs.map((_, i) => `[i${i}]`).join('')};` : ''}${outs.map((o, i) => `${n > 1 ? `[i${i}]` : ''}${o.vf}[o${i}]`).join(';')}`]
+  outs.forEach((o, i) => args.push('-map', `[o${i}]`, ...(o.size ? ['-f', 'rawvideo', `pipe:${3 + pipes.indexOf(o)}`] : o.file ?? ['-f', 'null', '-'])))
+  const stop = new AbortController(), off = () => stop.abort(); signal?.addEventListener('abort', off, { once: true }); if (signal?.aborted) off()
+  try { const go = run(['-y', ...args], { signal: stop.signal, nice, pipes: pipes.map(o => st => { const w = feed(st, o.size!, o.start!()); w.catch(off); waits.push(w) }) }), done = Promise.all([go, ...waits]); const [log] = await done.catch(async e => { off(); await go.catch(() => {}); throw e }); for (const o of outs) o.log?.(log as string) } finally { signal?.removeEventListener('abort', off) }
+}
+/** Une seule lecture, sur la puce vidéo si elle sait faire ; sinon sur le processeur ; sinon une lecture par sortie, pour un FFmpeg ou un système qui refuserait les sorties multiples. */
+async function sweepAll(m: Media, outs: Out[], signal?: AbortSignal, nice?: number) {
+  const f = src(m), v = (await probe(f)).video, dec = v ? decoding(v.codec, v.pix, v.width, v.height) : []
+  for (const pre of dec.length ? [dec, []] : [[]]) try { return await sweep(f, outs, pre, signal, nice) } catch (e) { if (signal?.aborted) throw new Error('Annulé'); if (!pre.length && outs.length < 2) throw e }
+  for (const o of outs) await sweep(f, [o], [], signal, nice)
+}
+/** Mesures de mouvement, de lumière et de netteté, cinq fois par seconde. */
+const tickOut = (m: Media, out: Tick[], p: P): Out => ({ vf: `fps=${FPS},scale=${W}:${H}:flags=area,format=rgb24`, size: W * H * 3, start: () => {
+  out.length = 0; let last: Float32Array | undefined; const total = Math.max(1, m.duration * FPS)
+  return (b, i) => {
     const g = new Float32Array(W * H); let l = 0, clip = 0, r = 0, bl = 0; for (let k = 0, q = 0; k < g.length; k++, q += 3) { const y = 0.2126 * b[q] + 0.7152 * b[q + 1] + 0.0722 * b[q + 2]; g[k] = y; l += y; r += b[q]; bl += b[q + 2]; if (y > 250 || y < 4) clip++ }
     // Netteté : force des détails fins, rapportée au contraste, pour ne pas prendre un ciel pour un flou.
     let lap = 0, vr = 0; const mean = l / g.length; for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const o = y * W + x; lap += Math.abs(4 * g[o] - g[o - 1] - g[o + 1] - g[o - W] - g[o + W]); vr += (g[o] - mean) ** 2 }
     let diff = 0; if (last) for (let k = 0; k < g.length; k++) diff += Math.abs(g[k] - last[k]); const d = last ? motion(last, g, W, H) : { dx: 0, dy: 0, zoom: 0, roll: 0, fit: 1 }
-    out.push({ t: i / FPS, luma: mean / 255, clip: clip / g.length, warm: (r - bl) / g.length / 255, sharp: Math.min(1, lap / g.length / (4 + Math.sqrt(vr / g.length))), diff: diff / g.length / 255, dx: d.dx * FPS, dy: d.dy * FPS, zoom: d.zoom * FPS, roll: d.roll * FPS, fit: d.fit }); last = g; p(Math.min(1, i / total), 'Lecture des plans')
-  }, signal); return out
-}
+    out.push({ t: i / FPS, luma: mean / 255, clip: clip / g.length, warm: (r - bl) / g.length / 255, sharp: Math.min(1, lap / g.length / (4 + Math.sqrt(vr / g.length))), diff: diff / g.length / 255, dx: d.dx * FPS, dy: d.dy * FPS, zoom: d.zoom * FPS, roll: d.roll * FPS, fit: d.fit }); last = g; p(Math.min(0.99, i / total), 'Lecture des plans')
+  } } })
 /** YuNet : visages et cinq points chacun, sur une image carrée de 640 pixels. */
 export async function detect(s: ort.InferenceSession, rgb: Buffer | Uint8Array, w: number, h: number): Promise<Omit<Face, 't'>[]> {
   const x = new Float32Array(3 * FACE * FACE), N = FACE * FACE; for (let y = 0; y < h; y++) for (let k = 0; k < w; k++) { const o = (y * w + k) * 3, d = y * FACE + k; x[d] = rgb[o + 2]; x[N + d] = rgb[o + 1]; x[2 * N + d] = rgb[o] }
@@ -37,25 +63,51 @@ export async function detect(s: ort.InferenceSession, rgb: Buffer | Uint8Array, 
       l.push({ x: (cx - fw / 2) / w, y: (cy - fh / 2) / h, w: fw / w, h: fh / h, score, yaw: Math.max(-1.5, Math.min(1.5, (no[0] - (e1[0] + e2[0]) / 2) / Math.max(fw * 0.22, Math.abs(e2[0] - e1[0])))) }) } }
   l.sort((a, b) => b.score - a.score); const keep: typeof l = []; for (const f of l) if (!keep.some(k => { const ix = Math.max(0, Math.min(f.x + f.w, k.x + k.w) - Math.max(f.x, k.x)), iy = Math.max(0, Math.min(f.y + f.h, k.y + k.h) - Math.max(f.y, k.y)), i = ix * iy; return i / (f.w * f.h + k.w * k.h - i) > 0.3 })) keep.push(f); return keep
 }
-async function faces(m: Media, p: P, signal?: AbortSignal): Promise<Face[]> {
-  const dir = await ensure('faces', p, signal), s = await session(path.join(dir, 'model.onnx')), a = m.width / m.height, w = a >= 1 ? FACE : Math.round(FACE * a / 2) * 2, h = a >= 1 ? Math.round(FACE / a / 2) * 2 : FACE, every = m.duration > 1800 ? 2 : 1, out: Face[] = []
-  await frames(['-i', src(m), '-an', '-sn', '-vf', `fps=1/${every}:start_time=0:round=down,scale=${w}:${h},format=rgb24`], w * h * 3, async (b, i) => { for (const f of await detect(s, b, w, h)) out.push({ t: i * every + every / 2, ...f }); p(Math.min(1, i * every / m.duration), 'Recherche des visages') }, signal); return out
+const pace = (m: Media) => m.duration > 1800 ? 2 : 1
+const faceOut = (m: Media, s: ort.InferenceSession, out: Face[]): Out => {
+  const a = m.width / m.height, w = a >= 1 ? FACE : Math.round(FACE * a / 2) * 2, h = a >= 1 ? Math.round(FACE / a / 2) * 2 : FACE, every = pace(m)
+  return { vf: `fps=1/${every}:start_time=0:round=down,scale=${w}:${h},format=rgb24`, size: w * h * 3, start: () => { out.length = 0; return async (b, i) => { for (const f of await detect(s, b, w, h)) out.push({ t: i * every + every / 2, ...f }) } } }
 }
-export interface Seen { cards: Card[]; vectors?: string }
+/** Petites images gardées en cache, une par seconde : le contenu se lira sans rouvrir le rush. */
+const smallOut = (m: Media, file: string): Out => ({ vf: `select='isnan(prev_selected_t)+gte(t-prev_selected_t\\,${pace(m) - 0.02})',scale=${E.SIZE}:${E.SIZE}:flags=bicubic,format=yuvj444p`, file: ['-fps_mode', 'passthrough', '-c:v', 'mjpeg', '-q:v', '2', '-f', 'matroska', file] })
+const small = (m: Media) => cached(m.path, 'images1', '.mkv')
+export interface Seen { cards: Card[]; vectors?: string; analysis?: MediaAnalysis }
 /** Vecteurs d'image : un par fiche courte, un toutes les cinq secondes dans une longue. Gardés dans un fichier à côté des copies de travail. */
-async function vectors(m: Media, cards: Card[], p: P, signal?: AbortSignal): Promise<string> {
-  return once(cached(m.path, 'vecteurs1-' + E.VERSION.image, '.bin'), async tmp => {
-    const at = m.kind === 'image' ? [0] : cards.flatMap(c => { const n = Math.max(1, Math.round((c.to - c.from) / 5)); return Array.from({ length: n }, (_, i) => c.from + (c.to - c.from) * (i + 0.5) / n) }), S = E.SIZE, vs: Float32Array[] = []
-    for (let i = 0; i < at.length; i += 8) { const part = at.slice(i, i + 8), px = new Uint8Array(part.length * S * S * 3); await Promise.all(part.map((t, k) => frames([...(m.kind === 'image' ? [] : ['-ss', t.toFixed(3)]), '-i', src(m), '-an', '-frames:v', '1', '-vf', `scale=${S}:${S}:flags=bicubic,format=rgb24`], S * S * 3, b => { px.set(b, k * S * S * 3) }, signal))); vs.push(...await E.images(px)); p(i / at.length, 'Lecture du contenu des images') }
+async function vectors(m: Media, cards: Card[], p: P, signal?: AbortSignal, nice = 10): Promise<string> {
+  return once(cached(m.path, 'vecteurs2-' + E.VERSION.image, '.bin'), async tmp => {
+    const S = E.SIZE, N = S * S * 3, spans = cards.flatMap(c => { const n = m.kind === 'image' ? 1 : Math.max(1, Math.round((c.to - c.from) / 5)); return Array.from({ length: n }, (_, i) => ({ c, t: m.kind === 'image' ? 0 : c.from + (c.to - c.from) * (i + 0.5) / n })) }), at = spans.map(x => x.t), px: (Uint8Array | undefined)[] = at.map(() => undefined)
+    // Les petites images de la première lecture suffisent presque toujours ; un plan plus court que leur écart se cherche dans le rush.
+    if (m.kind !== 'image' && await fs.stat(small(m)).catch(() => null)) try {
+      const times = [...(await run(['-i', small(m), '-an', '-vf', 'showinfo=checksum=0', '-c', 'rawvideo', '-f', 'null', '-'], { signal, nice })).matchAll(/ pts_time:\s*([\d.]+)/g)].map(x => +x[1]), want = new Map<number, number[]>()
+      spans.forEach(({ c, t }, i) => { let b = -1; times.forEach((x, k) => { if (x >= c.from + 0.04 && x <= c.to - 0.04 && Math.abs(x - t) <= pace(m) && (b < 0 || Math.abs(x - t) < Math.abs(times[b] - t))) b = k }); if (b >= 0) { at[i] = times[b]; want.set(b, [...(want.get(b) ?? []), i]) } })
+      if (want.size) await frames(['-i', small(m), '-an', '-vf', 'format=rgb24', '-fps_mode', 'passthrough'], N, (b, k) => { for (const i of want.get(k) ?? []) px[i] = b }, signal)
+    } catch (e) { if (signal?.aborted) throw e }
+    const vs: Float32Array[] = []
+    for (let i = 0; i < at.length; i += 8) {
+      if (nice >= 12) await calm(signal); if (signal?.aborted) throw new Error('Annulé'); const part = at.slice(i, i + 8), all = new Uint8Array(part.length * N)
+      await Promise.all(part.map(async (t, k) => { const got = px[i + k]; if (got) { all.set(got, k * N); px[i + k] = undefined } else await frames([...(m.kind === 'image' ? [] : ['-ss', t.toFixed(3)]), '-i', src(m), '-an', '-frames:v', '1', '-vf', `scale=${S}:${S}:flags=bicubic,format=rgb24`], N, b => { all.set(b, k * N) }, signal) })); vs.push(...await E.images(all)); p(i / at.length, 'Lecture du contenu des images')
+    }
     const d = vs[0]?.length ?? 0, head = new Uint32Array([at.length, d]), o = Buffer.concat([Buffer.from(head.buffer), Buffer.from(new Float32Array(at).buffer), ...vs.map(v => Buffer.from(v.buffer, v.byteOffset, v.byteLength))]); await fs.writeFile(tmp, o)
   })
 }
 export async function readVectors(file: string) { const b = await fs.readFile(file), a = b.buffer.slice(b.byteOffset, b.byteOffset + b.length), [n, d] = new Uint32Array(a, 0, 2); return { at: new Float32Array(a, 8, n), v: Array.from({ length: n }, (_, i) => new Float32Array(a, 8 + n * 4 + i * d * 4, d)) } }
-export async function see(m: Media, cuts: number[], o: { vectors?: boolean; models: string }, p: P, signal?: AbortSignal): Promise<Seen> {
-  E.setDir(o.models + '/recherche'); let cards: Card[]
-  if (m.kind === 'image') cards = [{ from: 0, to: 0, v: 1 }]
-  else { const f = await once(cached(m.path, 'fiches1', '.json'), async tmp => { const t = await ticks(m, (x, l) => p(x * 0.6, l), signal), q = await faces(m, (x, l) => p(0.6 + x * 0.4, l), signal); await fs.writeFile(tmp, JSON.stringify(cardsOf(t, q, cuts, m.duration, FPS))) }); cards = JSON.parse(await fs.readFile(f, 'utf8')) }
-  return { cards, vectors: o.vectors ? await vectors(m, cards, p, signal) : undefined }
+/** Ce que montrent les images, parmi les mots de tournage connus. */
+async function labelled(cards: Card[], file: string): Promise<Card[]> {
+  const T = await E.phrases(LABELS.map(l => l.say)), { at, v } = await readVectors(file), found = v.map(x => labelsOf(T.map(t => { let s = 0; for (let i = 0; i < x.length; i++) s += x[i] * t[i]; return s })))
+  return cards.map(c => { const l = together(found.filter((_, i) => c.from === c.to || at[i] >= c.from - 0.05 && at[i] <= c.to + 0.05)); return { ...c, seen: l } })
+}
+/** Lit un rush : une seule lecture donne les changements de plan, les mouvements, la lumière, les visages et les petites images ; le son se mesure en même temps. Sans `cuts`, les coupes trouvées sont rendues dans `analysis`. */
+export async function see(m: Media, cuts: number[] | undefined, o: { vectors?: boolean; models: string; /** Lecture de fond : elle s'efface devant la lecture du film et l'export. */ quiet?: boolean }, p: P, signal?: AbortSignal): Promise<Seen> {
+  E.setDir(o.models + '/recherche'); if (m.kind === 'image') { const cards: Card[] = [{ from: 0, to: 0, v: 1 }]; if (!o.vectors) return { cards }; const f = await vectors(m, cards, p, signal, o.quiet ? 12 : 10); return { cards: await labelled(cards, f), vectors: f } }
+  const nice = o.quiet ? 12 : 10, sound = cached(m.path, 'analysis2', '.json'), json = async (f: string) => JSON.parse(await fs.readFile(f, 'utf8'))
+  const file = await once(cached(m.path, 'fiches1', '.json'), async tmp => {
+    const known: MediaAnalysis | undefined = cuts ? { scenes: cuts } : await json(sound).catch(() => undefined), dir = await ensure('faces', p, signal), s = await aside(path.join(dir, 'model.onnx')), ticks: Tick[] = [], found: Face[] = [], a: MediaAnalysis = {}, pics = small(m), part = pics.replace('.mkv', `.${process.pid}.part.mkv`), keep = !await fs.stat(pics).catch(() => null)
+    try {
+      await Promise.all([sweepAll(m, [tickOut(m, ticks, (x, l) => p(x * 0.98, l)), faceOut(m, s, found), ...(known?.scenes ? [] : [{ vf: SCENES, log: (e: string) => { a.scenes = scenesOf(e) } }]), ...(keep ? [smallOut(m, part)] : [])], signal, nice), !known && m.hasAudio && levels(m, signal, nice).then(x => { Object.assign(a, x) })])
+      if (keep) await fs.rename(part, pics).catch(() => {}); if (!known) await once(sound, t => fs.writeFile(t, JSON.stringify(a))); await fs.writeFile(tmp, JSON.stringify(cardsOf(ticks, found, known?.scenes ?? a.scenes ?? [], m.duration, FPS)))
+    } finally { await fs.rm(part, { force: true }) }
+  })
+  const cards: Card[] = await json(file), analysis = await json(sound).catch(() => undefined); if (!o.vectors) return { cards, analysis }; const f = await vectors(m, cards, p, signal, nice); return { cards: await labelled(cards, f), analysis, vectors: f }
 }
 /** Cherche dans les vecteurs de plusieurs rushes : par une phrase, ou par ressemblance avec une image. */
 export async function rank(a: { files: { media: string; file: string }[]; text?: string; like?: { file: string; t: number }; pairs?: [string, string][]; models: string }) {
@@ -81,7 +133,7 @@ export function fbank(x: Float32Array): { d: Float32Array; n: number } {
 export interface Voice { id: string; seconds: number; /** Empreinte, pour reconnaître la même personne dans un autre rush. */ print: number[]; turns: { t: number; d: number }[] }
 /** Regroupe les passages parlés par voix. `speech` : passages de parole en secondes. */
 export async function voices(m: Media, speech: { t: number; d: number }[], p: P, signal?: AbortSignal): Promise<Voice[]> {
-  const dir = await ensure('speakers', p, signal), s = await session(path.join(dir, 'model.onnx')), raw = await fs.readFile(m.pcm ?? await pcm(m.path)), st = new Float32Array(raw.buffer, raw.byteOffset, raw.length >> 2), n = st.length >> 1, mono = new Float32Array(Math.floor(n / 3)); for (let i = 1; i < mono.length - 1; i++) { let v = 0; for (let k = -2; k <= 2; k++) { const o = i * 3 + k; v += (st[o * 2] + st[o * 2 + 1]) * (3 - Math.abs(k)) } mono[i] = v / 18 }
+  const dir = await ensure('speakers', p, signal), s = await session(path.join(dir, 'model.onnx')), raw = await fs.readFile(m.pcm ?? await voiceTrack(m.path, signal)), st = new Float32Array(raw.buffer, raw.byteOffset, raw.length >> 2), n = st.length >> 1, mono = m.pcm ? new Float32Array(Math.floor(n / 3)) : st; if (m.pcm) for (let i = 1; i < mono.length - 1; i++) { let v = 0; for (let k = -2; k <= 2; k++) { const o = i * 3 + k; v += (st[o * 2] + st[o * 2 + 1]) * (3 - Math.abs(k)) } mono[i] = v / 18 }
   // Fenêtres de deux secondes ; les passages voisins de moins d'une demi-seconde se rejoignent.
   const spans: { t: number; d: number }[] = []; for (const x of [...speech].sort((a, b) => a.t - b.t)) { const l = spans[spans.length - 1]; if (l && x.t - l.t - l.d < 0.35) l.d = Math.max(l.d, x.t + x.d - l.t); else spans.push({ ...x }) }
   const win: { t: number; d: number; v: Float32Array }[] = [], jobs = spans.flatMap(x => x.d < 0.7 ? [] : x.d <= 2.4 ? [x] : Array.from({ length: Math.ceil((x.d - 2) / 1) + 1 }, (_, i) => ({ t: Math.min(x.t + i, x.t + x.d - 2), d: 2 }))); if (!jobs.length) return []
