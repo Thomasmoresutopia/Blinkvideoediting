@@ -264,7 +264,7 @@ export interface Timeline {
   groups?: GradeGroup[]
 }
 
-export interface Matte { id: string; media: string; label: string; kind: 'object' | 'depth' | 'relief'; path: string; from: number; to: number; fps: number; width: number; height: number; /** Passe de relief : trois tuiles empilées, et ce qu'il faut pour les lire. */ relief?: Relief }
+export interface Matte { id: string; media: string; label: string; kind: 'object' | 'depth' | 'relief'; /** Détourage dont celui-ci affine les bords. */ of?: string; path: string; from: number; to: number; fps: number; width: number; height: number; /** Passe de relief : trois tuiles empilées, et ce qu'il faut pour les lire. */ relief?: Relief }
 export interface Tracker { id: string; media: string; label: string; from: number; fps: number; /** Homographies 3×3 (coordonnées normalisées) de l'image de référence vers chaque image. */ m: number[][]; ref: number; quality: number }
 export interface CustomShader { id: string; label: string; kind: 'effect' | 'generator' | 'transition'; glsl: string; params: ParamDef[]; doc?: string }
 export interface ParamDef { id: string; label: string; type: 'float' | 'color' | 'bool' | 'enum' | 'point' | 'vec' | 'angle' | 'text' | 'media' | 'matte' | 'tracker' | 'model' | 'solve'; min?: number; max?: number; def: any; opts?: string[]; unit?: string }

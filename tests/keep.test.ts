@@ -25,6 +25,10 @@ it('la lumière d’une IA passe, pas ses détails inventés', () => {
   const s = photo(), g = s.map((v, i) => v * (0.5 + 0.8 * (Math.floor(i / 3) % W) / W) + 0.05 * (rnd(i * 3 + 1) - 0.5)), { gain, lift } = lightOf(s, g, W, H, 10), at = (x: number, y: number) => { const i = (y * W + x) * 3; return (gain[i] * s[i] + lift[i]) / s[i] }
   expect(at(12, 32)).toBeCloseTo(0.6, 1); expect(at(84, 32)).toBeCloseTo(1.2, 1)
 })
+it('un décor devenu clair ne déteint pas sur le bord du sujet', () => {
+  const s = photo(), on = new Float32Array(W * H).map((_, i) => i % W < 48 ? 1 : 0), g = s.map((v, i) => Math.floor(i / 3) % W < 48 ? v * 0.8 : 0.95), edge = (l: ReturnType<typeof lightOf>) => { const i = (32 * W + 46) * 3; return Math.abs(l.gain[i] * s[i] + l.lift[i] - s[i] * 0.8) }
+  expect(edge(lightOf(s, g, W, H, 5, 8e-4, on))).toBeLessThan(0.015); expect(edge(lightOf(s, g, W, H, 5))).toBeGreaterThan(0.05)
+})
 it('le grain se mesure et se refait à la même force', () => { const t = grainTile(128, 0.3); let m = 0, v = 0; for (const x of t) m += x; m /= t.length; for (const x of t) v += (x - m) ** 2; expect(Math.sqrt(v / t.length)).toBeCloseTo(1, 1); const q = grain(t.map(x => 0.4 + 0.02 * x), 128, 128); expect(q.sigma).toBeGreaterThan(0.01); expect(q.sigma).toBeLessThan(0.03) })
 it('le verdict suit les mesures et classe les essais', () => {
   expect(judge(R, true).verdict).toBe('bon'); expect(judge({ ...R, match: 0.2 }, true).verdict).toBe('à refaire'); expect(judge({ ...R, match: 0.2 }, true).notes.length).toBeGreaterThan(0)

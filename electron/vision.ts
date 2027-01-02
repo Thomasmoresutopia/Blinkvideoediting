@@ -17,6 +17,7 @@ export const MODELS: Record<string, { label: string; files: Record<string, strin
   sam2: { label: 'Segmentation vidéo (SAM 2.1)', mb: 165, licence: 'Apache-2.0', files: Object.fromEntries(['vision_encoder', 'mask_decoder', 'memory_attention', 'memory_encoder'].map(f => [f + '.onnx', `jax-image-tools/sam21-tiny-video-onnx/resolve/3cb090d9d0b4c897281fdcac7765c0f3a888c49f/${f}.onnx`])) },
   depth: { label: 'Profondeur (Depth Anything V2)', mb: 99, licence: 'Apache-2.0', files: { 'model.onnx': 'onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx' } },
   relief: { label: 'Relief des surfaces (Metric3D v2)', mb: 151, licence: 'BSD-2-Clause', files: { 'model.onnx': 'onnx-community/metric3d-vit-small/resolve/ee63b95d92d2f629b3e019e88f57eea7c1e97d4b/onnx/model.onnx' } },
+  vitmatte: { label: 'Bords fins du détourage (ViTMatte)', mb: 104, licence: 'Apache-2.0', files: { 'model.onnx': 'Xenova/vitmatte-small-composition-1k/resolve/6bc1297f6140f055a227b6d2cfe8c093281f35d2/onnx/model.onnx' } },
   lama: { label: 'Reconstruction de décor (LaMa)', mb: 208, licence: 'Apache-2.0', files: { 'model.onnx': 'Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444/lama_fp32.onnx' } },
   rife: { label: 'Images intermédiaires (RIFE 4.25)', mb: 23, licence: 'MIT', files: { 'model.onnx': 't9749/rife-4.25-lite-onnx/resolve/8d1488a82e19fd2f2ca5b3ee1d1bfacd6787b9df/rife_v425lite.onnx' } },
   faces: { label: 'Repérage des visages (YuNet)', mb: 1, licence: 'MIT', files: { 'model.onnx': 'opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar.onnx' } },
@@ -132,6 +133,33 @@ export async function segment(m: Media, r: Range, clicks: Click[], out: string, 
   const g = mediaReader(m, pix, { w, h, fmt: 'gray' }), wr = new Writer(out, w, h, m.fps, 'gray', MATTE)
   try { for (let i = a; i < b; i++) { const y = (await g.frame(i))!, M = Float32Array.from(masks.get(i)!, v => v / 255), I = Float32Array.from(y, v => v / 255), q = guided(M, I, w, h, Math.max(2, Math.round(w / 256))); const o = new Uint8Array(w * h); for (let j = 0; j < o.length; j++) { const e = M[j] > 0.03 && M[j] < 0.97 ? q[j] : M[j]; o[j] = Math.min(255, Math.max(0, (e - 0.05) / 0.9 * 255)) } await wr.write(o); onP(0.9 + 0.1 * (i - a) / tot) } await wr.end() } catch (e) { wr.abort(); throw e } finally { g.close() }
   return { from: a / m.fps, to: b / m.fps, fps: m.fps, width: w, height: h, coverage: +(area / tot).toFixed(4), visible: +(seen / tot).toFixed(3) }
+}
+
+// ——— Bords fins : ce que le détourage laisse dans le doute est relu, pixel par pixel (ViTMatte)
+/** `reach` : largeur du bord relu, 1 pour des contours nets, 2 et plus pour des cheveux libres. */
+export async function refine(m: Media, r: Range, matte: { path: string; from: number; to: number; fps: number }, reach: number, out: string, onP: P, signal?: AbortSignal) {
+  const dir = await ensure('vitmatte', (f, s) => onP(f * 0.2, s), signal), net = await session(path.join(dir, 'model.onnx')), k = Math.min(1, 1920 / Math.max(m.width, m.height)), w = even(m.width * k), h = even(m.height * k), N = w * h
+  const [a, b] = frames(m, { from: Math.max(r.from, matte.from), to: Math.min(r.to, matte.to) }), pix = (await probe(m.path)).video!.pix, rd = mediaReader(m, pix, { w, h, fmt: 'rgb24' }), mr = mediaReader({ path: matte.path, fps: matte.fps, kind: 'video', width: w, height: h, colorTags: { matrix: 'bt709', range: 'tv' } }, 'yuv420p', { w, h, fmt: 'gray' }), wr = new Writer(out, w, h, m.fps, 'gray', MATTE)
+  const L = Math.max(w, h), inner = Math.max(2, Math.round(L * 0.005 * reach)), outer = Math.max(3, Math.round(L * 0.008 * reach)); let old: Uint8Array | undefined, was: Float32Array | undefined, doubt = 0, sum = 0, vague = 0, held = 0
+  try {
+    for (let i = a; i < b; i++) {
+      if (signal?.aborted) throw new Error('Annulé'); const img = Uint8Array.from((await rd.frame(i))!), M = (await mr.frame(Math.max(0, Math.round((i / m.fps - matte.from) * matte.fps))))!, hard = Float32Array.from(M, v => v > 127 ? 1 : 0); for (let p = 0; p < N; p++) { if (M[p] > 50 && M[p] < 205) vague++; if (hard[p]) held++ }
+      const near = boxf(hard, w, h, outer), deep = boxf(hard, w, h, inner), al = new Float32Array(N), unsure = new Uint8Array(N); let x0 = w, y0 = h, x1 = -1, y1 = -1
+      for (let p = 0; p < N; p++) { if (deep[p] > 0.9999) al[p] = 1; else if (near[p] > 1e-4) { unsure[p] = 1; doubt++; const x = p % w, y = (p - x) / w; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y } }
+      if (x1 >= 0) {
+        // Seule la fenêtre utile passe dans le modèle ; au-delà de 1 536 pixels elle est réduite, pour tenir en mémoire.
+        const pad = 48; x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(w - 1, x1 + pad); y1 = Math.min(h - 1, y1 + pad); const cw = x1 - x0 + 1, ch = y1 - y0 + 1, q = Math.max(1, Math.max(cw, ch) / 1536), iw = Math.ceil(cw / q / 32) * 32, ih = Math.ceil(ch / q / 32) * 32, n = iw * ih, d = new Float32Array(n * 4)
+        for (let y = 0; y < ih; y++) for (let x = 0; x < iw; x++) { const u = Math.min(w - 1.001, x0 + Math.min(cw - 1, (x + 0.5) * q - 0.5)), v = Math.min(h - 1.001, y0 + Math.min(ch - 1, (y + 0.5) * q - 0.5)), X = Math.max(0, u) | 0, Y = Math.max(0, v) | 0, f = Math.max(0, u) - X, g = Math.max(0, v) - Y, p = Y * w + X, o = y * iw + x; for (let c = 0; c < 3; c++) d[c * n + o] = (((img[p * 3 + c] * (1 - f) + img[p * 3 + 3 + c] * f) * (1 - g) + (img[(p + w) * 3 + c] * (1 - f) + img[(p + w) * 3 + 3 + c] * f) * g) / 255 - 0.5) / 0.5; d[3 * n + o] = unsure[p] ? 0.5 : al[p] }
+        const A = Object.values(await net.run({ pixel_values: F(d, [1, 4, ih, iw]) }))[0].data as Float32Array
+        for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const p = y * w + x; if (!unsure[p]) continue; const u = Math.min(iw - 1.001, Math.max(0, (x - x0 + 0.5) / q - 0.5)), v = Math.min(ih - 1.001, Math.max(0, (y - y0 + 0.5) / q - 0.5)), X = u | 0, Y = v | 0, f = u - X, g = v - Y, o = Y * iw + X; al[p] = Math.min(1, Math.max(0, (A[o] * (1 - f) + A[o + 1] * f) * (1 - g) + (A[o + iw] * (1 - f) + A[o + iw + 1] * f) * g)) }
+      }
+      // Là où l'image n'a pas bougé, le bord ne doit pas frémir.
+      if (old && was) { const mv = new Float32Array(N); for (let p = 0; p < N; p++) mv[p] = (Math.abs(img[p * 3] - old[p * 3]) + Math.abs(img[p * 3 + 1] - old[p * 3 + 1]) + Math.abs(img[p * 3 + 2] - old[p * 3 + 2])) / 765; const calm = boxf(mv, w, h, 3); for (let p = 0; p < N; p++) if (unsure[p]) al[p] += (was[p] - al[p]) * 0.55 * Math.exp(-((calm[p] / 0.02) ** 2)) }
+      old = img; was = al; const o = new Uint8Array(N); for (let p = 0; p < N; p++) { const v = Math.min(1, Math.max(0, (al[p] - 0.02) / 0.96)); o[p] = Math.round(v * 255); sum += v } await wr.write(o); onP(0.2 + 0.8 * (i - a + 1) / (b - a), `Bords fins ${i - a + 1}/${b - a} (${backend()})`)
+    }
+    await wr.end()
+  } catch (e) { wr.abort(); throw e } finally { rd.close(); mr.close() }
+  return { from: a / m.fps, to: b / m.fps, fps: m.fps, width: w, height: h, coverage: +(sum / N / (b - a)).toFixed(4), edge: +(doubt / N / (b - a)).toFixed(4), /** Part du sujet que le détourage de départ n'a pas su trancher. */ unsure: +(vague / Math.max(1, held)).toFixed(3) }
 }
 
 // ——— Profondeur

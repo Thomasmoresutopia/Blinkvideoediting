@@ -377,6 +377,7 @@ const api: Record<string, (...a: any[]) => any> = {
   'shots.voices': (m: Media, speech: any[]) => job(`Voix de ${m.name}`, (p, s) => compute('voices', { media: m, speech }, p, s)).promise,
   'shots.rank': (files: any[], text?: string, like?: any, pairs?: any[]) => compute('rank', { files, text, like, pairs, models: conf().models }),
   'ai.segment': (m: Media, range: any, clicks: any, label: string) => job(`Détourage : ${label}`, async (p, s) => { const out = outFile('matte', '.mp4'), r = await compute('segment', { media: m, range, clicks, out }, p, s); allow(out); return { path: out, ...r } }).promise,
+  'ai.refine': (m: Media, range: any, matte: any, reach: number, label: string) => job(`Bords fins : ${label}`, async (p, s) => { const out = outFile('matte', '.mp4'), r = await compute('refine', { media: m, range, matte, reach, out }, p, s); allow(out); return { path: out, ...r } }).promise,
   'ai.depth': (m: Media, range: any) => job(`Profondeur de ${m.name}`, async (p, s) => { const out = outFile('profondeur', '.mp4'), r = await compute('depth', { media: m, range, out }, p, s); allow(out); return { path: out, ...r } }).promise,
   'ai.surface': (m: Media, range: any, fine: string) => job(`Relief de ${m.name}`, async (p, s) => { const out = outFile('relief', '.mp4'), r = await compute('surface', { media: m, range, out, fine }, p, s); allow(out); return { path: out, ...r } }).promise,
   /** Recale une vidéo d'IA sur le vrai plan. Sans `make`, mesure seulement. */
