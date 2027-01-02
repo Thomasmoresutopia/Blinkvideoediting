@@ -3,7 +3,9 @@ import { useState } from 'react'
 import { call } from '../app/native'
 import { attempt, set, toast, useStore } from '../app/store'
 import { KINDS, type Kind } from '../core/catalog'
+import { about } from '../core/comfy'
 import { isRouter, type OwnModel, type Provider } from '../core/providers'
+import { workflow } from '../agent/tools'
 import { PRESETS } from '../core/presets'
 import { Select, Toggle } from './kit'
 
@@ -13,8 +15,9 @@ function Field({ label, value, onChange, placeholder, type, focus }: { label: st
 
 export function Providers({ onSaved }: { onSaved?: () => void }) {
   const list = (useStore(s => s.settings.providers) ?? []) as Provider[], keys = useStore(s => s.settings.keys), [edit, setEdit] = useState<Provider | null>(null)
+  if (edit?.comfy) return <ComfyForm p={edit} close={() => { setEdit(null); onSaved?.() }} />
   if (edit) return <Form p={edit} close={() => { setEdit(null); onSaved?.() }} />
-  return <div className="providers" data-humain><ul className="agents">{list.map(p => <li key={p.id}><div><b>{p.label}</b><small>{p.url}</small><small>{[p.agent && 'Peut piloter le montage', p.models.length && `${p.models.length} modèle${p.models.length > 1 ? 's' : ''} de création`, keys?.[`fournisseur:${p.id}`] ? 'clé enregistrée' : 'sans clé'].filter(Boolean).join(', ')}</small></div><button type="button" className="btn" onClick={() => setEdit(p)}>Modifier</button></li>)}</ul>
+  return <div className="providers" data-humain><ul className="agents">{list.map(p => <li key={p.id}><div><b>{p.label}</b><small>{p.url}</small><small>{[p.agent && 'Peut piloter le montage', p.models.length && (p.comfy ? `${p.models.length} workflow${p.models.length > 1 ? 's' : ''}` : `${p.models.length} modèle${p.models.length > 1 ? 's' : ''} de création`), keys?.[`fournisseur:${p.id}`] ? 'clé enregistrée' : 'sans clé'].filter(Boolean).join(', ')}</small></div><button type="button" className="btn" onClick={() => setEdit(p)}>Modifier</button></li>)}</ul>
     <p className="hint">Déjà remplis, il ne reste qu’à coller votre clé :</p>
     {[...new Set(PRESETS.map(x => x.group))].map(g => <div className="presets" key={g}><small className="dim">{g}</small>{PRESETS.filter(x => x.group === g && !list.some(p => p.url === x.url)).map(({ group, ...x }) => <button type="button" className="btn" key={x.label} onClick={() => setEdit({ ...EMPTY, ...x, chat: x.chat })}>{x.label}</button>)}</div>)}
     <button type="button" className="btn" onClick={() => setEdit(EMPTY)}>Un autre service</button></div>
@@ -37,6 +40,23 @@ function Form({ p: start, close }: { p: Provider; close: () => void }) {
     {p.models.map((m, i) => <div className="rowf" key={i}><span>{m.name}</span><small className="dim">{KINDS[m.kind].toLowerCase()}, {m.recipe ? 'requête sur mesure' : 'format OpenAI'}{m.usd !== undefined ? `, ${m.usd} $` : ''}</small><button type="button" className="txt" onClick={() => up({ models: p.models.filter((_, k) => k !== i) })}>Retirer</button></div>)}
     <NewModel add={m => up({ models: [...p.models.filter(x => x.name !== m.name || x.kind !== m.kind), m] })} media={found.media} router={isRouter(p.url)} />
     <div className="rowf"><button type="button" className="btn pri" onClick={() => attempt(async () => { await save(); toast('Fournisseur enregistré'); close() })}>Enregistrer</button><button type="button" className="btn" onClick={close}>Fermer</button>{p.id && <button type="button" className="txt" onClick={() => attempt(async () => { set({ settings: await call('providers.remove', p.id) }); close() })}>Supprimer ce fournisseur</button>}</div>
+  </div>
+}
+
+/** Un serveur ComfyUI : son adresse, et les workflows que Contrechamp sait remplir. */
+function ComfyForm({ p: start, close }: { p: Provider; close: () => void }) {
+  const [p, setP] = useState(start), [secret, setSecret] = useState(''), [note, setNote] = useState<{ bad?: boolean; t: string }>(), had = useStore(s => !!s.settings.keys?.[`fournisseur:${p.id}`]), up = (x: Partial<Provider>) => setP(o => ({ ...o, ...x }))
+  const take = (r: any, id: string) => { set({ settings: r.settings }); setP(r.settings.providers.find((x: Provider) => x.id === id)) }, save = async () => { const r = await call<any>('providers.save', p, secret); setSecret(''); take(r, r.id); return r.id as string }, tell = (f: () => Promise<string>) => async () => { setNote({ t: 'Un instant' }); try { setNote({ t: await f() }) } catch (e: any) { setNote({ bad: true, t: e.message }) } }
+  const add = tell(async () => { const file = await call<string | undefined>('dialog.workflow'); if (!file) return ''; const id = await save(), r = await call<any>('comfy.add', file, { to: id }); take(r, id); const w = workflow(r); return [`« ${w.label} » ajouté. ${w.understood}`, ...(w.notes ?? [])].join(' ') })
+  const check = tell(async () => { const r = await call<any>('comfy.check', await save()); return r.online ? `Le serveur répond${r.gpu ? `, carte ${r.gpu}` : ''}.${r.missing.length ? ` Il lui manque ces nœuds : ${r.missing.join(', ')}.` : ''}` : 'Le serveur ne répond pas. Lancez ComfyUI, puis réessayez.' })
+  return <div className="providers form" data-humain>
+    <p>Vos workflows ComfyUI deviennent des modèles de Contrechamp : il y branche le plan, le détourage et la consigne, puis reprend le résultat dans le montage.</p>
+    <Field label="Nom" value={p.label} onChange={v => up({ label: v })} placeholder="ComfyUI" /><Field label="Adresse du serveur" value={p.url} onChange={v => up({ url: v })} placeholder="http://127.0.0.1:8188" />
+    <details><summary>Serveur protégé par une clé</summary><Field label="Clé" type="password" value={secret} onChange={setSecret} placeholder={had ? 'Clé enregistrée, coller pour la remplacer' : 'Envoyée en Authorization: Bearer'} /></details>
+    <h4>Workflows</h4>{p.models.map(m => <div className="rowf" key={m.name}><span>{m.name}</span><small className="dim">{m.comfy && about(m.comfy, m.kind as 'video')}</small><button type="button" className="txt" onClick={() => up({ models: p.models.filter(x => x !== m) })}>Retirer</button></div>)}
+    <p className="hint">Dans ComfyUI, ouvrez le workflow puis « Exporter (API) ». Pour désigner une entrée vous-même, donnez à son nœud le titre « Consigne », « Plan », « Masque » ou « Image de fin ».</p>
+    <div className="rowf"><button type="button" className="btn" disabled={!p.url.trim() || !p.label.trim()} onClick={add}>Ajouter un workflow</button><button type="button" className="btn" disabled={!p.url.trim() || !p.label.trim()} onClick={check}>Vérifier le serveur</button></div><p role="status" className={note?.bad ? 'wrong' : 'hint'}>{note?.t}</p>
+    <div className="rowf"><button type="button" className="btn pri" onClick={() => attempt(async () => { await save(); toast('Serveur enregistré'); close() })}>Enregistrer</button><button type="button" className="btn" onClick={close}>Fermer</button>{p.id && <button type="button" className="txt" onClick={() => attempt(async () => { set({ settings: await call('providers.remove', p.id) }); close() })}>Supprimer ce serveur</button>}</div>
   </div>
 }
 

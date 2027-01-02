@@ -1,0 +1,9 @@
+{
+  "client_id": "https://cdn.jsdelivr.net/gh/Thomasmoresutopia/Blinkvideoediting@main/docs/oauth/contrechamp.json",
+  "client_name": "Contrechamp",
+  "client_uri": "https://github.com/Thomasmoresutopia/Blinkvideoediting",
+  "redirect_uris": ["http://127.0.0.1:41739/higgsfield"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none"
+}

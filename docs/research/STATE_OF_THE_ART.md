@@ -33,6 +33,11 @@ Relevé du 30 décembre 2026. Les chiffres viennent des articles cités ; aucun 
 
 - **[CoVEBench](https://arxiv.org/html/2606.08415v2)** (2606.08415). Découper une demande en points vérifiables par oui ou non ; juger à part ce qui devait changer et ce qui devait rester. Repris dans la vérification éditoriale : éléments demandés, éléments verrouillés, changements non demandés.
 
+## Trucages par IA (relevé du 2 janvier 2027)
+
+- **[SceneAnything](https://arxiv.org/html/2611.25340)** (2611.25340, NVIDIA). Des agents reconstruisent une vidéo en scène Blender modifiable. Caméra et profondeur sont des hypothèses à corriger ; une révision n'est gardée que si les contrôles passent et si un juge à l'aveugle la préfère. LPIPS 0,51 contre 0,66 pour un agent direct, environ 47 $ par scène au médian, code non publié, personnes et objets souples exclus. Repris : mesurer chaque essai contre le plan et ne garder que le meilleur (`check_edit`, décision 26). Non repris : la reconstruction complète, trop coûteuse et inadaptée aux plans avec des acteurs.
+- **Modèles de relief.** Retenu : Metric3D v2 petit, 151 Mo, normales et distance en un passage, 0,75 à 1,4 s par image sur processeur. Écartés : MoGe (poids non commerciaux), Marigold (1,7 Go), AlayaInverseRenderer (29 Go).
+
 ## Limites de cette étude
 
 Les articles ont été lus par extraits résumés. Les PDF longs ont pu être tronqués. Les licences des jeux de données de Timeline-Bench et d'AgenticVBench ne sont pas établies : aucune de leurs vidéos n'est utilisée ici.

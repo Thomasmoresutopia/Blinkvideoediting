@@ -52,6 +52,10 @@ La demande 3.0 nommait vingt-trois outils. Certains sont regroupés, parce qu'un
 | `camera_report`, `mend_camera` | Bilan image par image d'une caméra retrouvée, correction d'un passage |
 | `group_objects3d`, `transform_objects3d`, `inspect_model` | Groupes, gestes à plusieurs, diagnostic d'un modèle |
 | `ai_costs` | Jetons, dépenses, volume envoyé, économies, budget restant |
+| `analyze_surface`, `relight_shot` | Lire le relief d'un plan, le rééclairer avec trois lampes sans rien redessiner |
+| `replace_background` | Changer le décor derrière un sujet, qui en prend la lumière |
+| `protect_edit`, `check_edit` | N'accepter d'une vidéo d'IA que ce qui devait changer ; mesurer et classer des essais |
+| `add_ai_model` avec `comfyui` | Ajouter un workflow du serveur ComfyUI de l'utilisateur |
 
 ## Ajouter un outil
 
