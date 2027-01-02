@@ -16,6 +16,7 @@ import { isLocal, LOCALS, LocalAgent, models, reachable, type Server } from './l
 import * as cloud from './cloud'
 import { accountOf, findModel, kindOf, PROVIDERS, type Custom, type Kind, type Via } from '../src/core/catalog'
 import { apiRoot, checkProvider, type Provider } from '../src/core/providers'
+import { refreshed } from '../src/core/refresh'
 import * as Comps from './comp'
 import * as Motion from './motion'
 import type { CompSpec } from '../src/comp/types'
@@ -392,7 +393,8 @@ const api: Record<string, (...a: any[]) => any> = {
   /** Fournisseurs ajoutés à la main : ni l'agent ni la voix ne passent par ici. Une clé suit son adresse : en changer l'efface. */
   'providers.save': (p: Provider, secret?: string) => { const l = settings.providers ?? [], old = l.find(x => x.id === p.id), q = checkProvider({ ...p, id: old?.id ?? newId() }), k = `fournisseur:${q.id}`; if (old && new URL(old.url).origin !== new URL(q.url).origin) { delete settings.keys[k]; kept.delete(k) } settings.providers = [...l.filter(x => x.id !== q.id), q]; saveSettings(); if (secret?.trim()) api['settings.key'](k, secret); return { id: q.id, settings: publicSettings() } },
   'providers.remove': (id: string) => { settings.providers = (settings.providers ?? []).filter(x => x.id !== id); delete settings.keys[`fournisseur:${id}`]; kept.delete(`fournisseur:${id}`); if (settings.agent === `own:${id}`) { settings.agent = ''; agent?.stop(); agent = null } saveSettings(); return publicSettings() },
-  'providers.models': (id: string) => { const p = settings.providers?.find(x => x.id === id); if (!p) throw new Error('Fournisseur inconnu.'); if (!cloud.isLocal(p.url)) online(p.label); return cloud.listModels(p, key(`fournisseur:${id}`), settings.localOnly) },
+  /** Relit ce que propose un fournisseur et reporte les changements sur ses modèles. Rien n'est généré. */
+  'providers.refresh': async (id: string) => { const p = settings.providers?.find(x => x.id === id); if (!p) throw new Error('Fournisseur inconnu.'); if (!cloud.isLocal(p.url)) online(p.label); const list = await cloud.listModels(p, key(`fournisseur:${id}`), settings.localOnly), now = refreshed((settings.providers ?? []).find(x => x.id === id) ?? p, list); if (settings.providers?.some(x => x.id === id)) { settings.providers = settings.providers.map(x => x.id === id ? checkProvider(now.provider) : x); saveSettings() } return { list, gone: now.gone, settings: publicSettings() } },
   /** Essaie une clé déjà enregistrée, sans rien dépenser. */
   'cloud.check': async (via: Via) => { online(PROVIDERS[via].label); await cloud.check(via, key(PROVIDERS[via].key)); return true }, 'cloud.voices': () => { online('ElevenLabs'); return cloud.voices(key('elevenlabs')) },
   'cloud.add': async (via: 'fal' | 'replicate', name: string, kind: Kind) => { online(PROVIDERS[via].label); const c = await cloud.describe(via, name, kind, key(PROVIDERS[via].key)); settings.customModels = [...(settings.customModels ?? []).filter(x => x.id !== c.id), c]; saveSettings(); return { added: c, settings: publicSettings() } },
