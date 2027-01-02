@@ -259,7 +259,7 @@ export class GraphRun {
   private mark(key: string) { const fr = this.x.frames?.get(key); return fr && !fr.stand ? key : ++this.R.memo.odd }
   private fxNeeds(n: GraphNode, d: NodeDef, f: number): Need[] {
     const { p, tl, c } = this.x, nd = this.R.def(p, n.type)?.needs, out = this.owns(d, n) ? this.maskNeeds(n.mask, f) : []
-    if (nd?.includes('depth')) { const r = this.R.depthOf(p, tl, c, f), x = r && p.mattes[r.id]; if (r && x) { const t = Math.min(Math.max(r.t, x.from), x.to - 0.5 / x.fps) - x.from; out.push({ key: needKey('matte', x.id, t, x.fps), kind: 'matte', id: x.id, t }) } }
+    for (const k of ['depth', 'relief'] as const) if (nd?.includes(k)) { const r = this.R.passOf(p, tl, c, f, k), x = r && p.mattes[r.id]; if (r && x) { const t = Math.min(Math.max(r.t, x.from), x.to - 0.5 / x.fps) - x.from; out.push({ key: needKey('matte', x.id, t, x.fps), kind: 'matte', id: x.id, t }) } }
     return out
   }
   private fxSig(n: GraphNode, d: NodeDef, f: number) {

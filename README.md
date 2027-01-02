@@ -28,6 +28,7 @@ Dites « annule » pour défaire le dernier changement, ou « annule la dernièr
 | [Google AI Studio](https://aistudio.google.com/apikey) | Vidéo (Veo), image (Nano Banana), musique (Lyria) |
 | [ElevenLabs](https://elevenlabs.io/app/settings/api-keys) | Son, musique, voix de votre compte |
 | [Replicate](https://replicate.com/account/api-tokens) | Tout modèle public, ajouté par son nom |
+| [Beeble](https://developer.beeble.ai) | SwitchX : nouveau décor et nouvelle lumière sur un plan filmé, 240 images au plus |
 
 - **Clés.** Une par compte, dans Réglages → Comptes de génération. Elles restent dans le trousseau du système et ne partent que chez leur fournisseur. **Essayer la clé** ne coûte rien.
 - **Prix.** Il s’affiche avant l’envoi et suit la durée et la définition. Rien ne part sans votre accord. Le budget par projet et le mode local strict s’appliquent. Les prix sont indicatifs : votre fournisseur fait foi.
@@ -35,10 +36,25 @@ Dites « annule » pour défaire le dernier changement, ou « annule la dernièr
 - **Autre modèle.** Collez l’adresse de sa page chez fal.ai ou Replicate. Contrechamp lit sa fiche et remplit texte, images, durée, définition et format.
 - **OpenRouter et les fournisseurs connus, déjà remplis.** Réglages → Autres fournisseurs : un bouton par service (OpenRouter, Vercel AI Gateway, Requesty, Hugging Face, OpenAI, Anthropic, Google, Mistral, xAI, DeepSeek, Groq, Together…), puis il ne reste qu’à coller la clé. OpenRouter arrive avec des modèles d’image, de vidéo, de voix et de musique, et **Lire ses modèles** propose les autres.
 - **Mettre à jour ou supprimer un fournisseur.** Chaque ligne de la liste a ses boutons. **Mettre à jour** relit ce que le fournisseur propose : les nouveaux modèles de création se cochent (quand il les décrit, comme OpenRouter), les durées et les voix suivent, et les disparus sont signalés. **Supprimer** efface aussi sa clé.
+- **Votre serveur ComfyUI.** Réglages → Autres fournisseurs → ComfyUI, puis un workflow exporté par « Exporter (API) ». Contrechamp reconnaît où entrent le plan, le détourage, les images et la consigne, et reprend le résultat dans le montage. Avec un serveur sur votre ordinateur, rien n’en sort.
 - **N’importe quel autre fournisseur.** Réglages → Autres fournisseurs : un nom, l’adresse de l’API, la clé, puis les modèles. Les services au format d’OpenAI (images, voix, vidéos, modèles de langage) fonctionnent avec leur adresse. Pour les autres, **Requête sur mesure** reprend l’exemple de leur documentation : chemin, corps JSON, et suivi si le travail est long. Un serveur sur votre ordinateur ou votre réseau convient aussi. La clé ne part que vers l’adresse donnée.
 - **À la voix ou par écrit.** « Crée une ambiance de forêt la nuit de dix secondes et pose-la ici. » L’agent propose, vous acceptez le prix.
 
 Essai après compilation, sans réseau ni dépense : `node tests/create.mjs`.
+
+## Trucages qui gardent la prise de vue
+
+Page Effets → **IA**, ou à la voix. Ces outils tournent sur votre ordinateur, sans compte ni abonnement.
+
+- **Lumière.** Trois lampes épousent les volumes du plan et portent des ombres ; celles du tournage s’effacent. Huit éclairages de départ, puis les lampes se glissent dans l’image. Rien n’est redessiné : un visage ou un texte reste celui du tournage. « Fais-en un clair de lune, lumière de gauche. »
+- **Nouveau décor.** Le sujet détouré garde ses vrais pixels et prend la lumière du nouveau décor, qui suit la caméra et reçoit le grain du plan.
+- **Garder le vrai plan.** Une IA générative redessine toute l’image : elle glisse, change de teinte et adoucit. Contrechamp recale sa vidéo, puis n’en prend que la zone changée, ou que la lumière. Cela vaut pour une vidéo créée ici comme pour une vidéo importée de Beeble, Higgsfield ou Runway.
+- **Comparer des essais.** Ressemblance, glissement, teinte, tremblement : chaque essai est mesuré contre le plan filmé, et le plus fidèle est désigné.
+- **Passe de relief.** L’effet du même nom sort les normales ou la distance, pour Nuke, Blender ou Resolve.
+
+Le premier calcul du relief prend une à trois secondes par image sans carte graphique (modèle de 151 Mo, téléchargé une fois). Ensuite, l’éclairage se règle sans le refaire.
+
+Essai après compilation, sans réseau ni dépense : `node tests/vfx.mjs`.
 
 ## Version 3.0 · L’IA prépare le film, vous le dirigez
 

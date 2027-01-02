@@ -20,7 +20,7 @@ DirectX Shader Compiler de Microsoft (University of Illinois / NCSA), livré ave
 
 TÉLÉCHARGÉS À LA PREMIÈRE UTILISATION, NON LIVRÉS
 
-Libres : TinyASR, SAM 2.1, Depth Anything V2 Small, LaMa, SigLIP 2, CLAP, Opus-MT fr-en (Apache-2.0) ; Whisper, RIFE, Silero VAD, YuNet pour les visages (MIT) ; WeSpeaker ResNet34-LM pour distinguer les voix (CC-BY-4.0, auteurs de WeSpeaker, entraîné sur VoxCeleb) ; Real-ESRGAN (BSD-3-Clause).
+Libres : TinyASR, SAM 2.1, Depth Anything V2 Small, LaMa, SigLIP 2, CLAP, Opus-MT fr-en (Apache-2.0) ; Whisper, RIFE, Silero VAD, YuNet pour les visages (MIT) ; Metric3D v2 petit, pour le relief des plans (poids convertis par onnx-community, annoncés CC0-1.0 ; code d'origine BSD-2-Clause) ; WeSpeaker ResNet34-LM pour distinguer les voix (CC-BY-4.0, auteurs de WeSpeaker, entraîné sur VoxCeleb) ; Real-ESRGAN (BSD-3-Clause).
 Gratuits mais pas libres : la voix de Contrechamp, Supertonic 3 de Supertone (OpenRAIL-M, qui interdit certains usages), et le SDK de l'agent Claude Code (conditions d'Anthropic), reçu seulement si vous choisissez cet agent. Contrechamp fonctionne sans l'un ni l'autre.
 
 PAQUETS EMBARQUÉS, AVEC LEUR LICENCE

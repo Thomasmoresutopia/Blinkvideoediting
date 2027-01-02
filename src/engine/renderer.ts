@@ -1,4 +1,5 @@
 // Compositeur : le même code sert à la visionneuse, aux regards de l'agent et à l'export.
+import type { Relief } from '../core/relief'
 import type { Anim, Clip, Effect, GradeNode, Mask, Media, ParamDef, Project, Shape, Timeline, TitleProps, Tracker, Transition, OutputSpace } from '../core/types'
 import { fullGrade } from '../core/grades'
 import { alive, fillIn } from '../core/tokens'
@@ -30,7 +31,8 @@ const S = (x: number, y: number) => [x, 0, 0, 0, y, 0, 0, 0, 1]
 const linAp1 = (() => { const M = gamutMatrix('rec709', 'ap1'); return (h: string) => { const c = rgb(h).map(v => v ** 2.4); return [0, 1, 2].map(i => M[i * 3] * c[0] + M[i * 3 + 1] * c[1] + M[i * 3 + 2] * c[2]) } })()
 
 export const paramUniform = (p: ParamDef) => `uniform ${p.type === 'color' ? 'vec3' : p.type === 'point' ? 'vec2' : p.type === 'vec' ? 'vec3' : p.type === 'bool' ? 'bool' : p.type === 'enum' ? 'int' : 'float'} p_${p.id};\n`
-export const effectSource = (params: ParamDef[], glsl: string) => SH.FX_HEAD + params.map(paramUniform).join('') + glsl
+/** Les noms du relief ne sont posés que pour les effets qui le demandent : une fonction écrite par l'utilisateur garde les siens. */
+export const effectSource = (params: ParamDef[], glsl: string, relief = false) => SH.FX_HEAD + (relief ? SH.RELIEF_HEAD : '') + params.map(paramUniform).join('') + glsl
 export const transitionSource = (params: ParamDef[], glsl: string) => SH.TR_HEAD + params.map(paramUniform).join('') + glsl
 
 /** Fige des choix connus d'avance dans le shader : les branches mortes disparaissent à la compilation (trois fois plus rapide sans carte graphique). */
@@ -121,13 +123,14 @@ export class Renderer {
       if (this.graphed(c)) for (const n of new GraphRun(this, { ...this.graphCtx(p, tl, c), w: tl.width, h: tl.height }, c.graph!).needs(f, o.node?.clip === c.id ? o.node.id : undefined)) out.set(n.key, n)
       const masks = [c.mask, ...(c.fx ?? []).filter(e => e.on).map(e => e.mask), ...(fullGrade(tl, c)?.nodes ?? []).filter(n => n.on).map(n => n.mask)]
       for (const mk of masks) if (mk?.matte) { const x = p.mattes[mk.matte], r = x && this.ref(p, tl, c, f, x.media); if (r) matte(mk.matte, r.t) }
-      if ((c.fx ?? []).some(e => e.on && effectDef(e.type)?.needs?.includes('depth'))) { const r = this.depthOf(p, tl, c, f); if (r) matte(r.id, r.t) }
+      for (const k of ['depth', 'relief'] as const) if ((c.fx ?? []).some(e => e.on && effectDef(e.type)?.needs?.includes(k))) { const r = this.passOf(p, tl, c, f, k); if (r) matte(r.id, r.t) }
     }
     for (const t of tl.tracks.slice(this.floor(p, tl, f, o))) { if (t.kind !== 'video' || t.mute) continue; for (const h of this.at(tl, t.id, f)) for (const c of [h.c, h.prev]) if (c && (!o.only || o.only === c.id)) { media(c); extras(c) } }
     return [...out.values()]
   }
-  depthOf(p: Project, tl: Timeline, c: Clip, f: number) {
-    for (const x of Object.values(p.mattes)) if (x.kind === 'depth') { const r = this.ref(p, tl, c, f, x.media); if (r && r.t >= x.from - 0.1 && r.t <= x.to + 0.1) return { id: x.id, t: r.t, M: r.M } }
+  /** Passe calculée qui couvre cet instant : profondeur ou relief. La plus récente l'emporte. */
+  passOf(p: Project, tl: Timeline, c: Clip, f: number, kind: 'depth' | 'relief') {
+    for (const x of Object.values(p.mattes).reverse()) if (x.kind === kind) { const r = this.ref(p, tl, c, f, x.media); if (r && r.t >= x.from - 0.1 && r.t <= x.to + 0.1) return { id: x.id, t: r.t, M: r.M } }
   }
   /** Le plan qui montre `media` à cette image : lui-même, sinon celui du dessous. M : coordonnées du plan → coordonnées du média. */
   ref(p: Project, tl: Timeline, c: Clip, f: number, media: string): Ref | undefined {
@@ -326,21 +329,24 @@ export class Renderer {
   }
   effect(p: Project, tl: Timeline, c: Clip, fx: Pick<Effect, 'type' | 'params' | 'mask' | 'mix'>, src: Tex, f: number, frames: Map<string, Frame>): Tex {
     const d = this.def(p, fx.type); if (!d) return src
-    const g = this.gl, lf = f - c.start; let track = I3, ref = I3, matte: Frame | undefined, depth: Frame | undefined
+    const g = this.gl, lf = f - c.start; let track = I3, ref = I3, matte: Frame | undefined, depth: Frame | undefined, shape: Frame | undefined, how: Relief | undefined
     const tr = fx.mask?.tracker ? p.trackers[fx.mask.tracker] : fx.params.tracker ? p.trackers[String(fx.params.tracker)] : undefined
     if (tr) { const r = this.ref(p, tl, c, f, tr.media); if (r) track = d.id === 'stabilize' ? this.stab(tr, r.t, at(fx.params.smooth, lf, 0.8)) : mul3(inv3(r.M), mul3(this.track(tr, r.t), r.M)) }
     if (d.needs?.includes('matte') && fx.mask?.matte) { const x = p.mattes[fx.mask.matte], r = x && this.ref(p, tl, c, f, x.media); if (r) { ref = r.M; matte = frames.get(needKey('matte', x.id, Math.min(Math.max(r.t, x.from), x.to - 0.5 / x.fps) - x.from, x.fps)) } }
-    if (d.needs?.includes('depth')) { const r = this.depthOf(p, tl, c, f), x = r && p.mattes[r.id]; if (r && x) { ref = r.M; depth = frames.get(needKey('matte', x.id, Math.min(Math.max(r.t, x.from), x.to - 0.5 / x.fps) - x.from, x.fps)) } }
+    for (const k of ['depth', 'relief'] as const) if (d.needs?.includes(k)) { const r = this.passOf(p, tl, c, f, k), x = r && p.mattes[r.id]; if (r && x) { ref = r.M; const fr = frames.get(needKey('matte', x.id, Math.min(Math.max(r.t, x.from), x.to - 0.5 / x.fps) - x.from, x.fps)); if (k === 'depth') depth = fr; else if (x.relief) { shape = fr; how = x.relief } } }
     if (d.needs?.includes('matte') && !matte) return src
-    let prev = src
+    let prev = src; const tags = new Map<string, Tex>(), held = (t: Tex) => t === src || [...tags.values()].includes(t)
     const v = (id: string) => at(fx.params[id], lf, d.params.find(x => x.id === id)?.def) as number
     for (const ps of d.passes) {
       if (ps.when && !ps.when(v)) continue
       const sc = ps.scale ?? 1, out = g.tex(src.w * sc, src.h * sc)
-      g.use(effectSource(d.params, ps.glsl)).s('uSrc', src).s('uPrev', prev).f('uRes', out.w, out.h).f('uTime', toSec(tl, lf)).f('uFrame', lf).f('uDur', toSec(tl, c.dur)).f('uPx', out.h / 1080).f('uScale', 1).m('uTrack', track).m('uRef', ref).i('uHasDepth', depth ? 1 : 0)
+      g.use(effectSource(d.params, ps.glsl, d.needs?.includes('relief'))).s('uSrc', src).s('uPrev', prev).f('uRes', out.w, out.h).f('uTime', toSec(tl, lf)).f('uFrame', lf).f('uDur', toSec(tl, c.dur)).f('uPx', out.h / 1080).f('uScale', 1).m('uTrack', track).m('uRef', ref).i('uHasDepth', depth ? 1 : 0)
       if (matte) g.s('uMatte', matte.tex); if (depth) g.s('uDepth', depth.tex)
-      this.setParams(d.params, fx.params, lf); g.draw(out); if (prev !== src) g.free(prev); prev = out
+      if (d.needs?.includes('relief')) { g.i('uHasRelief', shape ? 1 : 0); if (shape && how) g.s('uRelief', shape.tex).f('uSpan', how.near, how.far, how.subject).f('uSun', ...how.sun) }
+      for (const [k, t] of tags) g.s('u_' + k, t)
+      this.setParams(d.params, fx.params, lf); g.draw(out); if (!held(prev)) g.free(prev); prev = out; if (ps.tag) tags.set(ps.tag, out)
     }
+    for (const t of tags.values()) if (t !== prev) g.free(t)
     const mix = at(fx.mix, lf, 1), mk = fx.mask && !d.needs?.includes('matte') ? this.mask(p, tl, c, fx.mask, src.w, src.h, f, frames) : undefined
     if (mix < 1 || mk) { const o = g.tex(src.w, src.h); g.use(SH.MIX_MASK).s('uA', src).s('uB', prev).f('uK', mix).i('uHas', mk ? 1 : 0); if (mk) g.s('uMask', mk); g.draw(o); g.free(prev, mk); prev = o }
     return prev

@@ -123,6 +123,18 @@ float D(vec2 u){vec3 q=uRef*vec3(u,1.);return texture(uDepth,q.xy/q.z).r;}
 vec2 trackP(vec2 p){vec3 q=uTrack*vec3(p,1.);return q.xy/q.z;}
 vec2 trackF(vec2 p){return trackP(p);}
 `
+/** Passe de relief, lue par les effets qui la demandent. N(u) : vers où regarde la surface (x à droite, y en bas, z au fond). Z(u) : sa distance, celle du sujet valant 1. pos(u, z) : sa place dans l'espace, pour une focale normale. */
+export const RELIEF_HEAD = `uniform sampler2D uRelief;uniform bool uHasRelief;uniform vec3 uSpan,uSun;
+float tile(vec2 u,float k){vec3 q=uRef*vec3(u,1.);vec2 p=clamp(q.xy/q.z,0.,1.);float h=float(textureSize(uRelief,0).y)/3.;return texture(uRelief,vec2(p.x,(clamp(p.y*h,.5,h-.5)+k*h)/(3.*h))).r;}
+vec3 N(vec2 u){vec2 a=vec2(tile(u,0.),tile(u,1.))*2.-1.;return normalize(vec3(a,-sqrt(max(.0025,1.-dot(a,a)))));}
+float Z(vec2 u){return 1./(max(1e-6,mix(uSpan.y,uSpan.x,tile(u,2.)))*uSpan.z);}
+const float FL=1.4;
+vec3 pos(vec2 u,float z){return vec3((u-.5)*vec2(1.,uRes.y/uRes.x)/FL*z,z);}
+vec2 seen(vec3 p){return p.xy/p.z*FL/vec2(1.,uRes.y/uRes.x)+.5;}
+/** Ce que la lumière du tournage a donné à une surface, face à la caméra valant 1. */
+float shot(vec3 n){return clamp(exp(dot(uSun,n)+uSun.z),.3,3.5);}
+`
+
 export const TR_HEAD = HEAD + `uniform sampler2D uA,uB,uPrev,uKeep;uniform int uI;uniform float uT,uTime,uPx;uniform vec2 uRes;vec4 A(vec2 u){return texture(uA,u);}vec4 B(vec2 u){return texture(uB,u);}vec4 P(vec2 u){return texture(uPrev,u);}vec4 Q(vec2 u){return texture(uKeep,u);}
 const float PI=3.14159265;
 /** Hors du cadre, l'image continue en miroir : aucun bord ne se voit pendant un mouvement. */

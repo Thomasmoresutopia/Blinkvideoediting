@@ -17,7 +17,15 @@ const HINT: Record<Kind, string> = { video: 'Une rue sous la pluie, la nuit. La 
 const has = (keys: any, v: Via) => !!keys?.[PROVIDERS[v].key]
 
 /** Comptes branchés : une clé par fournisseur, gardée dans le trousseau du système. */
-export function Accounts({ only }: { only?: Via[] }) { return <ul className="agents accounts" data-humain>{(only ?? VIAS).map(v => <Account key={v} v={v} />)}</ul> }
+export function Accounts({ only }: { only?: Via[] }) { return <ul className="agents accounts" data-humain>{(only ?? VIAS).map(v => PROVIDERS[v].login ? <Login key={v} /> : <Account key={v} v={v} />)}</ul> }
+/** Compte Higgsfield : la connexion se fait dans le navigateur, sans clé à copier. */
+function Login() {
+  const P = PROVIDERS.higgsfield, got = useStore(s => s.settings.keys?.higgsfield), local = useStore(s => s.settings.localOnly), [say, setSay] = useState<{ bad?: boolean; t: string } | null>(null), [busy, setBusy] = useState(false)
+  const look = async () => { const n = await call<number | null>('higgsfield.credits'); setSay({ t: n === null ? 'Compte connecté.' : `Compte connecté, ${n} crédits.` }) }, go = (f: () => Promise<void>) => async () => { setBusy(true); setSay(null); try { await f() } catch (e: any) { setSay({ bad: true, t: e.message }) } setBusy(false) }
+  return <li><div><b>{P.label}</b><small>{P.doc}</small>{got && <small>{got === 'session' ? 'Connexion gardée jusqu’à la fermeture : cet ordinateur n’a pas de trousseau sécurisé.' : 'Connexion gardée dans le trousseau du système.'}</small>}<small role="status" className={say?.bad ? 'wrong' : ''}>{busy ? got ? 'Un instant' : 'Terminez la connexion dans votre navigateur.' : say?.t}</small>
+    <div className="rowf">{got ? <><button type="button" className="btn" disabled={busy || local} onClick={go(look)}>Voir mes crédits</button><button type="button" className="btn" onClick={() => attempt(async () => { set({ settings: await call('higgsfield.leave') }); setSay(null) })}>Déconnecter</button></>
+      : <>{busy ? <button type="button" className="btn" onClick={() => call('higgsfield.stop')}>Abandonner</button> : <button type="button" className="btn pri" disabled={local} onClick={go(async () => { set({ settings: await call('higgsfield.connect') }); await look() })}>Se connecter</button>}<button type="button" className="txt" onClick={() => call('open.url', P.url)}>En savoir plus</button></>}</div></div></li>
+}
 function Account({ v }: { v: Via }) {
   const P = PROVIDERS[v], got = useStore(s => s.settings.keys?.[P.key]), local = useStore(s => s.settings.localOnly), [k, setK] = useState(''), [say, setSay] = useState<{ bad?: boolean; t: string } | null>(null), [busy, setBusy] = useState(false)
   const test = async () => { setBusy(true); setSay(null); try { await call('cloud.check', v); setSay({ t: 'Clé acceptée.' }) } catch (e: any) { setSay({ bad: true, t: e.message }) } setBusy(false) }

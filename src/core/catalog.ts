@@ -1,20 +1,23 @@
 // Modèles génératifs en ligne, avec les clés de l'utilisateur. Prix publics relevés le 23/12/2026 (fal.ai) et le 31/12/2026 (Google, ElevenLabs, sons et musiques), indicatifs.
-export type Via = 'fal' | 'google' | 'eleven' | 'replicate'
+export type Via = 'fal' | 'google' | 'eleven' | 'replicate' | 'beeble' | 'higgsfield' | 'wan'
 import { ownModels, type OwnModel, type Provider } from './providers'
 /** Comptes que l'utilisateur peut brancher. `key` : nom de la clé dans les réglages ; celle de Google sert aussi à l'analyse des rushes. */
-export const PROVIDERS: Record<Via, { label: string; key: string; doc: string; url: string }> = {
+export const PROVIDERS: Record<Via, { label: string; key: string; doc: string; url: string; /** La personne se connecte dans son navigateur, au lieu de coller une clé. */ login?: boolean }> = {
   fal: { label: 'fal.ai', key: 'fal', doc: 'Kling, Veo, Seedance, Nano Banana, ElevenLabs et des centaines d’autres, avec un seul compte. Vidéo, image, son, musique, voix.', url: 'https://fal.ai/dashboard/keys' },
   google: { label: 'Google AI Studio', key: 'gemini', doc: 'Veo, Nano Banana et Lyria, sans intermédiaire. Vidéo, image, musique. La même clé sert à l’analyse Gemini des rushes.', url: 'https://aistudio.google.com/apikey' },
   eleven: { label: 'ElevenLabs', key: 'elevenlabs', doc: 'Bruitages, musique, et voix off avec les voix de votre compte.', url: 'https://elevenlabs.io/app/settings/api-keys' },
   replicate: { label: 'Replicate', key: 'replicate', doc: 'Tout modèle public du catalogue, à ajouter par son nom.', url: 'https://replicate.com/account/api-tokens' },
+  higgsfield: { label: 'Higgsfield', key: 'higgsfield', login: true, doc: 'Rééclairer, retoucher, remplacer un objet, et les modèles Wan et MAGI, avec les crédits de votre abonnement. Connexion par leur serveur MCP.', url: 'https://higgsfield.ai/mcp' },
+  wan: { label: 'Wan (Alibaba Cloud)', key: 'dashscope', doc: 'Retouche de plan par Wan 2.7, sans intermédiaire. Clé Model Studio de la région Singapour.', url: 'https://modelstudio.console.alibabacloud.com/' },
+  beeble: { label: 'Beeble', key: 'beeble', doc: 'SwitchX : change le décor et la lumière d’un plan en gardant le jeu. Compte développeur prépayé, à part de l’abonnement.', url: 'https://developer.beeble.ai' },
 }
 export type Kind = 'video' | 'image' | 'sound' | 'music' | 'voice'
 export const KINDS: Record<Kind, string> = { video: 'Vidéo', image: 'Image', sound: 'Son', music: 'Musique', voice: 'Voix' }
 export interface CloudModel {
   id: string; label: string; via?: Via | 'own';
-  /** Modèle d'un fournisseur ajouté par l'utilisateur. */ own?: { label: string; key: string; local: boolean; provider: Provider; model: OwnModel }; task: 'edit' | 'erase' | 'inpaint' | 'image' | 'animate' | 'text' | 'upscale' | 'lipsync' | 'voice' | 'music' | 'sound'; doc: string; out: 'video' | 'image' | 'audio'; min?: number; max?: number
+  /** Modèle d'un fournisseur ajouté par l'utilisateur. */ own?: { label: string; key: string; local: boolean; provider: Provider; model: OwnModel }; task: 'edit' | 'erase' | 'inpaint' | 'image' | 'animate' | 'text' | 'relight' | 'upscale' | 'lipsync' | 'voice' | 'music' | 'sound'; doc: string; out: 'video' | 'image' | 'audio'; min?: number; max?: number
   /** Durée réellement fabriquée, et facturée, pour une durée demandée. */ length?: (s: number, a: any) => number; /** Durée quand rien n'est demandé. */ usual?: number
-  /** Définitions acceptées, celle par défaut en tête. */ res?: string[]; aspects?: string[]; /** Nombre d'images acceptées, en plus du texte. */ images?: number; /** Longueur maximale du texte. */ chars?: number
+  /** Définitions acceptées, celle par défaut en tête. */ res?: string[]; aspects?: string[]; /** Nombre d'images acceptées, en plus du texte. */ images?: number; /** Longueur maximale du texte. */ chars?: number; /** Images vidéo par envoi, au plus. */ frames?: number; /** Pixels par image vidéo, au plus. */ px?: number; /** Accepte un détourage sans l'exiger. */ mask?: boolean; /** Garde toujours le décor du plan. */ scene?: boolean; /** Coût en crédits du fournisseur, quand il ne facture pas en dollars. */ credits?: (s: number, a: any) => number
   price: (s: number, a: any) => number | null; build: (a: any) => any; needs: ('video' | 'mask' | 'image' | 'audio' | 'text')[]
 }
 const r = (o: any) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null))
@@ -40,6 +43,22 @@ export const CLOUD: CloudModel[] = [
   { id: 'fal-ai/kling-video/v3/turbo/standard/text-to-video', label: 'Kling 3 Turbo', task: 'text', out: 'video', min: 3, max: 15, aspects: ['16:9', '9:16', '1:1'], needs: ['text'], doc: 'Plan en 720p avec son, à petit prix : pour essayer une idée.', length: s => Math.round(s), price: s => 0.112 * s, build: a => r({ prompt: a.prompt, duration: String(a.seconds), aspect_ratio: a.aspect ?? '16:9' }) },
   { id: 'bytedance/seedance-2.5/text-to-video', label: 'Seedance 2.5', task: 'text', out: 'video', min: 4, max: 30, res: ['720p', '480p', '1080p', '4k'], aspects: ['16:9', '9:16', '1:1', '4:3', '21:9'], needs: ['text'], doc: 'Plan jusqu’à 30 s et jusqu’en 4K, avec son synchronisé.', length: s => Math.round(s), price: (s, a) => ({ '480p': 0.2205, '720p': 0.473, '1080p': 1.164, '4k': 1.84 } as Record<string, number>)[a.resolution] * s, build: a => r({ prompt: a.prompt, duration: String(a.seconds), resolution: a.resolution, aspect_ratio: a.aspect ?? '16:9' }) },
   { id: 'elevenlabs/sound-effects/v3', label: 'ElevenLabs Sound Effects (fal)', task: 'sound', out: 'audio', min: 0.5, max: 30, chars: 450, needs: ['text'], doc: 'Bruitage ou ambiance de 0,5 à 30 s.', price: s => 0.002 * s, build: a => r({ text: a.prompt, duration_seconds: a.seconds }) },
+  // ——— Beeble, sans intermédiaire. Tarif relevé dans sa documentation : 0,10 $ les 30 images en 720p, 0,30 $ en 1080p.
+  { id: 'beeble:switchx', label: 'SwitchX 3.0 (Beeble)', via: 'beeble', task: 'relight', out: 'video', frames: 240, px: 2_770_000, chars: 2000, images: 1, mask: true, res: ['720p', '1080p'], needs: ['video'], doc: 'Change le décor et rééclaire le sujet pour qu’il s’y fonde, d’après un texte ou une image du décor voulu (images ou use_frame). Un détourage (matte) dit quoi garder ; sans lui, Beeble trouve le sujet. keep_scene : garde tout le décor et ne change que la lumière. 240 images au plus. Le résultat est une vidéo régénérée en 8 bits : pose-la avec place protect pour garder les détails du vrai plan. Un envoi lancé ne s’annule pas chez Beeble.', price: (s, a) => Math.ceil(Math.round(s * (a.fps ?? 24)) / 30) * (a.resolution === '1080p' ? 0.3 : 0.1), build: a => r({ generation_type: 'video', source_uri: a.video, reference_image_uri: a.images?.[0], alpha_uri: a.mask, alpha_mode: a.mask ? 'custom' : a.keep_scene ? 'fill' : 'auto', prompt: a.prompt || undefined, max_resolution: a.resolution === '1080p' ? 1080 : 720 }) },
+  // ——— Higgsfield, par son serveur MCP. Crédits relevés avec son devis le 2 janvier 2027 ; le devis exact est redemandé avant chaque lancement.
+  ...([
+    ['relight', 'Relight (Higgsfield)', 'videoshop_relight', 'relight', 0.5, 30, 0, { '720p': 7.3, '1080p': 16.3 }, 'Change la lumière du plan d’après une consigne ou une image, et garde son décor. Essaie d’abord relight_shot, gratuit.'],
+    ['edit', 'Retouche (Higgsfield)', 'videoshop_edit', 'edit', 0.5, 30, 0, { '720p': 7.6, '1080p': 20 }, 'Change ce que demande la consigne dans le plan, sans image de référence.'],
+    ['swap', 'Genjutsu (Higgsfield)', 'videoshop_genjutsu', 'edit', 0.5, 30, 4, { '720p': 7, '1080p': 12 }, 'Remplace un objet du plan par celui des images données. Une image est obligatoire.'],
+    ['wan', 'Wan 3.0 (Higgsfield)', 'wan3_0', 'edit', 2, 30, 4, { '720p': 3, '480p': 3, '1080p': 6 }, 'Refait le plan d’après lui-même et la consigne : dis « replace » ou « remove », et ce qui ne doit pas changer.'],
+    ['happy-wan', 'Happy Wan (Higgsfield)', 'happy_wan', 'edit', 2, 45, 4, { '720p': 2, '1080p': 4 }, 'Retouche du plan sur consigne, la moins chère en 720p.'],
+    ['magi', 'MAGI-2.5 (Higgsfield)', 'magi_2_5', 'edit', 4, 30, 4, { '1080p': 2.5 }, 'Retouche du plan sur consigne, la moins chère en 1080p : à prendre pour les essais. Un plan de moins de 4 s est prolongé par sa dernière image, et facturé 4 s.'],
+  ] as [string, string, string, 'edit' | 'relight', number, number, number, Record<string, number>, string][]).map(([id, label, model, task, min, max, images, rate, doc]): CloudModel => ({
+    id: `higgsfield:${id}`, label, via: 'higgsfield', task, out: 'video', min, max, images: task === 'relight' ? 1 : images, res: Object.keys(rate), scene: task === 'relight' || undefined, needs: id === 'swap' ? ['video', 'image'] : ['video'], doc: `${doc} Payé en crédits Higgsfield. Un envoi lancé ne s’annule pas.`,
+    price: () => null, credits: (s, a) => Math.ceil(rate[a.resolution] * Math.ceil(s - 0.02)),
+    build: a => r({ model, prompt: a.prompt, resolution: a.resolution, ...(id === 'happy-wan' || id === 'magi' ? { mode: 'video_edit' } : {}), ...(id === 'wan' ? { duration: Math.ceil(a.seconds - 0.02) } : {}), ...(/wan|magi/.test(id) ? { generate_audio: false } : {}), medias: [{ role: 'video_references', value: a.video }, ...(a.images ?? []).map((value: string) => ({ role: 'image_references', value }))] }) })),
+  // ——— Wan, chez Alibaba. Il facture les secondes reçues et les secondes rendues.
+  { id: 'wan:videoedit', label: 'Wan 2.7 (Alibaba)', via: 'wan', task: 'edit', out: 'video', min: 2, max: 10, images: 4, chars: 5000, res: ['720p', '1080p'], needs: ['video'], doc: 'Retouche du plan sur consigne, avec 4 images de référence au plus. Un envoi lancé ne s’annule pas.', price: (s, a) => 2 * s * (a.resolution === '1080p' ? 0.15 : 0.1), build: a => ({ model: 'wan2.7-videoedit', input: { prompt: a.prompt, media: [{ type: 'video', url: a.video }, ...(a.images ?? []).map((url: string) => ({ type: 'reference_image', url }))] }, parameters: { resolution: String(a.resolution).toUpperCase(), audio_setting: 'origin', watermark: false } }) },
   // ——— Google, sans intermédiaire
   ...([['veo-3.1-fast-generate-preview', 'Veo 3.1 Fast (Google)', 'Bon rapport entre qualité et prix.', { '720p': 0.1, '1080p': 0.12, '4k': 0.3 }], ['veo-3.1-lite-generate-preview', 'Veo 3.1 Lite (Google)', 'Le moins cher, pour les essais.', { '720p': 0.05, '1080p': 0.08 }], ['veo-3.1-generate-preview', 'Veo 3.1 (Google)', 'La meilleure qualité de Google.', { '720p': 0.4, '1080p': 0.4, '4k': 0.6 }]] as [string, string, string, Record<string, number>][]).map(([id, label, doc, usd]): CloudModel => ({
     id, label, via: 'google', task: 'text', out: 'video', min: 4, max: 8, usual: 8, res: Object.keys(usd), aspects: ['16:9', '9:16'], images: 2, needs: ['text'], doc: `${doc} Plan de 4, 6 ou 8 s avec son, à partir d’un texte et, si vous voulez, d’une image de départ et d’une image de fin. En 1080p et en 4K, toujours 8 s.`,
@@ -70,6 +89,9 @@ export function fill(m: CloudModel, a: any, sec?: number): any {
 }
 /** Prix indicatif en dollars, null s'il n'est pas publié. */
 export const quote = (m: CloudModel, a: any = {}, sec?: number): number | null => { const q = fill(m, a, sec), v = m.price(q.seconds, q); return typeof v === 'number' && isFinite(v) ? v : null }
+
+/** Plafond en crédits chez les fournisseurs qui facturent ainsi. */
+export const creditsOf = (m: CloudModel, a: any = {}, sec?: number): number | null => { if (!m.credits) return null; const q = fill(m, a, sec); return m.credits(q.seconds, q) }
 
 // ——— Modèles ajoutés par l'utilisateur, décrits d'après le schéma que publie le fournisseur
 export interface Custom { id: string; via: 'fal' | 'replicate'; label: string; kind: Kind; fields: Fields; /** Tarif publié par fal.ai. */ usd?: { price: number; unit: string } }

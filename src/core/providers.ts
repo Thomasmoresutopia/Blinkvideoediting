@@ -1,10 +1,11 @@
 // Fournisseurs ajoutés par l'utilisateur : n'importe quelle API d'IA, décrite par son adresse, sa clé et ses modèles.
 import type { CloudModel, Kind } from './catalog'
+import { about, readGraph, slotsOf, type Comfy } from './comfy'
 
 /** Requête sur mesure, pour les services qui ne parlent pas le format d'OpenAI. */
 export interface Recipe { /** Chemin ajouté à l'adresse, ou adresse complète du même serveur. */ path: string; /** Corps JSON. {prompt}, {model}, {seconds}, {image} et {image_end} sont remplacés. */ body: string; /** Où lire le résultat, comme data.0.url. Vide : Contrechamp le cherche. */ result?: string; /** Suivi d'un travail long : chemin avec {id}. */ poll?: string; id?: string; status?: string; /** Chemin du fichier à télécharger une fois le travail fini, avec {id}. */ file?: string }
-export interface OwnModel { name: string; kind: Kind; /** Dollars par création, pour le budget. Vide : inconnu. */ usd?: number; /** Dollars par seconde publiés par le fournisseur, du moins cher au plus cher selon la définition et le son. */ per_second?: [number, number]; recipe?: Recipe; /** Ce que le fournisseur annonce pour ce modèle. */ durations?: number[]; aspects?: string[]; voices?: string[] }
-export interface Provider { id: string; label: string; url: string; /** En-tête qui porte la clé. Vide : Authorization: Bearer. */ header?: string; /** Propose ses modèles de langage comme agent de montage. */ agent: boolean; /** Modèles de langage, quand le serveur ne sait pas les lister. */ chat: string[]; models: OwnModel[] }
+export interface OwnModel { name: string; kind: Kind; /** Dollars par création, pour le budget. Vide : inconnu. */ usd?: number; /** Dollars par seconde publiés par le fournisseur, du moins cher au plus cher selon la définition et le son. */ per_second?: [number, number]; recipe?: Recipe; /** Workflow d'un serveur ComfyUI. */ comfy?: Comfy; /** Ce que le fournisseur annonce pour ce modèle. */ durations?: number[]; aspects?: string[]; voices?: string[] }
+export interface Provider { id: string; label: string; url: string; /** Serveur ComfyUI : ses modèles sont des workflows. */ comfy?: boolean; /** En-tête qui porte la clé. Vide : Authorization: Bearer. */ header?: string; /** Propose ses modèles de langage comme agent de montage. */ agent: boolean; /** Modèles de langage, quand le serveur ne sait pas les lister. */ chat: string[]; models: OwnModel[] }
 
 const host = (u: string) => { try { return new URL(u).hostname } catch { return '' } }
 /** OpenRouter a ses propres chemins pour les images, la voix, la vidéo et la musique. */
@@ -26,17 +27,19 @@ export function checkProvider(p: Provider): Provider {
   const header = p.header?.trim() || undefined; if (header && !/^[\w-]+$/.test(header)) throw new Error('Nom d’en-tête attendu, comme x-api-key.')
   const models = (p.models ?? []).map(m => {
     const name = m.name?.trim(); if (!name) throw new Error('Donnez le nom du modèle.')
+    if (p.comfy || m.comfy) { if (!m.comfy || m.kind !== 'video' && m.kind !== 'image') throw new Error('Un serveur ComfyUI reçoit des workflows, qui rendent une vidéo ou une image.'); const graph = readGraph(m.comfy.graph); return { name, kind: m.kind, ...(m.usd !== undefined && m.usd >= 0 ? { usd: +m.usd } : {}), comfy: { graph, slots: slotsOf(graph) } } }
     if (!m.recipe) { if (m.kind === 'sound' || m.kind === 'music' && !isRouter(p.url)) throw new Error('Le format d’OpenAI ne prévoit ni musique ni bruitage : choisissez « Requête sur mesure ».') }
     else { if (!m.recipe.path?.trim()) throw new Error('Indiquez le chemin de la requête.'); try { JSON.parse(m.recipe.body) } catch { throw new Error('Le corps de la requête n’est pas un JSON valide. Gardez les guillemets autour de "{prompt}".') } }
     const usd = m.usd !== undefined && m.usd >= 0 && isFinite(m.usd) ? +m.usd : undefined; const durations = m.durations?.filter(d => d > 0).sort((a, b) => a - b), list = { ...(durations?.length ? { durations } : {}), ...(m.aspects?.length ? { aspects: m.aspects.map(String) } : {}), ...(m.voices?.length ? { voices: m.voices.map(String) } : {}), ...(m.per_second?.length === 2 && m.per_second.every(v => v > 0 && isFinite(v)) ? { per_second: m.per_second } : {}) }
     return { name, kind: m.kind, ...(usd !== undefined ? { usd } : {}), ...(m.recipe ? { recipe: m.recipe } : {}), ...list }
   })
-  return { id: p.id, label, url: checkUrl(p.url), ...(header ? { header } : {}), agent: !!p.agent, chat: (p.chat ?? []).map(x => x.trim()).filter(Boolean), models }
+  return { id: p.id, label, url: checkUrl(p.url), ...(header ? { header } : {}), ...(p.comfy ? { comfy: true } : {}), agent: !!p.agent && !p.comfy, chat: (p.chat ?? []).map(x => x.trim()).filter(Boolean), models }
 }
 
 /** Les modèles d'un fournisseur, présentés comme ceux du catalogue. */
 export function ownModels(l: Provider[] = []): CloudModel[] {
   return l.flatMap(p => p.models.map((m): CloudModel => {
+    if (m.comfy) { const s = m.comfy.slots, video = !!s.video; return { id: `own:${p.id}:${m.kind}:${m.name}`, via: 'own', label: `${m.name} (${p.label})`, task: video ? s.mask ? 'inpaint' : 'edit' : m.kind === 'image' ? 'image' : s.images.length ? 'animate' : 'text', out: m.kind === 'image' ? 'image' : 'video', needs: [...(video ? ['video' as const, ...(s.mask ? ['mask' as const] : [])] : s.images.length ? ['image' as const] : []), ...(s.prompt ? ['text' as const] : [])], images: s.images.length, doc: `Workflow ComfyUI ajouté par vous. ${about(m.comfy, m.kind as 'video')}`, own: { label: p.label, key: `fournisseur:${p.id}`, local: isLocal(p.url), provider: p, model: m }, ...(!video && m.kind === 'video' && s.frames ? { min: 0.5, max: 60, usual: 4 } : {}), price: () => m.usd ?? (isLocal(p.url) ? 0 : null), build: a => a } }
     const router = isRouter(p.url), local = isLocal(p.url), d = m.durations, usual = m.kind === 'music' ? 30 : m.kind === 'video' ? 8 : 5
     // La musique d'OpenRouter ne prend pas de durée : c'est le modèle qui la fixe.
     const timed = m.kind === 'video' || m.kind === 'sound' || m.kind === 'music' && !(router && !m.recipe)

@@ -2,7 +2,7 @@
 // Adresses et noms de modèles relevés le 31 décembre 2026 ; ils restent modifiables dans les réglages.
 import type { Provider } from './providers'
 
-export type Preset = { group: string } & Pick<Provider, 'label' | 'url' | 'agent' | 'models' | 'chat'>
+export type Preset = { group: string } & Pick<Provider, 'label' | 'url' | 'agent' | 'models' | 'chat' | 'comfy'>
 const R = 'Routeurs : un compte, beaucoup de modèles', M = 'Éditeurs de modèles', H = 'Hébergeurs', L = 'Sur cet ordinateur'
 const p = (group: string, label: string, url: string, models: Preset['models'] = [], chat: string[] = []): Preset => ({ group, label, url, agent: true, models, chat })
 export const PRESETS: Preset[] = [
@@ -34,6 +34,7 @@ export const PRESETS: Preset[] = [
   p(H, 'DeepInfra', 'https://api.deepinfra.com/v1/openai'),
   p(H, 'SambaNova', 'https://api.sambanova.ai/v1'),
   p(H, 'NVIDIA', 'https://integrate.api.nvidia.com/v1'),
+  { group: L, label: 'ComfyUI', url: 'http://127.0.0.1:8188', comfy: true, agent: false, models: [], chat: [] },
   p(L, 'vLLM', 'http://127.0.0.1:8000/v1'),
   p(L, 'LiteLLM', 'http://127.0.0.1:4000/v1'),
 ]
