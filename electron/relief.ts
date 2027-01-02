@@ -1,21 +1,20 @@
 // Passe de relief : orientation et distance de chaque surface d'un plan, calculées sur la machine, puis lumière d'origine estimée.
 import path from 'node:path'
 import * as ort from 'onnxruntime-node'
-import { TILES, pairs, sunOf, type Relief } from '../src/core/relief'
+import { TILES, pairs, reliefSize, sunOf, type Relief } from '../src/core/relief'
 import type { Media } from '../src/core/types'
 import { mediaReader, probe } from './ffmpeg'
 import { MATTE, Writer, backend, ensure, frames, session, type Range } from './vision'
 
 type P = (f: number, msg?: string) => void
-/** Hauteur lue par le modèle. Les deux valent pour un plan en largeur ; en hauteur, c'est la largeur. */
+/** Petit côté de l'image lue par le modèle. */
 const SIDE = { rapide: 336, fin: 448 } as const
 export type Fineness = keyof typeof SIDE
 const median = (l: Float32Array | number[]) => { const s = Float32Array.from(l as any).sort(); return s[s.length >> 1] }
 
 export async function surface(m: Media, r: Range, out: string, fine: Fineness, onP: P, signal?: AbortSignal): Promise<{ from: number; to: number; fps: number; width: number; height: number; relief: Relief; backend: string }> {
-  const dir = await ensure('relief', (f, s) => onP(f * 0.15, s), signal), s = await session(path.join(dir, 'model.onnx')), pix = (await probe(m.path)).video!.pix, [a, b] = m.kind === 'image' ? [0, 1] : frames(m, r), as = m.width / m.height, base = SIDE[fine] ?? SIDE.fin
-  const ih = 14 * Math.round((as >= 1 ? base : base / as) / 14), iw = 14 * Math.round((as >= 1 ? base * as : base) / 14), N = iw * ih, rd = mediaReader(m, pix, { w: iw, h: ih, fmt: 'rgb24' })
-  const see = async (i: number) => { const img = Uint8Array.from((await rd.frame(i))!), px = new Float32Array(N * 3); for (let c = 0; c < 3; c++) for (let q = 0; q < N; q++) px[c * N + q] = img[q * 3 + c]; const o = await s.run({ pixel_values: new ort.Tensor('float32', px, [1, 3, ih, iw]) }), d = o.predicted_depth.data as Float32Array, n = Float32Array.from(o.predicted_normal.data as Float32Array), z = new Float32Array(N); for (let q = 0; q < N; q++) { z[q] = 1 / Math.max(0.05, d[q]); const l = Math.hypot(n[q], n[N + q], n[2 * N + q]) || 1; n[q] /= l; n[N + q] /= l; n[2 * N + q] /= l } return { img, n, z } }
+  const dir = await ensure('relief', (f, s) => onP(f * 0.15, s), signal), s = await session(path.join(dir, 'model.onnx')), pix = (await probe(m.path)).video!.pix, [a, b] = m.kind === 'image' ? [0, 1] : frames(m, r), [iw, ih] = reliefSize(m.width, m.height, SIDE[fine] ?? SIDE.fin), N = iw * ih, rd = mediaReader(m, pix, { w: iw, h: ih, fmt: 'rgb24' })
+  const see = async (i: number) => { const img = Uint8Array.from((await rd.frame(i))!), px = new Float32Array(N * 3); for (let c = 0; c < 3; c++) for (let q = 0; q < N; q++) px[c * N + q] = img[q * 3 + c]; const o = await s.run({ pixel_values: new ort.Tensor('float32', px, [1, 3, ih, iw]) }), [dh, dw] = o.predicted_depth.dims.slice(-2); if (dw !== iw || dh !== ih) throw new Error(`Le modèle de relief a rendu ${dw} × ${dh} points au lieu de ${iw} × ${ih}.`); const d = o.predicted_depth.data as Float32Array, n = Float32Array.from(o.predicted_normal.data as Float32Array), z = new Float32Array(N); for (let q = 0; q < N; q++) { z[q] = 1 / Math.max(0.05, d[q]); const l = Math.hypot(n[q], n[N + q], n[2 * N + q]) || 1; n[q] /= l; n[N + q] /= l; n[2 * N + q] /= l } return { img, n, z } }
   const wr = new Writer(out, iw, ih * TILES, m.kind === 'image' ? 25 : m.fps, 'gray', MATTE), noise = new Float32Array(N * TILES); { let k = 12345; for (let i = 0; i < noise.length; i++) { k = (k * 1103515245 + 12345) & 0x7fffffff; noise[i] = k / 0x7fffffff - 0.5 } }
   try {
     // Trois images donnent l'étendue des distances et celle du sujet : la même règle vaut ensuite pour tout le plan.

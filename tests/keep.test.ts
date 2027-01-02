@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { changed, grain, grainTile, judge, level, lightOf, matched, rank, seam, type KeepReport } from '../src/core/keep'
-import { pairs, sunOf, unpackZ } from '../src/core/relief'
+import { pairs, reliefSize, sunOf, unpackZ } from '../src/core/relief'
 
 const W = 96, H = 64, rnd = (i: number) => { const v = Math.sin(i * 12.9898) * 43758.5453; return v - Math.floor(v) }
 /** Une image fabriquée : dégradé, grandes taches, un peu de matière. */
@@ -36,4 +36,9 @@ it('la lumière du tournage se retrouve d’après le relief', () => {
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x, a = Math.sin(x / 8) * 0.7, b = Math.cos(y / 8) * 0.7, c = -Math.sqrt(Math.max(0.02, 1 - a * a - b * b)), l = 90 * Math.exp(0.6 * (a * L[0] + b * L[1] + c * L[2])); n[i] = a; n[w * h + i] = b; n[2 * w * h + i] = c; rgb.fill(Math.min(255, l), i * 3, i * 3 + 3) }
   const { sun, sure } = sunOf(pairs(rgb, n, z, w, h)), k = Math.hypot(...sun); expect(sun[0] / k).toBeGreaterThan(0.4); expect(sun[1] / k).toBeLessThan(-0.2); expect(sure).toBeGreaterThan(0.3)
   expect(sunOf([]).sure).toBe(0); expect(unpackZ({ near: 1, far: 0.1 }, 1)).toBeCloseTo(1); expect(unpackZ({ near: 1, far: 0.1 }, 0)).toBeCloseTo(10)
+})
+it('le relief se calcule à une taille que le modèle rend telle quelle', () => {
+  for (const [w, h] of [[1920, 1080], [1280, 536], [1080, 1920], [720, 576], [1000, 1000], [4096, 1716], [3, 2000]]) for (const side of [336, 448]) { const [a, b] = reliefSize(w, h, side); expect([a % 28, b % 28]).toEqual([0, 0]); if (w > 100) { expect(Math.min(a, b)).toBe(side); expect(Math.abs(a / b / (w / h) - 1)).toBeLessThan(0.045) } }
+  expect(reliefSize(1920, 1080, 448)).toEqual([784, 448])
+  const rows = Array.from({ length: 200 }, (_, i) => [Math.sin(i), Math.cos(i * 1.7), Math.sin(i * 0.3), 0.8 * Math.sin(i)]); rows.push([NaN, 0, 0, 1]); expect(sunOf(rows).sun[0]).toBeGreaterThan(0.5)
 })
