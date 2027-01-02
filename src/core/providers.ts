@@ -4,7 +4,7 @@ import { about, readGraph, slotsOf, type Comfy } from './comfy'
 
 /** Requête sur mesure, pour les services qui ne parlent pas le format d'OpenAI. */
 export interface Recipe { /** Chemin ajouté à l'adresse, ou adresse complète du même serveur. */ path: string; /** Corps JSON. {prompt}, {model}, {seconds}, {image} et {image_end} sont remplacés. */ body: string; /** Où lire le résultat, comme data.0.url. Vide : Contrechamp le cherche. */ result?: string; /** Suivi d'un travail long : chemin avec {id}. */ poll?: string; id?: string; status?: string; /** Chemin du fichier à télécharger une fois le travail fini, avec {id}. */ file?: string }
-export interface OwnModel { name: string; kind: Kind; /** Dollars par création, pour le budget. Vide : inconnu. */ usd?: number; recipe?: Recipe; /** Workflow d'un serveur ComfyUI. */ comfy?: Comfy; /** Ce que le fournisseur annonce pour ce modèle. */ durations?: number[]; aspects?: string[]; voices?: string[] }
+export interface OwnModel { name: string; kind: Kind; /** Dollars par création, pour le budget. Vide : inconnu. */ usd?: number; /** Dollars par seconde publiés par le fournisseur, du moins cher au plus cher selon la définition et le son. */ per_second?: [number, number]; recipe?: Recipe; /** Workflow d'un serveur ComfyUI. */ comfy?: Comfy; /** Ce que le fournisseur annonce pour ce modèle. */ durations?: number[]; aspects?: string[]; voices?: string[] }
 export interface Provider { id: string; label: string; url: string; /** Serveur ComfyUI : ses modèles sont des workflows. */ comfy?: boolean; /** En-tête qui porte la clé. Vide : Authorization: Bearer. */ header?: string; /** Propose ses modèles de langage comme agent de montage. */ agent: boolean; /** Modèles de langage, quand le serveur ne sait pas les lister. */ chat: string[]; models: OwnModel[] }
 
 const host = (u: string) => { try { return new URL(u).hostname } catch { return '' } }
@@ -30,7 +30,7 @@ export function checkProvider(p: Provider): Provider {
     if (p.comfy || m.comfy) { if (!m.comfy || m.kind !== 'video' && m.kind !== 'image') throw new Error('Un serveur ComfyUI reçoit des workflows, qui rendent une vidéo ou une image.'); const graph = readGraph(m.comfy.graph); return { name, kind: m.kind, ...(m.usd !== undefined && m.usd >= 0 ? { usd: +m.usd } : {}), comfy: { graph, slots: slotsOf(graph) } } }
     if (!m.recipe) { if (m.kind === 'sound' || m.kind === 'music' && !isRouter(p.url)) throw new Error('Le format d’OpenAI ne prévoit ni musique ni bruitage : choisissez « Requête sur mesure ».') }
     else { if (!m.recipe.path?.trim()) throw new Error('Indiquez le chemin de la requête.'); try { JSON.parse(m.recipe.body) } catch { throw new Error('Le corps de la requête n’est pas un JSON valide. Gardez les guillemets autour de "{prompt}".') } }
-    const usd = m.usd !== undefined && m.usd >= 0 && isFinite(m.usd) ? +m.usd : undefined; const durations = m.durations?.filter(d => d > 0).sort((a, b) => a - b), list = { ...(durations?.length ? { durations } : {}), ...(m.aspects?.length ? { aspects: m.aspects.map(String) } : {}), ...(m.voices?.length ? { voices: m.voices.map(String) } : {}) }
+    const usd = m.usd !== undefined && m.usd >= 0 && isFinite(m.usd) ? +m.usd : undefined; const durations = m.durations?.filter(d => d > 0).sort((a, b) => a - b), list = { ...(durations?.length ? { durations } : {}), ...(m.aspects?.length ? { aspects: m.aspects.map(String) } : {}), ...(m.voices?.length ? { voices: m.voices.map(String) } : {}), ...(m.per_second?.length === 2 && m.per_second.every(v => v > 0 && isFinite(v)) ? { per_second: m.per_second } : {}) }
     return { name, kind: m.kind, ...(usd !== undefined ? { usd } : {}), ...(m.recipe ? { recipe: m.recipe } : {}), ...list }
   })
   return { id: p.id, label, url: checkUrl(p.url), ...(header ? { header } : {}), ...(p.comfy ? { comfy: true } : {}), agent: !!p.agent && !p.comfy, chat: (p.chat ?? []).map(x => x.trim()).filter(Boolean), models }
@@ -48,7 +48,7 @@ export function ownModels(l: Provider[] = []): CloudModel[] {
     return {
       id: `own:${p.id}:${m.kind}:${m.name}`, via: 'own', label: `${m.name} (${p.label})`, task: ({ video: 'text', image: 'image', sound: 'sound', music: 'music', voice: 'voice' } as const)[m.kind], out: m.kind === 'video' ? 'video' : m.kind === 'image' ? 'image' : 'audio', needs: ['text'], images, doc: `Modèle de ${p.label}, ajouté par vous.`,
       own: { label: p.label, key: `fournisseur:${p.id}`, local, provider: p, model: m }, ...(timed ? d ? { min: d[0], max: d[d.length - 1], usual: near(usual), length: near } : { min: 1, max: m.kind === 'video' ? 60 : 600, usual, length: (s: number) => Math.round(s) || 1 } : {}), ...(m.kind === 'video' && router ? { aspects: m.aspects ?? ['16:9', '9:16', '1:1'] } : {}),
-      price: () => m.usd ?? (local ? 0 : null), build: a => a,
+      price: s => m.usd ?? (local ? 0 : m.per_second && timed ? m.per_second[1] * (s || usual) : null), build: a => a,
     }
   }))
 }
@@ -73,13 +73,18 @@ export function findResults(o: any, key = '', out: string[] = []): string[] {
   return out
 }
 
+/** Le tarif à la seconde d'OpenRouter, quand il en donne un. Les tarifs au jeton ne se calculent pas d'avance. */
+function perSecond(skus: any): { per_second?: [number, number] } {
+  const l = Object.entries(skus ?? {}).flatMap(([k, v]) => /^duration_seconds/.test(k) ? [Number(v)] : /^cents_per_(video_output_second|second_output)/.test(k) ? [Number(v) / 100] : []).filter(v => v > 0 && isFinite(v))
+  return l.length ? { per_second: [Math.min(...l), Math.max(...l)] } : {}
+}
 /** Les modèles de création d'OpenRouter, d'après ses quatre listes publiques. */
 export function routerMedia(images: any[] = [], videos: any[] = [], speech: any[] = [], audio: any[] = []): OwnModel[] {
   const voices = (m: any): string[] | undefined => [m.supported_voices, ...(m.output_modalities ?? []).map((o: any) => o?.supported_parameters?.voice?.values), ...(m.endpoints ?? []).flatMap((e: any) => (e?.output_modalities ?? []).map((o: any) => o?.supported_parameters?.voice?.values))].find(Array.isArray)
   return [
     ...images.map((m): OwnModel => ({ name: m.id, kind: 'image' })),
     // Sans durée annoncée, le modèle agrandit ou retouche une vidéo : il ne sait pas en créer une.
-    ...videos.filter(m => m.supported_durations?.some((d: number) => d > 0)).map((m): OwnModel => ({ name: m.id, kind: 'video', durations: m.supported_durations.filter((d: number) => d > 0), ...(m.supported_aspect_ratios?.length ? { aspects: m.supported_aspect_ratios } : {}) })),
+    ...videos.filter(m => m.supported_durations?.some((d: number) => d > 0)).map((m): OwnModel => ({ ...perSecond(m.pricing_skus), name: m.id, kind: 'video', durations: m.supported_durations.filter((d: number) => d > 0), ...(m.supported_aspect_ratios?.length ? { aspects: m.supported_aspect_ratios } : {}) })),
     ...speech.map((m): OwnModel => { const v = voices(m); return { name: m.id, kind: 'voice', ...(v?.length ? { voices: v } : {}) } }),
     // Parmi les modèles qui rendent du son en conversation, seul Lyria compose.
     ...audio.filter(m => /lyria/i.test(m.id)).map((m): OwnModel => ({ name: m.id, kind: 'music', ...(+m.pricing?.request > 0 ? { usd: +m.pricing.request } : {}) })),

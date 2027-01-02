@@ -7,6 +7,7 @@ import { call } from '../app/native'
 import { attempt, dispatch, get, set, toast, useStore } from '../app/store'
 import { budget } from '../app/usage'
 import { accountOf, fill, KINDS, kindOf, models, PROVIDERS, quote, readyIn, viaOf, type CloudModel, type Custom, type Kind, type Via } from '../core/catalog'
+import { advise, boardOf, priceNote, rankText } from '../core/choose'
 import type { Media } from '../core/types'
 import { Section, Select, Slide, Toggle } from './kit'
 import { Thumb } from './Side'
@@ -41,7 +42,7 @@ export function MyModels() {
   return <details className="mymodels"><summary>Ajouter un autre modèle{mine.length ? ` (${mine.length})` : ''}</summary><p>Collez l’adresse de sa page chez fal.ai ou Replicate, ou son nom. Seule sa fiche est lue : rien n’est facturé.</p>
     <div className="rowf"><Select label="Chez" value={via} options={[{ value: 'fal', label: 'fal.ai' }, { value: 'replicate', label: 'Replicate' }]} onChange={v => setVia(v as 'fal')} /><Select label="Crée" value={kind} options={Object.entries(KINDS).map(([value, label]) => ({ value, label }))} onChange={v => setKind(v as Kind)} /></div>
     <div className="rowf"><input value={name} aria-label="Nom du modèle" placeholder="auteur/modèle" onChange={e => setName(e.target.value)} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter' && name.trim() && !busy) void add() }} /><button type="button" className="btn" disabled={busy || !name.trim()} onClick={add}>{busy ? 'Lecture de sa fiche' : 'Ajouter'}</button></div>
-    {mine.map(m => <div className="rowf" key={m.id}><span>{m.label}</span><small className="dim">{PROVIDERS[m.via].label}, {KINDS[m.kind].toLowerCase()}</small><button type="button" className="txt" onClick={() => attempt(async () => set({ settings: await call('cloud.forget', m.id) }))}>Retirer</button></div>)}</details>
+    {mine.map(m => <div className="rowf" key={m.id}><span>{m.label}</span><small className="dim">{PROVIDERS[m.via].label}, {KINDS[m.kind].toLowerCase()}</small><button type="button" className="txt" onClick={() => attempt(async () => { await addModel(m.via, m.id.replace(/^(fal|replicate):/, ''), m.kind); toast(`${m.label} mis à jour`) })}>Mettre à jour</button><button type="button" className="txt" onClick={() => attempt(async () => set({ settings: await call('cloud.forget', m.id) }))}>Retirer</button></div>)}</details>
 }
 
 /** Une image de départ ou de référence : la vue sous la tête de lecture, ou une image des médias. */
@@ -63,19 +64,21 @@ export function Create() {
   if (!ready.length && !VIAS.some(v => has(st.keys, v))) return <><p className="lead">Créez des plans, des images, des bruitages, de la musique ou une voix off sans quitter le montage. Branchez un compte pour commencer. Un seul suffit, et fal.ai couvre tout.</p><Accounts /><button type="button" className="txt" onClick={() => set({ dialog: 'settings' })}>OpenRouter et d’autres fournisseurs</button><p className="hint">Chaque création est facturée par ce compte. Le prix s’affiche avant l’envoi, et rien ne part sans votre accord.</p></>
   let q: any, usd: number | null = null; if (m) { q = fill(m, { prompt, seconds: sec[m.id], resolution: m.res?.includes(res ?? '') ? res : undefined, aspect: m.aspects ? m.aspects.includes(asp ?? '') ? asp : near(m.aspects, tl.width / tl.height) : undefined }); usd = quote(m, q) }
   const use = pics.filter(p => 'frame' in p || all[p.media]).slice(0, m?.images ?? 0), long = !!m && !!(m.min || m.max) && m.min !== m.max, left = budget().left, lack = !prompt.trim() || !!m?.needs.includes('image') && !use.length
+  const asked = { images: use.length, sung: kind === 'music' && sung }
   const go = () => attempt(async () => { setWait(n => n + 1); try {
     const r: any = await generate({ model: m.id, prompt: prompt.trim(), seconds: long ? q.seconds : undefined, resolution: q.resolution, aspect: q.aspect, instrumental: kind === 'music' ? !sung : undefined, voice: eleven || m.own ? voice || undefined : undefined, language: kind === 'voice' ? st.language || undefined : undefined, pics: use, place: 'none' }, { ask: askSpend }); if (!r.refused) toast(`${r.media[0].name} est dans vos médias`)
   } finally { setWait(n => n - 1) } })
   return <>{tabs}{!m ? <div className="call"><p>Aucun de vos comptes ne crée ceci pour l’instant. Branchez-en un autre, ou ajoutez un modèle.</p><button type="button" className="btn" onClick={() => set({ dialog: 'settings' })}>Mes comptes</button></div> : <div className="create" onKeyDown={e => e.stopPropagation()}>
     <textarea className="ttl" rows={4} value={prompt} maxLength={m.chars} aria-label={kind === 'voice' ? 'Texte à dire' : 'Description'} placeholder={HINT[kind]} onChange={e => setText({ ...text, [kind]: e.target.value })} />
-    <Select label="Modèle" value={m.id} options={list.map(x => ({ value: x.id, label: `${x.label}, ${tag(x)}` }))} onChange={v => setPick({ ...pick, [kind]: v })} /><p className="hint">{m.doc}</p>
+    <Select label="Modèle" value={m.id} options={list.map(x => ({ value: x.id, label: `${x.label}, ${tag(x)}` }))} onChange={v => setPick({ ...pick, [kind]: v })} /><p className="hint">{m.doc}</p><p className="hint">Qualité : {rankText(m, asked)}.</p>
+    <Advise list={list} price={x => { try { return quote(x, { prompt }, q.seconds) } catch { return null } }} ask={asked} now={m.id} put={v => setPick({ ...pick, [kind]: v })} />
     {!!m.images && <Pics m={m} l={use} put={setPics} />}
     {long && <Slide label="Durée" value={q.seconds} min={m.min ?? 1} max={Math.min(m.max ?? 60, 600)} def={m.usual ?? 5} step={(m.max ?? 60) > 60 ? 5 : kind === 'sound' ? 0.5 : 1} digits={kind === 'sound' ? 1 : 0} unit=" s" onChange={v => setSec({ ...sec, [m.id]: v })} />}
     {(m.res || m.aspects) && <div className="rowf">{m.res && <Select label="Définition" value={q.resolution} options={m.res.map(value => ({ value, label: value }))} onChange={setRes} />}{m.aspects && <Select label="Format" value={q.aspect} options={m.aspects.map(value => ({ value, label: value }))} onChange={setAsp} />}</div>}
     {kind === 'music' && !m.id.includes(':') || m.id === 'eleven:music' ? <Toggle label="Avec du chant" on={sung} onChange={setSung} /> : null}
     {kind === 'voice' && m.own && <label className="sel"><span>Voix</span><input list="own-voices" value={voice} placeholder={m.own.model.voices?.[0] ?? 'alloy'} onChange={e => setVoice(e.target.value)} /><datalist id="own-voices">{m.own.model.voices?.map(v => <option key={v} value={v} />)}</datalist></label>}
     {eleven && voices.length > 0 && <Select label="Voix" value={voice || voices[0].id} options={voices.map(v => ({ value: v.id, label: v.about ? `${v.name} (${v.about})` : v.name }))} onChange={setVoice} />}
-    <button type="button" className="btn pri big" disabled={lack || (!!st.localOnly && !m.own?.local)} onClick={go}>Créer, {money(usd)}</button>
+    <button type="button" className="btn pri big" disabled={lack || (!!st.localOnly && !m.own?.local)} onClick={go}>Créer, {money(usd)}</button><p className="hint">{priceNote(m, q, usd)}</p>
     <p className="hint">{st.localOnly && !m.own?.local ? 'Le mode local strict est actif : rien ne part en ligne. Il se lève dans les réglages.' : `Vous confirmez avant l’envoi. Facturé par ${accountOf(m).label}${left !== null ? `, reste ${left.toFixed(2)} $ au budget du projet` : ''}.`}{wait > run.length ? ' Votre accord est attendu dans la conversation, à gauche.' : ''}</p></div>}
     {run.map(j => <div className="job" key={j.id}><span>{j.label}</span><small>{j.message}</small><i><b style={{ width: `${j.progress * 100}%` }} /></i><button type="button" className="txt" onClick={() => call('jobs.cancel', j.id)}>Annuler</button></div>)}
     {made.length > 0 && <Section title="Créations">{made.map(x => <Made key={x.id} m={x} again={k => { setKind(k); setText({ ...text, [k]: x.origin!.prompt }); const o = ready.find(y => y.id === x.origin!.model); if (o) setPick({ ...pick, [k]: o.id }) }} />)}</Section>}
@@ -83,6 +86,13 @@ export function Create() {
 }
 const near = (l: string[], r: number) => l.reduce((a, b) => { const v = (s: string) => { const [x, y] = s.split(':').map(Number); return Math.abs(Math.log(x / y / r)) }; return v(b) < v(a) ? b : a })
 /** Ordre de prix, pour comparer d'un coup d'œil. */
+/** Le conseil pour ce qu'on crée : un geste choisit le modèle, et la raison reste écrite. */
+function Advise({ list, price, ask, now, put }: { list: CloudModel[]; price: (m: CloudModel) => number | null; ask: { images: number; sung: boolean }; now: string; put: (id: string) => void }) {
+  const same = list.filter(x => boardOf(x, ask) === boardOf(list.find(y => y.id === now)!, ask)), a = advise(same, price, ask), picks = ([['Meilleure qualité', a.best], ['Bon rapport', a.value], ['Moins cher', a.cheapest]] as const).filter(x => x[1])
+  if (same.length < 2 || !picks.length) return null
+  return <div className="advice"><div className="rowf">{picks.map(([label, p]) => <button type="button" className="btn" key={label} aria-pressed={p!.model.id === now} title={`${p!.model.label} : ${p!.why}`} onClick={() => put(p!.model.id)}>{label}</button>)}</div>
+    {picks.filter(([, p]) => p!.model.id === now).map(([label, p]) => <p className="hint" key={label}>{label} : {p!.why}.</p>)}</div>
+}
 const tag = (m: CloudModel) => { const s = m.usual ?? 5, v = quote(m, { prompt: '' }, s); return kindOf(m) === 'voice' ? accountOf(m).label : v === null ? 'prix non publié' : kindOf(m) === 'image' || !m.min && !m.max ? `${v.toFixed(2)} $` : `${v < 0.1 ? v.toFixed(3) : v.toFixed(2)} $ les ${fill(m, {}, s).seconds} s` }
 function Made({ m, again }: { m: Media; again: (k: Kind) => void }) {
   const o = useStore(s => models(s.settings.customModels, s.settings.providers).find(x => x.id === m.origin!.model)?.label), known = models(get().settings.customModels, get().settings.providers).find(x => x.id === m.origin!.model), k = known && kindOf(known)
