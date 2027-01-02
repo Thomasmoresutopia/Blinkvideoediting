@@ -20,10 +20,10 @@ export function likeness(a: Float32Array, b: Float32Array, W: number, H: number,
 }
 /** Droite vrai = a × ia + b, pour une couche, sans se laisser tirer par ce qui a vraiment changé. */
 export function level(s: Float32Array, g: Float32Array, w: Float32Array): { a: number; b: number } {
-  let a = 1, b = 0; const I: number[] = [], st = Math.max(1, Math.floor(s.length / 24000)); for (let i = 0; i < s.length; i += st) if (w[i] > 0.5 && s[i] > 0.01 && s[i] < 0.98 && g[i] > 0.01 && g[i] < 0.98) I.push(i); if (I.length < 200) return { a, b }; const k = new Float64Array(I.length).fill(1)
+  let a = 1, b = 0; const st = Math.max(1, Math.floor(s.length / 24000)), X = new Float64Array(Math.ceil(s.length / st)), Y = new Float64Array(X.length); let n = 0; for (let i = 0; i < s.length; i += st) if (w[i] > 0.5 && s[i] > 0.01 && s[i] < 0.98 && g[i] > 0.01 && g[i] < 0.98) { X[n] = g[i]; Y[n++] = s[i] } if (n < 200) return { a, b }; const k = new Float64Array(n).fill(1), e = new Float64Array(n)
   for (let it = 0; it < 8; it++) {
-    let S = 0, x = 0, y = 0, xx = 0, xy = 0; I.forEach((i, j) => { const q = k[j]; S += q; x += q * g[i]; y += q * s[i]; xx += q * g[i] * g[i]; xy += q * g[i] * s[i] }); const D = S * xx - x * x + S * S * 1e-5; a = Math.min(1.8, Math.max(0.5, (S * xy - x * y + S * S * 1e-5) / D)); b = (y - a * x) / S
-    const e = I.map(i => Math.abs(s[i] - a * g[i] - b)), m = Math.max(0.002, [...e].sort((p, q) => p - q)[e.length >> 1]); for (let j = 0; j < I.length; j++) k[j] = 1 / (1 + (e[j] / (2 * m)) ** 2)
+    let S = 0, x = 0, y = 0, xx = 0, xy = 0; for (let j = 0; j < n; j++) { const q = k[j]; S += q; x += q * X[j]; y += q * Y[j]; xx += q * X[j] * X[j]; xy += q * X[j] * Y[j] } const D = S * xx - x * x + S * S * 1e-5; a = Math.min(1.8, Math.max(0.5, (S * xy - x * y + S * S * 1e-5) / D)); b = (y - a * x) / S
+    for (let j = 0; j < n; j++) e[j] = Math.abs(Y[j] - a * X[j] - b); const m = Math.max(0.002, Float64Array.from(e).sort()[n >> 1]); for (let j = 0; j < n; j++) k[j] = 1 / (1 + (e[j] / (2 * m)) ** 2)
   }
   return { a, b }
 }
