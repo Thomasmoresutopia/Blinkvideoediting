@@ -92,6 +92,7 @@ await w.evaluate(async () => { const s = await window.native.call('settings.key'
 // ——— Trucages courants
 const pv = await T('make_vfx', { effect: 'ciel', clip, preview: true }); ok('aperçu d’un trucage : voie gratuite, modèles et prix, sans rien envoyer', /replace_background/.test(pv.free) && pv.models.length > 2 && /crédits|\$/.test(pv.models[0].price), pv)
 g = await ask('make_vfx', { effect: 'remplacer', detail: 'the square by a lantern', clip, model: 'higgsfield:magi', matte: 'mt1' }); const mv = log.filter(l => l.tool === 'generate_video').pop(); ok('make_vfx écrit la consigne et pose la retouche', g.r?.placed === 'protect' && /the square by a lantern/.test(mv.a.params.prompt) && /Same framing/.test(mv.a.params.prompt), [g, mv])
+ok('remplacer le décor demande d’abord un détourage', /Détoure/.test(await no('make_vfx', { effect: 'fond', detail: 'a harbour', clip })))
 ok('un trucage sans description est refusé', /Décris/.test(await no('make_vfx', { effect: 'feu', clip })))
 
 // ——— Mêmes actions à l'écran

@@ -5,7 +5,7 @@ import { areas, touching } from '../src/core/keep'
 import { trickModels, trickOf, TRICKS, trickSay } from '../src/core/tricks'
 
 it('chaque trucage courant a une consigne, et trouve un modèle chez Higgsfield', () => {
-  const H = CLOUD.filter(m => m.via === 'higgsfield'); for (const t of TRICKS) { const s = trickSay(t, 'a red lantern'); expect(s).toContain(t.id === 'nuit' ? 'night' : 'a red lantern'); expect(s).toContain('Same framing'); expect(trickModels(t, H, { seconds: 5 })[0]?.id, t.id).toMatch(/^higgsfield:/) }
+  const H = CLOUD.filter(m => m.via === 'higgsfield'); for (const t of TRICKS) { const s = trickSay(t, 'a red lantern'); expect(s).toContain(t.id === 'nuit' ? 'night' : 'a red lantern'); expect(s).toContain('Same framing'); expect(trickModels(t, H, { seconds: 5 })[0]?.id, t.id).toMatch(/^higgsfield:/) } expect(TRICKS[0].id).toBe('fond'); expect(trickModels(trickOf('fond')!, CLOUD, { seconds: 5 }).map(m => m.id)).toContain('beeble:switchx'); expect(trickModels(trickOf('fond')!, H, { seconds: 5 }).map(m => m.id)).not.toContain('higgsfield:relight')
   expect(new Set(TRICKS.map(t => t.id)).size).toBe(TRICKS.length); expect(() => trickSay(trickOf('ciel')!, ' ')).toThrow('Décris'); expect(trickSay(trickOf('nuit')!, '')).toContain('moonlight')
 })
 it('le modèle proposé accepte la durée, le détourage et l’image', () => {

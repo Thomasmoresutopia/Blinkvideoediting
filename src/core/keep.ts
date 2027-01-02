@@ -45,12 +45,13 @@ export function seam(s: Float32Array, g: Float32Array, out: Float32Array, w: num
   const n = w * h, k = soft(out, w, h, r), o = new Float32Array(n * 3); for (let c = 0; c < 3; c++) { const d = new Float32Array(n); for (let i = 0; i < n; i++) d[i] = Math.max(-0.3, Math.min(0.3, s[i * 3 + c] - g[i * 3 + c])) * out[i]; const q = soft(d, w, h, r); for (let i = 0; i < n; i++) o[i * 3 + c] = Math.max(-0.25, Math.min(0.25, q[i] / (k[i] + 0.03))) } return o
 }
 /** Lumière de l'IA, matière du tournage : pour chaque endroit, la droite (gain, décalage) qui mène du vrai plan à l'image de l'IA. Appliquée au vrai plan, elle en garde chaque détail. */
-export function lightOf(s: Float32Array, g: Float32Array, w: number, h: number, r: number, eps = 8e-4): { gain: Float32Array; lift: Float32Array } {
-  const n = w * h, gain = new Float32Array(n * 3), lift = new Float32Array(n * 3)
+export function lightOf(s: Float32Array, g: Float32Array, w: number, h: number, r: number, eps = 8e-4, only?: Float32Array): { gain: Float32Array; lift: Float32Array } {
+  // `only` : le sujet gardé. Le nouveau décor ne doit pas compter dans sa lumière, sinon il déteint sur les bords.
+  const n = w * h, gain = new Float32Array(n * 3), lift = new Float32Array(n * 3), W = only?.map(v => v * v + 1e-4), T = W && box(W, w, h, r), mean = (a: Float32Array) => { if (!W) return box(a, w, h, r); const o = box(a.map((v, i) => v * W[i]), w, h, r); for (let i = 0; i < n; i++) o[i] /= T![i]; return o }
   for (let c = 0; c < 3; c++) {
-    const I = plane(s, c), p = plane(g, c), II = new Float32Array(n), Ip = new Float32Array(n); for (let i = 0; i < n; i++) { II[i] = I[i] * I[i]; Ip[i] = I[i] * p[i] } const mI = box(I, w, h, r), mp = box(p, w, h, r), mII = box(II, w, h, r), mIp = box(Ip, w, h, r), a = new Float32Array(n), b = new Float32Array(n)
+    const I = plane(s, c), p = plane(g, c), II = new Float32Array(n), Ip = new Float32Array(n); for (let i = 0; i < n; i++) { II[i] = I[i] * I[i]; Ip[i] = I[i] * p[i] } const mI = mean(I), mp = mean(p), mII = mean(II), mIp = mean(Ip), a = new Float32Array(n), b = new Float32Array(n)
     // Dans un aplat, la droite n'est pas tenue par les détails : elle tend vers le simple rapport des moyennes, comme le ferait une lumière.
-    for (let i = 0; i < n; i++) { const z = Math.min(3, Math.max(0.15, mp[i] / Math.max(0.02, mI[i]))), v = Math.max(0, mII[i] - mI[i] * mI[i]), e = Math.max(0, mIp[i] - mI[i] * mp[i]); a[i] = Math.min(3, Math.max(0.1, (e + eps * z) / (v + eps))); b[i] = mp[i] - a[i] * mI[i] } const A = box(a, w, h, r), B = box(b, w, h, r); for (let i = 0; i < n; i++) { gain[i * 3 + c] = A[i]; lift[i * 3 + c] = B[i] }
+    for (let i = 0; i < n; i++) { const z = Math.min(3, Math.max(0.15, mp[i] / Math.max(0.02, mI[i]))), v = Math.max(0, mII[i] - mI[i] * mI[i]), e = Math.max(0, mIp[i] - mI[i] * mp[i]); a[i] = Math.min(3, Math.max(0.1, (e + eps * z) / (v + eps))); b[i] = mp[i] - a[i] * mI[i] } const A = mean(a), B = mean(b); for (let i = 0; i < n; i++) { gain[i * 3 + c] = A[i]; lift[i * 3 + c] = B[i] }
   }
   return { gain, lift }
 }

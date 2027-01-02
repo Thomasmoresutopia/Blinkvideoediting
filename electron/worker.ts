@@ -24,6 +24,7 @@ const fns: Record<string, (a: any, p: (f: number, m?: string) => void, s: AbortS
   voices: (a, p, s) => Shots.voices(a.media, a.speech, p, s),
   rank: a => Shots.rank(a),
   segment: (a, p, s) => V.segment(a.media, a.range, a.clicks, a.out, p, s),
+  refine: (a, p, s) => V.refine(a.media, a.range, a.matte, a.reach, a.out, p, s),
   depth: (a, p, s) => V.depth(a.media, a.range, a.out, p, s),
   keep: (a, p, s) => keep(a.media, a.range, a.made, a.matte, a.o, a.out, p, s),
   surface: (a, p, s) => surface(a.media, a.range, a.out, a.fine, p, s),
