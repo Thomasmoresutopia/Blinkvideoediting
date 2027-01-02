@@ -54,6 +54,8 @@ La demande 3.0 nommait vingt-trois outils. Certains sont regroupés, parce qu'un
 | `ai_costs` | Jetons, dépenses, volume envoyé, économies, budget restant |
 | `analyze_surface`, `relight_shot` | Lire le relief d'un plan, le rééclairer avec trois lampes sans rien redessiner |
 | `replace_background` | Changer le décor derrière un sujet, qui en prend la lumière |
+| `refine_matte` | Relire les bords d'un détourage : cheveux, tissus légers, flou de bougé |
+| `make_vfx` | Faire un trucage courant, décor en tête ; `preview` montre la voie gratuite, les modèles et leur prix |
 | `protect_edit`, `check_edit` | N'accepter d'une vidéo d'IA que ce qui devait changer ; mesurer et classer des essais |
 | `add_ai_model` avec `comfyui` | Ajouter un workflow du serveur ComfyUI de l'utilisateur |
 

@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import { findModel, models, readyIn, CLOUD } from '../src/core/catalog'
 import { PRESETS } from '../src/core/presets'
+import { refreshed } from '../src/core/refresh'
 import { apiRoot, checkProvider, checkUrl, fillBody, findResults, routerMedia, type Provider } from '../src/core/providers'
 
 const P = (x: Partial<Provider> = {}): Provider => ({ id: 'p1', label: 'Chez moi', url: 'https://api.exemple.com', agent: false, chat: [], models: [], ...x })
@@ -27,4 +28,11 @@ it('les listes d’OpenRouter donnent des modèles avec leurs durées, leurs voi
   expect(l.map(m => m.name)).toEqual(['a/img', 'a/vid', 'a/tts', 'g/lyria-4']); expect(l[2].voices).toEqual(['Zephyr']); expect(l[3].usd).toBe(0.1)
   const p = checkProvider(P({ url: 'https://openrouter.ai/api/v1', models: l })), v = findModel('own:p1:video:a/vid', [], [p])!, z = findModel('own:p1:music:g/lyria-4', [], [p])!
   expect([v.min, v.max, v.length!(5, {}), v.length!(30, {})]).toEqual([4, 8, 4, 8]); expect(v.aspects).toEqual(['16:9']); expect(z.min).toBeUndefined(); expect(z.price(0, {})).toBe(0.1)
+})
+it('la mise à jour suit la liste sans retirer de modèle choisi', () => {
+  const p = checkProvider(P({ url: 'https://openrouter.ai/api/v1', models: [{ name: 'a/vid', kind: 'video', durations: [4] }, { name: 'a/old', kind: 'video' }, { name: 'a/img', kind: 'image', usd: 0.2 }, { name: 'zik', kind: 'music', recipe: { path: '/m', body: '{}' } }] }))
+  const r = refreshed(p, { names: [], media: [{ name: 'a/vid', kind: 'video', durations: [6, 10] }, { name: 'a/img', kind: 'image' }] })
+  expect(r.gone).toEqual(['a/old']); expect(r.provider.models.map(m => m.name)).toEqual(['a/vid', 'a/old', 'a/img', 'zik']); expect(r.provider.models[0].durations).toEqual([6, 10]); expect(r.provider.models[2].usd).toBe(0.2)
+  expect(refreshed(p, { names: [], media: [] }).gone).toEqual([])
+  const a = checkProvider(P({ url: 'https://api.anthropic.com/v1', chat: ['vieux'] })); expect(refreshed(a, { names: ['neuf'], media: [] }).provider.chat).toEqual(['neuf']); expect(refreshed({ ...a, url: 'https://ailleurs.example' }, { names: ['neuf'], media: [] }).provider.chat).toEqual(['vieux'])
 })
