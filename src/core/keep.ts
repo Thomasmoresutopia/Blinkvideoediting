@@ -83,6 +83,17 @@ export interface KeepReport {
   /** Définition de l'IA rapportée à celle du plan. */ sharpness: number
 }
 /** Lecture d'un bilan : ce qu'il faut en penser, en clair. */
+/** Partie d'un changement `m` qui touche un détourage `seed`, sans s'en éloigner de plus de `far` pixels : un objet de remplacement déborde souvent de celui qu'il remplace. */
+export function touching(m: Float32Array, seed: Float32Array, w: number, h: number, far: number): Float32Array {
+  const near = box(seed, w, h, far), o = new Float32Array(m.length), q: number[] = []; for (let i = 0; i < m.length; i++) if (m[i] && seed[i] > 0.5) { o[i] = 1; q.push(i) }
+  for (let k = 0; k < q.length; k++) { const p = q[k], x = p % w; for (const j of [x ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p - w, p + w]) if (j >= 0 && j < m.length && m[j] && !o[j] && near[j] > 1e-6) { o[j] = 1; q.push(j) } } return o
+}
+/** Endroits distincts d'un masque, du plus grand au plus petit, avec leur place dans l'image. Ceux qui pèsent peu à côté du premier sont laissés de côté. */
+export function areas(m: Float32Array, w: number, h: number): { part: number; where: string }[] {
+  const seen = new Uint8Array(m.length), l: { n: number; x: number; y: number }[] = []
+  for (let i = 0; i < m.length; i++) { if (!m[i] || seen[i]) continue; const q = [i]; seen[i] = 1; let sx = 0, sy = 0; for (let k = 0; k < q.length; k++) { const p = q[k], x = p % w, y = (p - x) / w; sx += x; sy += y; for (const j of [x ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p - w, p + w]) if (j >= 0 && j < m.length && m[j] && !seen[j]) { seen[j] = 1; q.push(j) } } l.push({ n: q.length, x: sx / q.length / w, y: sy / q.length / h }) }
+  l.sort((a, b) => b.n - a.n); return l.filter(a => a.n > l[0].n * 0.12 && a.n > m.length * 0.002).map(a => ({ part: a.n / m.length, where: [a.y < 0.36 ? 'en haut' : a.y > 0.64 ? 'en bas' : '', a.x < 0.36 ? 'à gauche' : a.x > 0.64 ? 'à droite' : 'au centre'].filter(Boolean).join(' ') }))
+}
 export function judge(r: KeepReport, zone: boolean): { verdict: 'bon' | 'à regarder' | 'à refaire'; notes: string[] } {
   const n: string[] = []; let v = 0; const say = (k: number, t: string) => { v = Math.max(v, k); n.push(t) }
   if (r.match < 0.45) say(2, 'L’IA a redessiné tout le plan : hors de la zone, les détails ne correspondent plus. Le raccord ne peut pas tenir.'); else if (r.match < 0.7) say(1, 'Les détails ne se superposent qu’en partie hors de la zone : regarde les bords en mouvement.')

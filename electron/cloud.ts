@@ -4,12 +4,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { accountOf, fill, PROVIDERS, readSchema, viaOf, type CloudModel, type Custom, type Kind, type Via } from '../src/core/catalog'
 import { failure, fillGraph, outputsOf, refusal } from '../src/core/comfy'
+import * as higgs from './higgsfield'
 import { apiRoot, dig, fillBody, findResults, isLocal, type Provider, type Recipe, isRouter, routerMedia, type OwnModel } from '../src/core/providers'
 export { isLocal }
 
 const MIME: Record<string, string> = { '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.webp': 'image/webp' }, mime = (f: string) => MIME[path.extname(f).toLowerCase()] ?? 'application/octet-stream'
 const EXT: Record<string, string> = { 'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/webm': '.webm', 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'audio/mpeg': '.mp3', 'audio/mp3': '.mp3', 'audio/wav': '.wav', 'audio/x-wav': '.wav', 'audio/wave': '.wav', 'audio/flac': '.flac', 'audio/ogg': '.ogg' }
-const GOOGLE = 'https://generativelanguage.googleapis.com', ELEVEN = 'https://api.elevenlabs.io', REPL = 'https://api.replicate.com/v1', BEEBLE = 'https://api.beeble.ai/v1'
+const GOOGLE = 'https://generativelanguage.googleapis.com', ELEVEN = 'https://api.elevenlabs.io', REPL = 'https://api.replicate.com/v1', BEEBLE = 'https://api.beeble.ai/v1', WAN = 'https://dashscope-intl.aliyuncs.com/api/v1'
 /** Les essais remplacent les fournisseurs par un serveur local. */
 const net: typeof fetch = (u: any, o: any) => { const to = process.env.CONTRECHAMP_FAL; return fetch(to ? String(u).replace(/^https:\/\//, to + '/') : u, o) }
 const auth = (v: Via, key: string): Record<string, string> => v === 'google' ? { 'x-goog-api-key': key } : v === 'eleven' ? { 'xi-api-key': key } : v === 'beeble' ? { 'x-api-key': key } : { authorization: `${v === 'fal' ? 'Key' : 'Bearer'} ${key}` }
@@ -29,8 +30,8 @@ function refused(v: Via | { label: string }, status: number, body: any): Error {
   if (status === 429) return new Error(`${n} limite le nombre de demandes pour l’instant, ou votre quota est atteint.${t ? ` ${t}` : ''}`)
   return Object.assign(new Error(t || `${n} a répondu par une erreur (${status}).`), { status, body })
 }
-async function ask(v: Via, key: string, url: string, o: { body?: any; form?: FormData; method?: string; signal?: AbortSignal } = {}): Promise<Response> {
-  const q = await net(url, { method: o.method ?? (o.body || o.form ? 'POST' : 'GET'), headers: { ...auth(v, key), ...(o.body ? { 'content-type': 'application/json' } : {}) }, body: o.form ?? (o.body ? JSON.stringify(o.body) : undefined), signal: o.signal }).catch(e => { throw new Error(o.signal?.aborted ? 'Annulé' : `${PROVIDERS[v].label} est injoignable. Vérifiez la connexion. (${e.cause?.code ?? e.message})`) })
+async function ask(v: Via, key: string, url: string, o: { body?: any; form?: FormData; method?: string; signal?: AbortSignal; headers?: Record<string, string> } = {}): Promise<Response> {
+  const q = await net(url, { method: o.method ?? (o.body || o.form ? 'POST' : 'GET'), headers: { ...auth(v, key), ...o.headers, ...(o.body ? { 'content-type': 'application/json' } : {}) }, body: o.form ?? (o.body ? JSON.stringify(o.body) : undefined), signal: o.signal }).catch(e => { throw new Error(o.signal?.aborted ? 'Annulé' : `${PROVIDERS[v].label} est injoignable. Vérifiez la connexion. (${e.cause?.code ?? e.message})`) })
   if (!q.ok) throw refused(v, q.status, await q.json().catch(() => null)); return q
 }
 /** Suit un travail déjà lancé : une panne de réseau passagère ne perd pas un résultat payé. */
@@ -70,6 +71,25 @@ async function viaReplicate(key: string, m: CloudModel, body: any, tick: (n: num
 async function viaBeeble(key: string, body: any, tick: (n: number, t: string) => void, signal: AbortSignal): Promise<Bit[]> {
   const j: any = await (await ask('beeble', key, `${BEEBLE}/switchx/generations`, { body: { ...body, idempotency_key: crypto.randomUUID() }, signal })).json(); if (!j.id) throw new Error('Beeble n’a pas lancé la génération.')
   const end: any = await follow(async () => { const r: any = await (await ask('beeble', key, `${BEEBLE}/switchx/generations/${encodeURIComponent(j.id)}`, { signal })).json(); if (r.status === 'failed') throw final(String(r.error || 'Beeble a échoué.').slice(0, 400)); return r.status === 'completed' ? r : null }, signal, n => tick(n * 2, 'calcul')); return links(end.output?.render)
+}
+
+// ——— Higgsfield
+/** Envoie les fichiers, vérifie le prix, lance une seule fois, puis suit le travail. */
+async function viaHiggs(v: higgs.Vault, m: CloudModel, a: any, files: { video?: string; images?: string[] }, tick: (n: number, t: string) => void, signal: AbortSignal): Promise<Bit[]> {
+  const l = [files.video!, ...(files.images ?? [])]; tick(1, 'envoi'); const [video, ...images] = await higgs.upload(v, l.map(path => ({ path, type: mime(path) })), signal), id = await higgs.launch(v, m.build({ ...a, video, images }), m.credits!(a.seconds, a), signal)
+  return [{ url: await follow(() => higgs.look(v, id, signal), signal, n => tick(n * 2, 'calcul')) }]
+}
+// ——— Wan, chez Alibaba
+const wanPolicy = async (key: string, signal?: AbortSignal): Promise<any> => (await (await ask('wan', key, `${WAN}/uploads?action=getPolicy&model=wan2.7-videoedit`, { signal })).json() as any).data
+/** Dépôt temporaire, effacé par Alibaba au bout de 48 heures. */
+async function wanUpload(key: string, f: string, signal: AbortSignal): Promise<string> {
+  const d = await wanPolicy(key, signal), at = `${d.upload_dir}/contrechamp-${crypto.randomUUID()}${path.extname(f)}`, form = new FormData(); if (!/^https:\/\/[\w.-]+\.aliyuncs\.com\/?$/.test(d.upload_host)) throw new Error('Adresse d’envoi inattendue.')
+  for (const [k, v] of Object.entries({ OSSAccessKeyId: d.oss_access_key_id, policy: d.policy, Signature: d.signature, key: at, 'x-oss-object-acl': d.x_oss_object_acl, 'x-oss-forbid-overwrite': d.x_oss_forbid_overwrite, success_action_status: '200' })) form.append(k, String(v)); form.append('file', new File([await fs.openAsBlob(f)], path.basename(f), { type: mime(f) }))
+  const q = await net(d.upload_host, { method: 'POST', body: form, signal }); if (!q.ok) throw new Error(`Alibaba n’a pas pris le fichier (${q.status}).`); return `oss://${at}`
+}
+async function viaWan(key: string, body: any, tick: (n: number, t: string) => void, signal: AbortSignal): Promise<Bit[]> {
+  const j: any = await (await ask('wan', key, `${WAN}/services/aigc/video-generation/video-synthesis`, { body, signal, headers: { 'x-dashscope-async': 'enable', 'x-dashscope-ossresourceresolve': 'enable' } })).json(), id = j.output?.task_id; if (!id) throw new Error(said(j) || 'Wan n’a pas lancé la génération.')
+  const end: any = await follow(async () => { const r: any = (await (await ask('wan', key, `${WAN}/tasks/${encodeURIComponent(id)}`, { signal })).json() as any).output ?? {}; if (/FAILED|CANCELED|UNKNOWN/.test(r.task_status)) throw final(said(r) || 'Wan a échoué.'); return r.task_status === 'SUCCEEDED' ? r : null }, signal, n => tick(n * 2, 'calcul')); return links(end.video_url)
 }
 
 // ——— Serveur ComfyUI
@@ -187,18 +207,20 @@ export async function listModels(p: Provider, key: string, local: boolean): Prom
 }
 
 /** Lance un modèle en ligne. `files` : chemins locaux envoyés avant l'appel ; seuls ces fichiers quittent la machine. */
-export async function generate(key: string, m: CloudModel, a0: any, files: { video?: string; mask?: string; audio?: string; images?: string[] }, dir: string, onP: Progress, signal: AbortSignal, local = false): Promise<string[]> {
+export async function generate(key: string, m: CloudModel, a0: any, files: { video?: string; mask?: string; audio?: string; images?: string[] }, dir: string, onP: Progress, signal: AbortSignal, local = false, vault?: higgs.Vault): Promise<string[]> {
   const via = viaOf(m), a = fill(m, a0), tick = (n: number, t: string) => onP(Math.min(0.9, 0.12 + 0.78 * (1 - Math.exp(-n / 60))), `${m.label} : ${t}`); if (via === 'own') return save(await viaOwn(key, m, a, files, tick, signal, local), m, dir, onP, async url => { const q = await reach(m.own!.provider, key, url, { signal, local }); return { data: Buffer.from(await q.arrayBuffer()), type: q.headers.get('content-type')?.split(';')[0] ?? '' } })
   if (!key) throw new Error(`Aucune clé ${accountOf(m).label} enregistrée. Ajoutez-la dans Réglages, Comptes de génération.`)
+  if (via === 'higgsfield') return save(await viaHiggs(vault!, m, a, files, tick, signal), m, dir, onP, url => fetched(url, via, '', signal))
   const fal = createFalClient({ credentials: key, fetch: net }), up = async (f?: string): Promise<any> => {
     if (!f) return undefined; if (via === 'google') return { data: fs.readFileSync(f).toString('base64'), mimeType: mime(f) }; const file = new File([await fs.openAsBlob(f)], path.basename(f), { type: mime(f) })
     if (via === 'beeble') { const r: any = await (await ask('beeble', key, `${BEEBLE}/uploads`, { body: { filename: path.basename(f) }, signal })).json(), q = await net(r.upload_url, { method: 'PUT', headers: { 'content-type': mime(f) }, body: file, signal }); if (!q.ok) throw new Error(`Beeble n’a pas pris le fichier (${q.status}).`); return r.beeble_uri }
+    if (via === 'wan') return wanUpload(key, f, signal)
     if (via === 'replicate') { const form = new FormData(); form.append('content', file, path.basename(f)); return ((await (await ask('replicate', key, `${REPL}/files`, { form, signal })).json()) as any).urls.get } return fal.storage.upload(file)
   }
   onP(0.03, 'Envoi'); const [video, mask, audio] = await Promise.all([up(files.video), up(files.mask), up(files.audio)]), images = files.images?.length ? await Promise.all(files.images.map(up)) : undefined
   if (signal.aborted) throw new Error('Annulé')
   const body = m.build({ ...a, video, mask, audio, images })
-  const list = via === 'google' ? await viaGoogle(key, m, body, tick, signal) : via === 'eleven' ? await viaEleven(key, m, body, a, tick, signal) : via === 'replicate' ? await viaReplicate(key, m, body, tick, signal) : via === 'beeble' ? await viaBeeble(key, body, tick, signal) : await viaFal(key, m, body, tick, signal); return save(list, m, dir, onP, url => fetched(url, via, key, signal))
+  const list = via === 'google' ? await viaGoogle(key, m, body, tick, signal) : via === 'eleven' ? await viaEleven(key, m, body, a, tick, signal) : via === 'replicate' ? await viaReplicate(key, m, body, tick, signal) : via === 'beeble' ? await viaBeeble(key, body, tick, signal) : via === 'wan' ? await viaWan(key, body, tick, signal) : await viaFal(key, m, body, tick, signal); return save(list, m, dir, onP, url => fetched(url, via, key, signal))
 }
 /** Écrit les fichiers rendus. */
 async function save(list: Bit[], m: CloudModel, dir: string, onP: Progress, get: (url: string) => Promise<{ data: Buffer; type: string }>): Promise<string[]> {
@@ -216,8 +238,8 @@ async function fetched(url: string, via: Via, key: string, signal: AbortSignal):
 }
 export async function voices(key: string): Promise<{ id: string; name: string; about?: string }[]> { if (!key) throw new Error('Aucune clé ElevenLabs enregistrée.'); const r: any = await (await ask('eleven', key, `${ELEVEN}/v2/voices?page_size=100`)).json(); return (r.voices ?? []).map((v: any) => ({ id: v.voice_id, name: v.name, about: [v.labels?.gender, v.labels?.accent, v.labels?.language].filter(Boolean).join(', ') || undefined })) }
 /** Essaie une clé sans rien dépenser. */
-export async function check(via: Via, key: string): Promise<void> {
-  const url = { fal: 'https://api.fal.ai/v1/models/pricing?endpoint_id=fal-ai/flux/dev', google: `${GOOGLE}/v1beta/models?pageSize=1`, eleven: `${ELEVEN}/v2/voices?page_size=1`, replicate: `${REPL}/account`, beeble: `${BEEBLE}/account/info` }[via]
+export async function check(via: Exclude<Via, 'higgsfield'>, key: string): Promise<void> {
+  const url = { fal: 'https://api.fal.ai/v1/models/pricing?endpoint_id=fal-ai/flux/dev', google: `${GOOGLE}/v1beta/models?pageSize=1`, eleven: `${ELEVEN}/v2/voices?page_size=1`, replicate: `${REPL}/account`, beeble: `${BEEBLE}/account/info`, wan: `${WAN}/uploads?action=getPolicy&model=wan2.7-videoedit` }[via]
   await ask(via, key, url).catch(e => { if (!/n’a pas ce droit/.test(e.message)) throw e })
 }
 /** Lit la fiche d'un modèle chez son fournisseur, pour savoir le remplir. Rien n'est généré. */

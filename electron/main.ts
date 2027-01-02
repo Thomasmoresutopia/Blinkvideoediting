@@ -15,6 +15,7 @@ import { AgentLink, detect } from './agents'
 import { isLocal, LOCALS, LocalAgent, models, reachable, type Server } from './local-agent'
 import * as cloud from './cloud'
 import { accountOf, findModel, kindOf, PROVIDERS, type Custom, type Kind, type Via } from '../src/core/catalog'
+import * as higgs from './higgsfield'
 import { makes, readGraph, slotsOf } from '../src/core/comfy'
 import { apiRoot, checkProvider, checkUrl, type Provider } from '../src/core/providers'
 import * as Comps from './comp'
@@ -251,6 +252,7 @@ function runExport(project: Project, opts: ExportOpts, luts: Record<string, stri
 let mcp: Mcp, agent: AgentLink | LocalAgent | null = null; const calls = new Map<number, (r: ToolResult) => void>(), asks = new Map<number, (r: string | null) => void>(); let cn = 0
 const callTool = (name: string, args: any, source: string, signal: AbortSignal) => new Promise<ToolResult>(ok => { const id = ++cn; if (!win) { ok({ isError: true, content: [{ type: 'text', text: 'Contrechamp est fermé.' }] }); return } calls.set(id, ok); signal.addEventListener('abort', () => { if (calls.delete(id)) { send('tool:abort', id); ok({ isError: true, content: [{ type: 'text', text: 'Annulé.' }] }) } }); send('tool', id, name, args, source) })
 
+const higgsVault: higgs.Vault = { read: () => key('higgsfield'), write: v => { api['settings.key']('higgsfield', v) } }
 /** Rien ne sort en mode local strict : la règle vaut ici, là où partent les données, et pas seulement dans l'interface. */
 const online = (what: string) => { if (settings.localOnly) throw new Error(`${what} envoie des données en ligne, et le mode local strict est actif. Vous pouvez le lever dans les réglages.`) }
 /** Une adresse peut emporter des données dans ses paramètres : le mode local strict les refuse toutes. Seuls les modèles d'IA, demandés par leur nom, se téléchargent encore. */
@@ -399,7 +401,10 @@ const api: Record<string, (...a: any[]) => any> = {
   'providers.remove': (id: string) => { settings.providers = (settings.providers ?? []).filter(x => x.id !== id); delete settings.keys[`fournisseur:${id}`]; kept.delete(`fournisseur:${id}`); if (settings.agent === `own:${id}`) { settings.agent = ''; agent?.stop(); agent = null } saveSettings(); return publicSettings() },
   'providers.models': (id: string) => { const p = settings.providers?.find(x => x.id === id); if (!p) throw new Error('Fournisseur inconnu.'); if (!cloud.isLocal(p.url)) online(p.label); return cloud.listModels(p, key(`fournisseur:${id}`), settings.localOnly) },
   /** Essaie une clé déjà enregistrée, sans rien dépenser. */
-  'cloud.check': async (via: Via) => { online(PROVIDERS[via].label); await cloud.check(via, key(PROVIDERS[via].key)); return true }, 'cloud.voices': () => { online('ElevenLabs'); return cloud.voices(key('elevenlabs')) },
+  /** Ouvre la page de Higgsfield dans le navigateur, puis attend la réponse. Réservé à l'interface. */
+  'higgsfield.connect': async () => { online('Higgsfield'); await higgs.connect(higgsVault, u => void shell.openExternal(u)); return publicSettings() }, 'higgsfield.stop': () => higgs.cancel(), 'higgsfield.leave': () => { higgs.cancel(); higgs.drop(); return api['settings.key']('higgsfield', '') },
+  'higgsfield.credits': () => { online('Higgsfield'); return higgs.credits(higgsVault) },
+  'cloud.check': async (via: Exclude<Via, 'higgsfield'>) => { online(PROVIDERS[via].label); await cloud.check(via, key(PROVIDERS[via].key)); return true }, 'cloud.voices': () => { online('ElevenLabs'); return cloud.voices(key('elevenlabs')) },
   'cloud.add': async (via: 'fal' | 'replicate', name: string, kind: Kind) => { online(PROVIDERS[via].label); const c = await cloud.describe(via, name, kind, key(PROVIDERS[via].key)); settings.customModels = [...(settings.customModels ?? []).filter(x => x.id !== c.id), c]; saveSettings(); return { added: c, settings: publicSettings() } },
   /** Ajoute un workflow ComfyUI. `to` : serveur déjà enregistré ; sinon celui de `url`, créé au besoin. */
   'comfy.add': async (file: string, o: { name?: string; url?: string; to?: string; usd?: number } = {}) => {
@@ -412,7 +417,7 @@ const api: Record<string, (...a: any[]) => any> = {
   },
   'comfy.check': (id: string) => { const p = settings.providers?.find(x => x.id === id && x.comfy); if (!p) throw new Error('Serveur ComfyUI inconnu.'); if (!cloud.isLocal(p.url)) online(p.label); return cloud.comfyCheck(p, key(`fournisseur:${id}`), settings.localOnly, p.models.flatMap(m => Object.values(m.comfy?.graph ?? {}).map(n => n.class_type))) },
   'cloud.forget': (id: string) => { settings.customModels = (settings.customModels ?? []).filter(x => x.id !== id); saveSettings(); return publicSettings() },
-  'cloud.generate': (model: string, a: any, src: any, label: string) => { const m = findModel(model, settings.customModels, settings.providers); if (!m) throw new Error(`Modèle inconnu : ${model}`); if (!m.own?.local) online('Ce modèle'); return job(label, async (p, s) => { const f: any = { images: src.images }; if (src.video) f.video = await extract(src.video, src.range, src.min, m); if (src.mask) f.mask = await extract(src.mask, src.maskRange, src.min, m); if (src.audio) f.audio = await wav(src.audio, src.audioRange); const files = await cloud.generate(key(accountOf(m).key), m, a, f, D('creations'), p, s, settings.localOnly); return Promise.all(files.map(async (x, i) => { const n = await importFile(x, { by: 'ai', from: src.from, at: src.range?.from, prompt: a.prompt, model: m.id }); if (kindOf(m)) n.name = `${String(a.prompt).replace(/\s+/g, ' ').trim().slice(0, 48)}${files.length > 1 ? ` ${i + 1}` : ''}${path.extname(x)}`; return n })) }).promise },
+  'cloud.generate': (model: string, a: any, src: any, label: string) => { const m = findModel(model, settings.customModels, settings.providers); if (!m) throw new Error(`Modèle inconnu : ${model}`); if (!m.own?.local) online('Ce modèle'); return job(label, async (p, s) => { const f: any = { images: src.images }; if (src.video) f.video = await extract(src.video, src.range, src.min, m); if (src.mask) f.mask = await extract(src.mask, src.maskRange, src.min, m); if (src.audio) f.audio = await wav(src.audio, src.audioRange); const files = await cloud.generate(key(accountOf(m).key), m, a, f, D('creations'), p, s, settings.localOnly, higgsVault); return Promise.all(files.map(async (x, i) => { const n = await importFile(x, { by: 'ai', from: src.from, at: src.range?.from, prompt: a.prompt, model: m.id }); if (kindOf(m)) n.name = `${String(a.prompt).replace(/\s+/g, ' ').trim().slice(0, 48)}${files.length > 1 ? ` ${i + 1}` : ''}${path.extname(x)}`; return n })) }).promise },
   'frame.save': (png: Uint8Array) => { const f = outFile('image', '.png'); fs.writeFileSync(f, png); return f },
   'voice.state': async () => voice('has', {}), 'voice.ears': () => warm('ears', 'Écoute de vos ordres'), 'voice.mouth': () => warm('mouth', 'Voix de Contrechamp'), 'voice.do': (fn: string, a: any) => { if (!['open', 'hold', 'loud', 'drop', 'words', 'say'].includes(fn)) throw new Error('refusé'); return voice(fn, a) }, 'voice.lang': async () => { if (vox) await voice('lang', { lang: settings.language, size: await size() }) },
   'files.browse': browse, 'project.place': place,
