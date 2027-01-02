@@ -13,6 +13,17 @@ Relevé du 30 décembre 2026, d'après les pages citées. Aucun de ces logiciels
 | Descript [Underlord](https://help.descript.com/getting-started/underlord-beta-your-ai-co-editor-in-descript.md) | Agent de montage par le texte | En ligne, à crédits ; la page conseille de tout relire | Montrer coûts et doutes |
 | Blender, [serveur MCP du Lab](https://www.blender.org/?p=96198) | L'agent écrit du Python dans Blender 5.1 et plus | Exécute le code sans garde-fou, selon la page | Échanger des fichiers glTF plutôt que d'exécuter du code |
 
+## Trucages par IA (relevé du 2 janvier 2027)
+
+| Service | Ce qu'il fait | Limites relevées | Réponse de Contrechamp |
+| --- | --- | --- | --- |
+| Beeble [SwitchX 3.0](https://sceneos.io/kb/beeble-switchx-3-0) | Nouveau décor et nouvelle lumière régénérés ensemble, d'après un texte ou une image | 240 images par l'API, 1080p ; l'image est régénérée, sans garantie sur chaque pixel ; 0,10 à 0,30 $ les 30 images | Éclairage et décor locaux sur les vrais pixels ; SwitchX reste utilisable avec votre compte, tenu au vrai plan |
+| Beeble [SwitchLight 3.0](https://beeble.ai/research/switchlight-3-0-is-here) | Vidéo vers passes de matière (normales, rugosité, albédo) | Studio local sous Windows avec carte NVIDIA | Normales et distance seulement, sur tout ordinateur. Pas d'albédo ni de rugosité |
+| Higgsfield [Genjutsu](https://higgsfield.ai/blog/higgsfield-genjutsu) | Transfert de mouvement, remplacement d'objet | 4 à 30 s, 1080p, en ligne ; aucun masque décrit | Ne le remplace pas : sa vidéo importée est recalée et réduite à la zone changée |
+| [ComfyUI](https://docs.comfy.org/development/comfyui-server/comms_routes) | Graphes de modèles ouverts | Pas de montage ; carte graphique nécessaire pour la vidéo | Ses workflows deviennent des modèles de Contrechamp |
+
+Aucun rendu de ces services n'a été payé ni comparé image par image. Le tableau compare des fonctions et des limites écrites, pas une qualité d'image.
+
 ## Dépôts libres
 
 | Dépôt | Licence lue | Méthode utile | Décision |
