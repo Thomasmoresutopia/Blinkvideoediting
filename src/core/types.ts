@@ -1,6 +1,7 @@
 // Modèle de projet : la seule source de vérité, partagée par l'interface, l'agent et le rendu.
 import type { Brand, Comp } from '../comp/types'
 import type { Solve } from '../engine/space'
+import type { Relief } from './relief'
 
 export type Ease = 'linear' | 'in' | 'out' | 'inout' | 'hold' | [number, number, number, number]
 export interface Key<T> { t: number; v: T; e?: Ease }
@@ -263,7 +264,7 @@ export interface Timeline {
   groups?: GradeGroup[]
 }
 
-export interface Matte { id: string; media: string; label: string; kind: 'object' | 'depth'; path: string; from: number; to: number; fps: number; width: number; height: number }
+export interface Matte { id: string; media: string; label: string; kind: 'object' | 'depth' | 'relief'; path: string; from: number; to: number; fps: number; width: number; height: number; /** Passe de relief : trois tuiles empilées, et ce qu'il faut pour les lire. */ relief?: Relief }
 export interface Tracker { id: string; media: string; label: string; from: number; fps: number; /** Homographies 3×3 (coordonnées normalisées) de l'image de référence vers chaque image. */ m: number[][]; ref: number; quality: number }
 export interface CustomShader { id: string; label: string; kind: 'effect' | 'generator' | 'transition'; glsl: string; params: ParamDef[]; doc?: string }
 export interface ParamDef { id: string; label: string; type: 'float' | 'color' | 'bool' | 'enum' | 'point' | 'vec' | 'angle' | 'text' | 'media' | 'matte' | 'tracker' | 'model' | 'solve'; min?: number; max?: number; def: any; opts?: string[]; unit?: string }

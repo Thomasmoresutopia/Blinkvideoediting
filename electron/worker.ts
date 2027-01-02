@@ -6,6 +6,8 @@ import * as S from './speech'
 import * as Beats from './beats'
 import * as Sync from './sync'
 import * as E from './embed'
+import { keep } from './keep'
+import { surface } from './relief'
 import * as V from './vision'
 import { prepared } from './warp'
 import { modelsFetch } from './fetch-models'
@@ -23,6 +25,8 @@ const fns: Record<string, (a: any, p: (f: number, m?: string) => void, s: AbortS
   rank: a => Shots.rank(a),
   segment: (a, p, s) => V.segment(a.media, a.range, a.clicks, a.out, p, s),
   depth: (a, p, s) => V.depth(a.media, a.range, a.out, p, s),
+  keep: (a, p, s) => keep(a.media, a.range, a.made, a.matte, a.o, a.out, p, s),
+  surface: (a, p, s) => surface(a.media, a.range, a.out, a.fine, p, s),
   track: (a, p, s) => V.track(a.media, a.range, a.ref, a.model, a.region, p, s),
   solve: (a, p, s) => V.solve(a.media, a.range, a.o, p, s),
   remove: (a, p, s) => V.removeObject(a.media, a.matte, a.range, a.grow, a.out, p, s),

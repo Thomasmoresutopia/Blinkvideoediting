@@ -4,8 +4,9 @@
 import type { ParamDef } from '../core/types'
 
 import { amt, an, b, blur, c, e, f, gauss, main, pt, type Pass } from './define'
+import { RELIEF_PASS, STUDIO } from './studio'
 
-export interface EffectDef { id: string; label: string; cat: string; doc: string; params: ParamDef[]; passes: Pass[]; stage?: 'pre' | 'post'; needs?: ('depth' | 'matte' | 'tracker')[]; kind?: 'effect' | 'generator' }
+export interface EffectDef { id: string; label: string; cat: string; doc: string; params: ParamDef[]; passes: Pass[]; stage?: 'pre' | 'post'; needs?: ('depth' | 'matte' | 'tracker' | 'relief')[]; kind?: 'effect' | 'generator' }
 
 export const EFFECTS: EffectDef[] = [
   // ——— Incrustation et mattes
@@ -54,6 +55,7 @@ export const EFFECTS: EffectDef[] = [
   { id: 'relight', label: 'Rééclairage', cat: 'Lumière', needs: ['depth'], doc: "Ajoute une lampe virtuelle qui épouse les volumes grâce à la carte de profondeur (estimate_depth obligatoire).", params: [pt('light', 'Position', [0.25, 0.25]), f('height', 'Distance à la scène', 0.02, 1.5, 0.35), f('amount', 'Intensité', 0, 6, 1.5), f('ambient', 'Lumière d’origine', 0, 1, 0.75), c('color', 'Couleur', '#ffc58a'), f('falloff', 'Atténuation', 0.1, 6, 1.6), f('relief', 'Relief', 0.1, 4, 1.2)], passes: [
     { scale: 0.5, glsl: main(`o=vec4(D(uv));`) }, { scale: 0.5, glsl: gauss('x', '3.*uPx') }, { scale: 0.5, glsl: gauss('y', '3.*uPx') },
     { glsl: main(`vec4 s=S(uv); if(!uHasDepth){o=s;return;} vec2 px=3./uRes; float d=P(uv).r; vec2 as=vec2(uRes.x/uRes.y,1.); vec3 n=normalize(vec3(P(uv-vec2(px.x,0.)).r-P(uv+vec2(px.x,0.)).r,P(uv-vec2(0.,px.y)).r-P(uv+vec2(0.,px.y)).r,.045/p_relief)); vec3 pos=vec3(uv*as,d*.5); vec3 L=vec3(p_light*as,d*.0+.5+p_height)-pos; float dist=length(L); float k=max(0.,dot(n,L/dist))/(1.+p_falloff*p_falloff*dist*dist*4.); o=vec4(s.rgb*(p_ambient+p_color*k*p_amount*2.),s.a);`) }] },
+  STUDIO, RELIEF_PASS,
   { id: 'fog', label: 'Brume de profondeur', cat: 'Lumière', needs: ['depth'], doc: 'Brume atmosphérique qui augmente avec la distance (estimate_depth obligatoire).', params: [f('density', 'Densité', 0, 1, 0.6), f('near', 'Début (0 loin, 1 proche)', 0, 1, 0.7), c('color', 'Couleur', '#b9c4cc'), f('drift', 'Mouvement', 0, 2, 0.4)], passes: [{ glsl: main(`vec4 s=S(uv); if(!uHasDepth){o=s;return;} float d=1.-D(uv); float n=.7+.6*fbm(vec3(uv*3.+vec2(uTime*p_drift*.15,0.),uTime*p_drift*.1)); float k=clamp(smoothstep(1.-p_near,1.,d)*p_density*n,0.,1.); o=vec4(mix(s.rgb,p_color*s.a,k),s.a);`) }] },
 
   // ——— Film et optique

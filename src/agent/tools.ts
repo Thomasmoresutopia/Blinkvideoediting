@@ -47,6 +47,7 @@ import { filmMemory } from './film-memory'
 import { storyTools } from './story-tools'
 import { jobTools } from './job-tools'
 import { spaceTools } from './space-tools'
+import { vfxTools } from './vfx-tools'
 import { filmTools } from './film-tools'
 import { motionTools } from './motion-tools'
 import { postTools } from './post-tools'
@@ -56,7 +57,8 @@ export interface Tool { name: string; doc: string; args: z.ZodType; ro?: boolean
 const T: Tool[] = [], tool = (name: string, doc: string, shape: z.ZodRawShape, run: Tool['run'], ro = false) => T.push({ name, doc, args: z.strictObject(shape), run, ro })
 const Time = z.union([z.number(), z.string()]).describe('Images, "4.5s" ou "HH:MM:SS:II"')
 const bad = (m: string): never => { throw new Error(m) }
-const P = () => get().project, vclip = (id?: string): Clip => { const tl = tlOf(); if (!id) return current() ?? bad('Aucun plan sous la tête de lecture.'); const c = getClip(tl, id); return getTrack(tl, c.track).kind === 'video' ? c : linked(tl, c).find(x => getTrack(tl, x.track).kind === 'video') ?? c }
+const P = () => get().project
+export const vclip = (id?: string): Clip => { const tl = tlOf(); if (!id) return current() ?? bad('Aucun plan sous la tête de lecture.'); const c = getClip(tl, id); return getTrack(tl, c.track).kind === 'video' ? c : linked(tl, c).find(x => getTrack(tl, x.track).kind === 'video') ?? c }
 const media = (id: string): Media => P().media[id] ?? Object.values(P().media).find(m => m.name === id || m.name.replace(/\.\w+$/, '') === id) ?? bad(`Média introuvable : ${id}. Médias : ${Object.values(P().media).map(m => `${m.id} (${m.name})`).join(', ') || 'aucun'}.`)
 const r3 = (v: number) => Math.round(v * 1000) / 1000
 /** Attend qu'un média soit lisible. */
@@ -317,7 +319,7 @@ tool('match_color', "Raccorde des plans à un plan de référence déjà étalon
 
 // ——— IA image, sur la machine
 /** Passage source d'un plan, avec une petite marge, et passage des coordonnées de sortie à celles de la source. */
-function range(c: Clip, pad = 0.25) { const tl = tlOf(), m = P().media[c.media ?? ''] ?? bad('Ce plan n’a pas de source filmée.'), a = c.in, b = c.in + (speedOf(c) === 0 ? 1 / (m.fps || 25) : srcSpan(tl, c)); return { m, r: m.kind === 'image' ? { from: 0, to: 1 } : { from: Math.max(0, a - pad), to: Math.min(m.duration, b + pad) } } }
+export function range(c: Clip, pad = 0.25) { const tl = tlOf(), m = P().media[c.media ?? ''] ?? bad('Ce plan n’a pas de source filmée.'), a = c.in, b = c.in + (speedOf(c) === 0 ? 1 / (m.fps || 25) : srcSpan(tl, c)); return { m, r: m.kind === 'image' ? { from: 0, to: 1 } : { from: Math.max(0, a - pad), to: Math.min(m.duration, b + pad) } } }
 export function toClip(c: Clip, f: number, x: number, y: number): [number, number] { return app3(inv3(player.R.matrix(P(), tlOf(), c, f)), x, y) }
 export const fromClip = (c: Clip, f: number, x: number, y: number): [number, number] => app3(player.R.matrix(P(), tlOf(), c, f), x, y)
 /** Couleurs d'un plan aux points donnés, telles qu'elles arrivent au nœud d'étalonnage. Chaque point est la moyenne d'un petit disque : le grain ne fausse pas la mesure. */
@@ -519,6 +521,7 @@ for (const c of COMMANDS.values()) if (!INNER.has(c.name)) T.push({ name: c.name
 filmMemory({ tool, media, ready, transcribe, sheet, image, solo, Time })
 storyTools({ tool, qc, sheet, image, solo })
 spaceTools({ tool })
+vfxTools({ tool })
 jobTools({ tool, run: (n, a, c) => runTool(n, a, c), price: (m, sec, a) => quote(modelOf(m), { resolution: a.resolution }, sec) })
 aiTools({ tool, all: () => T })
 export const TOOLS = new Map(T.map(t => [t.name, t]))
