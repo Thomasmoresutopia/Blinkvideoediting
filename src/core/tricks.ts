@@ -1,5 +1,6 @@
 // Les trucages les plus courants, prêts à l'emploi. Chacun dit sa consigne, ce qu'on garde du vrai plan, et la voie gratuite quand il y en a une.
 import type { CloudModel } from './catalog'
+import { byQuality } from './choose'
 
 /** `zone` : ne prendre de l'IA que ce qui a changé. `lumiere` : garder chaque détail du plan, et ne prendre que la lumière. `tout` : l'effet couvre l'image entière, elle vient donc toute de l'IA. */
 export type TrickKeep = 'zone' | 'lumiere' | 'tout'
@@ -29,5 +30,7 @@ const ORDER = ['higgsfield:happy-wan', 'higgsfield:magi', 'wan:videoedit', 'alib
 export function trickModels(t: Trick, ready: CloudModel[], o: { seconds: number; images?: number; matte?: boolean }): CloudModel[] {
   const ok = ready.filter(m => m.out === 'video' && m.needs.includes('video') && !m.needs.includes('audio') && (!m.max || o.seconds <= m.max + 0.05) && (!m.needs.includes('mask') || o.matte) && (!m.needs.includes('image') || o.images) && (!o.images || !m.via || (m.images ?? 0) >= o.images)
     && (m.task === 'edit' || (m.task === 'relight' && t.id === 'nuit') || (m.task === 'erase' && t.id === 'effacer') || (m.task === 'inpaint' && ['remplacer', 'ajouter', 'degats'].includes(t.id))))
-  const at = (m: CloudModel) => (m.task === 'erase' ? -3 : m.task === 'relight' ? -2 : m.own?.local ? -1 : (ORDER.indexOf(m.id) + 1 || 50)); return ok.sort((a, b) => at(a) - at(b))
+  // D'abord l'outil fait pour ce trucage ou sur votre machine, puis le classement public, puis l'ordre d'essai pour les modèles non mesurés.
+  const first = (m: CloudModel) => m.task === 'erase' ? -3 : m.task === 'relight' ? -2 : m.own?.local ? -1 : 0, tried = (m: CloudModel) => ORDER.indexOf(m.id) + 1 || 50
+  return byQuality(ok.sort((a, b) => tried(a) - tried(b))).sort((a, b) => first(a) - first(b))
 }
